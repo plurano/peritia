@@ -221,8 +221,9 @@ def drift_skill_root(location, started):
     root = drift_resolve(location, started)
     if root is None:
         return None
-    marker = drift_tree_path(root, root / "SKILL.md", started)
-    info = drift_stat(marker, started) if marker is not None else None
+    # The marker may link outside the skill: the kernel resolves it here, and
+    # drift_tree_digest still skips (never hashes) an outside target.
+    info = drift_stat(root / "SKILL.md", started)
     return root if info is not None and stat.S_ISREG(info.st_mode) else None
 
 
@@ -1164,6 +1165,22 @@ def selftest_drift_linked_markers(root):
              status == 0 and report["summary"] == {"drifting": 0, "shared": 1, "folders": 2})]
 
 
+def selftest_drift_external_marker(root):
+    """Accept a marker linking to a regular file outside the skill and never hash it."""
+    home = root / "external-marker"
+    skill = fixture_skill(home, ".claude/skills/ext", "same\n")
+    outside = home / "outside.md"
+    fixture_text(outside, "outside\n")
+    (skill / "SKILL.md").unlink()
+    (skill / "SKILL.md").symlink_to(outside)
+    peer = fixture_skill(home, ".agents/skills/ext", "peer\n")
+    status, report = fixture_drift(home)
+    skipped = {location: copy.get("skipped_links") for row in report.get("drift", [])
+               for copy in row["copies"] for location in copy["locations"]}
+    return [("drift: marker linking outside the skill keeps the copy and is skipped",
+             status == 1 and skipped == {str(skill): ["SKILL.md"], str(peer): []})]
+
+
 def fixture_drift_error_cases(label, errors, expected, path, *, context_ok=True):
     """Check a complete diagnostic and reject two plausible wrong path spellings."""
     def matches(diagnostics):
@@ -2007,6 +2024,7 @@ def selftest_drift_cases(root):
                 + selftest_cli_value_refusal(root) + selftest_cli_value_dispatch(root))
     if os.name != "nt":
         checked += (selftest_drift_relative_links(root) + selftest_drift_linked_markers(root)
+                    + selftest_drift_external_marker(root)
                     + selftest_drift_denied(root))
     return checked
 
