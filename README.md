@@ -11,6 +11,8 @@ estimation, decision records, postmortems, peer review), multi-agent role
 patterns, and domain experts. Each skill is adapted from an upstream source
 and keeps that source's credit, licence and pinned commit.
 
+**Community:** [Discord](https://discord.gg/xrNmh56vb7)
+
 ## The name
 
 *Peritia* is Latin for expertise: practical skill that comes from experience
