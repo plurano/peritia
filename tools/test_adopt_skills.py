@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1994,6 +1995,26 @@ class AdoptionTests(unittest.TestCase):
         rows, _ = self.invoke(apply=True, hiss_gate=gate)
         return rows[0]
 
+    def test_names_file_distinguishes_sibling_scripts(self):
+        """Match a bare name or a complete path suffix, including skill-directory prefixes."""
+        document = self.root / 'SKILL.md'
+        first, second = 'scripts/a/run.py', 'scripts/b/run.py'
+        for prefix in ('', './', '<skill-name>/', 'demo/'):
+            with self.subTest(prefix=prefix):
+                document.write_text(f'Run `python3 {prefix}{second}`.', encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, second))
+                self.assertFalse(adopt.names_file(document, first))
+        for either in ('See run.py.', 'Run `./run.py`.', 'Run ..\\run.py now'):
+            with self.subTest(either=either):
+                document.write_text(either, encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, first))
+                self.assertTrue(adopt.names_file(document, second))
+        document.write_text('In scripts, run b/run.py.', encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, second))
+        self.assertFalse(adopt.names_file(document, first))
+        document.write_text('See other-scripts/a/run.py or rerun.py.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, first))
+
     def test_refused_script_the_skill_names_refuses_the_skill(self):
         """Verify that a HISS refusal blocks adoption when the skill names the script."""
         row = self.refuse_long_script('\nRun `python3 scripts/tool.py`.\n')
@@ -2172,6 +2193,34 @@ class AdoptionTests(unittest.TestCase):
         expected = MD.format(name='demo')
         (in_tree / 'SKILL.md').write_text(expected, encoding='utf-8')
         self.assertEqual(adopt.get_member_skill_text('owner/repo:SKILL.md', self.checkouts, skills), expected)
+
+    def test_refill_command_preserves_endpoint_roles(self):
+        """Round-trip split and shared endpoints through overlap without exposing URL userinfo."""
+        judge = 'https://judge.example.test/v1'
+        for base, embed, expected_base, expected_embed in (
+            (judge, EMBED_PROVIDER, judge, EMBED_PROVIDER),
+            ('https://alice:private@judge.example.test/v1/', 'https://bob:hidden@models.example.test/v1',
+             judge, EMBED_PROVIDER),
+            (EMBED_PROVIDER, None, EMBED_PROVIDER, EMBED_PROVIDER),
+            (EMBED_PROVIDER, EMBED_PROVIDER + '/', EMBED_PROVIDER, EMBED_PROVIDER),
+        ):
+            with self.subTest(base=base, embed=embed):
+                inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, base, embed, None, True)
+                with patch.dict(os.environ, {'PERITIA_LLM_JUDGE_MODEL': 'fixture-judge'}):
+                    command = inputs.refill_command()
+                args = shlex.split(command)
+                self.assertNotIn('@', command)
+                self.assertEqual(args.count('--embed-base-url'), int(expected_base != expected_embed))
+                parsed = overlap.parse_args([*args[2:], '--judge-model', 'fixture-judge'])
+                self.assertEqual((parsed.base_url, parsed.embed_base_url), (expected_base, expected_embed))
+
+    def test_refill_command_requires_unknown_judge_url(self):
+        """Never put the embedding endpoint in the judge slot when only embeddings are configured."""
+        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        command = inputs.refill_command()
+        self.assertIn('--base-url <judge-url>', command)
+        self.assertIn(f'--embed-base-url {EMBED_PROVIDER}', command)
+        self.assertNotIn(f'--base-url {EMBED_PROVIDER}', command)
 
     def test_refill_command_includes_judge_model_placeholder_without_env(self):
         """Append --judge-model <model> when unset in env, and leave command unchanged when env sets it."""

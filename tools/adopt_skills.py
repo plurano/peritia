@@ -681,8 +681,18 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
 
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names the file: a skill that runs a script is broken without it."""
-    text = document.read_text(encoding='utf-8', errors='replace')
-    return re.search(rf'(?<![\w-]){re.escape(Path(rel).name)}(?![\w-])', text) is not None
+    text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
+    wanted = Path(rel).parts
+    for found in re.finditer(rf'{re.escape(wanted[-1])}(?![\w/-]|\.\w)', text):
+        before = re.search(r'[\w./-]*$', text[max(0, found.start() - 300):found.start()]).group()
+        *folders, joined = before.split('/')
+        if joined:  # the tail of a longer file name, such as rerun.py
+            continue
+        named = [part for part in folders if part not in ('', '.', '..')] + [wanted[-1]]
+        shared = min(len(named), len(wanted))
+        if tuple(named[-shared:]) == wanted[-shared:]:
+            return True
+    return False
 
 
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
@@ -1087,13 +1097,18 @@ class CopyEmbeddingInputs:
     dims: int | None
     refill_paths: tuple[Path, Path, Path] | None = None
     judge_model: str = ''
+    judge_endpoint: str = ''
 
     def refill_command(self) -> str:
         """Show which overlap command populates the needed cache."""
         args = ['python3', 'tools/overlap.py', 'run', '--cache', str(self.cache or 'embed-cache.json'),
                 '--embed-model', self.model or 'MODEL']
-        if self.endpoint:
-            args += ['--base-url', provider_id(self.endpoint)]
+        judge = provider_id(self.judge_endpoint)
+        embed = provider_id(self.endpoint)
+        if judge:
+            args += ['--base-url', judge]
+            if embed and embed != judge:
+                args += ['--embed-base-url', embed]
         if self.dims is not None:
             args += ['--embed-dims', str(self.dims)]
         if self.refill_paths is not None:
@@ -1103,6 +1118,8 @@ class CopyEmbeddingInputs:
         if self.judge_model and not env_judge:
             args += ['--judge-model', self.judge_model]
         cmd = shlex.join(args)
+        if embed and not judge:
+            cmd += f' --base-url <judge-url> --embed-base-url {shlex.quote(embed)}'
         if not self.judge_model and not env_judge:
             cmd += ' --judge-model <model>'
         return cmd
@@ -1118,10 +1135,10 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
     """Resolve the embedding endpoint only for grouped adoption or explicit options."""
     if base_url == '':
         validate_base_url(base_url, '--base-url')
-    _, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped and embed_base_url is None)
+    judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped and embed_base_url is None)
     embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
                                     model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
-                                    endpoint, dims, refill_paths)
+                                    endpoint, dims, refill_paths, judge_endpoint=provider_id(judge))
     if include_grouped:
         embedding.require_cache()
     return embedding
