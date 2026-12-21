@@ -1980,6 +1980,31 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('omitted files refused by markdown gate (reference/bad.md (MD018))', origin)
         self.assertEqual(check_skills.check(self.root), 0)
 
+    def refuse_long_script(self, body):
+        """Adopt a root skill whose script the invariant gate refuses."""
+        pin = self.source({'SKILL.md': MD.format(name='root-skill') + body, 'LICENSE': LICENCE,
+                           'scripts/tool.py': 'print("long")\n'}, source='owner/root-skill')
+        self.candidate(name='root-skill', folder='', source='owner/root-skill', pin=pin)
+
+        def gate(_root, _staging, skill):
+            if (skill / 'scripts/tool.py').is_file():
+                raise adopt.Refused('hiss: HISS-04 in scripts/tool.py')
+
+        rows, _ = self.invoke(apply=True, hiss_gate=gate)
+        return rows[0]
+
+    def test_refused_script_the_skill_names_refuses_the_skill(self):
+        row = self.refuse_long_script('\nRun `python3 scripts/tool.py`.\n')
+        self.assertNotEqual(row['verdict'], 'adopted', row)
+        self.assertEqual(row['reason'], 'hiss: HISS-04 in scripts/tool.py')
+        self.assertFalse((self.root / 'skills/root-skill').exists())
+
+    def test_refused_script_the_skill_does_not_name_is_omitted(self):
+        row = self.refuse_long_script('\nRun `python3 scripts/mytool.py`.\n')
+        self.assertEqual(row['verdict'], 'adopted', row)
+        origin = (self.root / 'skills/root-skill/ORIGIN.md').read_text(encoding='utf-8')
+        self.assertIn('omitted files refused by HISS gate (scripts/tool.py (HISS-04))', origin)
+
     def test_arbiter_planted_listed_patch_passes(self):
         pin = self.source({
             'pack/demo/SKILL.md': MD.format(name='demo'),

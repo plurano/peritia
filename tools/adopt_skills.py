@@ -679,6 +679,12 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     return normalized, patched
 
 
+def names_file(document: Path, rel: str) -> bool:
+    """Whether the document names the file: a skill that runs a script is broken without it."""
+    text = document.read_text(encoding='utf-8', errors='replace')
+    return re.search(rf'(?<![\w-]){re.escape(Path(rel).name)}(?![\w-])', text) is not None
+
+
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
     pairs = re.findall(r'([A-Za-z0-9_,\s-]+) in (\S+)', message)
     if not pairs:
@@ -688,6 +694,8 @@ def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> boo
         if rel == 'SKILL.md':
             return False
         if not (skill / rel).is_file():
+            return False
+        if message.startswith('hiss:') and names_file(skill / 'SKILL.md', rel):
             return False
         drop_file(skill, rel)
         dropped[rel] = rules.strip()
