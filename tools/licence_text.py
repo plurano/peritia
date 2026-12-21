@@ -18,8 +18,8 @@ LICENCE_NOTICES_FILE = "skills/licence-notices.yaml"
 NOTICE_PREFIXES = ("Copyright ", "©")
 APACHE_END = "end of terms and conditions"
 PUNCTUATION = str.maketrans({
-    c: '"' for c in "\"'‘’“”„‟«»‹›`"
-} | dict.fromkeys("‐‑‒–—―−", "-"))
+    c: '"' for c in "\"'\u2018\u2019\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a`"
+} | dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"))
 BULLET = re.compile(r"^[-*•◦▪]\s+")
 _LABEL = r"[a-z]|[0-9](?:\.?[0-9])*"
 CLAUSE_LABEL = re.compile(rf"(?<!\S)(?:\(({_LABEL})\)|({_LABEL})[.)])(?=\s|$)")

@@ -1399,7 +1399,7 @@ class _LicenceRegressionTests(unittest.TestCase):
         end_marker = "END OF TERMS AND CONDITIONS"
         apache_end = self.apache.index(end_marker) + len(end_marker)
         formatted_apache = self.apache.replace("http://", "https://").replace(
-            "non-exclusive", "non–exclusive").replace("1. Definitions.", "• 1) Definitions.")
+            "non-exclusive", "non\u2013exclusive").replace("1. Definitions.", "• 1) Definitions.")
         formatted_apache = formatted_apache.replace("(a) You must give", "a. You must give", 1)
         mit_body = self.mit.replace("Copyright (c) <year> <copyright holders>", "")
         cases = (

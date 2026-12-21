@@ -8,8 +8,9 @@
 # The rule set mirrors the 86 Ruff patterns Codacy enables for this repository
 # (codacy_list_repository_tool_patterns, read 2026-11-25), so a finding fails before a push
 # instead of after it. FURB167 is added on top: Codacy reported it on pull request 44 although
-# the pattern list shows it disabled, and nothing local caught it. A change to the Codacy
-# pattern set is mirrored here by hand.
+# the pattern list shows it disabled, and nothing local caught it. I001 is added for the same
+# reason: Codacy reported it on pull request 37. A change to the Codacy pattern set is mirrored
+# here by hand.
 
 target-version = "py312"
 
@@ -32,6 +33,8 @@ select = [
     "S701", "S702", "S704", "TID251", "W605",
     # Codacy finding on pull request 44 (regex flag alias such as re.M).
     "FURB167",
+    # Codacy finding on pull request 37 (unsorted import block).
+    "I001",
     # A blanket `# noqa` would silence every rule on its line, this gate included.
     "PGH004",
 ]
@@ -40,10 +43,6 @@ select = [
 # one file with the rules it may still break, the reason, and the exception category with its
 # expiry, as in .codacy.yml. Any other file, and any other rule in these files, fails.
 #
-# Category C (10 days, entered 2026-11-25, expires 2026-12-05): regex flag aliases (FURB167)
-# and one import-time assert (S101) in files pull request 44 rewrites. Fixing them here would
-# conflict with it; they are fixed once it lands, and the entries go.
-#
 # Category D (120 days, entered 2026-11-25, expires 2027-03-25): subprocess calls (S603, and
 # S607 for a bare program name such as git or reuse). Each passes an argument list without a
 # shell. The entries for the tests and the two skill scripts match the Bandit and Opengrep
@@ -51,20 +50,26 @@ select = [
 # peritia-decided-codacy-verdict-62-test-subprocess and
 # peritia-decided-codacy-verdict-62-skill-subprocess). The S101 entry for check_skills.py
 # covers the asserts of its selftest, which `make test` runs without -O.
+#
+# Category D (120 days, entered 2026-12-21, expires 2027-04-20): unsorted import blocks (I001)
+# in five adopted skill files. They hold upstream text at a pinned commit, so the fix belongs
+# upstream; a local patch per file would only reorder imports.
 [lint.per-file-ignores]
-# Category C (FURB167) and D (S603, S607).
-"tools/adopt_skills.py" = ["FURB167", "S603", "S607"]
-# Category C (FURB167, S101 on the CORE_FUNCTIONS check) and D (S603, S607).
-"tools/candidates.py" = ["FURB167", "S101", "S603", "S607"]
-# Category C (FURB167) and D (S101 selftest asserts).
-"tools/check_skills.py" = ["FURB167", "S101"]
+# Category D.
+"tools/adopt_skills.py" = ["S603", "S607"]
+"tools/candidates.py" = ["S603", "S607"]
+# Category D (S101 selftest asserts).
+"tools/check_skills.py" = ["S101"]
 # Category D.
 "tools/census.py" = ["S603"]
 "tools/install_user_skills.py" = ["S603", "S607"]
 "tools/test_adopt_skills.py" = ["S603"]
 "tools/test_skill_patches.py" = ["S603"]
-"skills/cellprofiler/scripts/nuclei_assay.py" = ["S603"]
-"skills/mageck/scripts/screen_analysis.py" = ["S603"]
+"skills/cellprofiler/scripts/nuclei_assay.py" = ["I001", "S603"]
+"skills/mageck/scripts/screen_analysis.py" = ["I001", "S603"]
+"skills/manim-video/assets/network_graph_scene.py" = ["I001"]
+"skills/operator-approval-loop/references/approval_claims.py" = ["I001"]
+"skills/skill-porter/scripts/test_port_skill.py" = ["I001"]
 # Category D. Praetor vendors this hook script and `praetorctl audit` locks it byte for
 # byte, so it cannot carry a marker here.
 ".config/lefthook/scripts/common.py" = ["S603", "S607"]
