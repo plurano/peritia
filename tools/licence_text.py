@@ -21,7 +21,7 @@ PUNCTUATION = str.maketrans({
     c: '"' for c in "\"'‘’“”„‟«»‹›`"
 } | dict.fromkeys("‐‑‒–—―−", "-"))
 BULLET = re.compile(r"^[-*•◦▪]\s+")
-_LABEL = r"[a-z]|[0-9]+(?:\.[0-9]+)*"
+_LABEL = r"[a-z]|[0-9](?:\.?[0-9])*"
 CLAUSE_LABEL = re.compile(rf"(?<!\S)(?:\(({_LABEL})\)|({_LABEL})[.)])(?=\s|$)")
 _COMMENT = r"(?:(?P<comment><!--|/\*|//|--|[#;*])\s*)?"
 METADATA = re.compile(
