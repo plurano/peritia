@@ -20,6 +20,7 @@ import tempfile
 import unittest
 from collections.abc import Iterator
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -81,6 +82,9 @@ def _blocked() -> dict:
 def _value(receipt: dict, name: str) -> dict:
     """Return the receipt's input value entry called name."""
     return next(item for item in receipt["inputs"] if item["name"] == name)
+
+
+NOT_FINITE_END = "validity bound of 'c_rate' has an end that is not a finite int or float"
 
 
 class EpitropFixtureTest(unittest.TestCase):
@@ -372,10 +376,17 @@ class MethodDefinitionTest(unittest.TestCase):
     def test_refuses_nonfinite_bound_ends(self) -> None:
         """Python dictionaries cannot bypass the finite-number requirement on either bound end."""
         document = _load("method-battery-spm.json")
-        for end, value in (("min", float("nan")), ("max", float("inf")), ("min", float("-inf"))):
+        for end, value in (
+            ("min", float("nan")),
+            ("max", float("inf")),
+            ("min", float("-inf")),
+            ("min", Decimal("Infinity")),
+            ("max", Decimal("NaN")),
+            ("min", Decimal("1.5")),
+        ):
             with self.subTest(end=end, value=value):
                 document["validity_domain"] = [{"input": "c_rate", end: value}]
-                with self.assertRaisesRegex(mc.ContractError, "validity bound of 'c_rate' has a non-finite end"):
+                with self.assertRaisesRegex(mc.ContractError, NOT_FINITE_END):
                     mc.method_from_document(document)
 
     def test_refuses_boolean_bound_ends(self) -> None:
@@ -386,7 +397,7 @@ class MethodDefinitionTest(unittest.TestCase):
             mc.method_from_document(document)
         method = mc.method_from_document(_load("method-battery-spm.json"))
         malformed = replace(method, validity_domain=(mc.Bound("c_rate", True, None),))
-        self.assertEqual(mc._definition_reasons(malformed), ["validity bound of 'c_rate' has a non-finite end"])
+        self.assertEqual(mc._definition_reasons(malformed), [NOT_FINITE_END])
 
     def test_input_count_boundary(self) -> None:
         """Sixty-four inputs read; sixty-five are refused."""
@@ -405,6 +416,18 @@ class MethodDefinitionTest(unittest.TestCase):
         self.assertFalse(bound.holds(298.16))
         self.assertFalse(bound.holds(298.14))
 
+    def test_bound_never_holds_a_nonfinite_value(self) -> None:
+        """An open-ended bound refuses NaN, infinities, booleans and Decimal; ints and finite floats still hold."""
+        upper_only = mc.Bound("c_rate", None, 1.0)
+        lower_only = mc.Bound("c_rate", 0.0, None)
+        for value in (float("-inf"), float("nan"), Decimal("0.5"), True):
+            with self.subTest(value=value):
+                self.assertFalse(upper_only.holds(value))
+        self.assertFalse(lower_only.holds(float("inf")))
+        self.assertTrue(upper_only.holds(1))
+        self.assertTrue(upper_only.holds(1.0))
+        self.assertTrue(lower_only.holds(10**400))
+
 
 class SchemaTest(unittest.TestCase):
     """Failures while loading the local schemas."""
@@ -420,7 +443,16 @@ class SchemaTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "method.schema.json"
             reason_prefix = "^" + re.escape(str(path)) + ": "
-            for broken, reason in ((invalid, "invalid schema:"), (missing_id, r"missing \$id")):
+            unknown_dialect = dict(schema)
+            unknown_dialect["$schema"] = "urn:unknown:dialect"
+            no_dialect = dict(schema)
+            del no_dialect["$schema"]
+            for broken, reason in (
+                (invalid, "invalid schema:"),
+                (missing_id, r"missing \$id"),
+                (unknown_dialect, "schema dialect not recognised:"),
+                (no_dialect, "schema dialect not recognised:"),
+            ):
                 with self.subTest(reason=reason), mock.patch.object(mc, "METHOD_SCHEMA_PATH", path):
                     path.write_text(json.dumps(broken), encoding="utf-8")
                     mc._validators.cache_clear()

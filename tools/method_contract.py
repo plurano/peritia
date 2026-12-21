@@ -37,6 +37,8 @@ from jsonschema import Draft202012Validator, validators
 from jsonschema.exceptions import SchemaError, ValidationError
 from jsonschema.protocols import Validator
 from referencing import Registry, Resource
+from referencing.exceptions import CannotDetermineSpecification
+from referencing.jsonschema import UnknownDialect
 from regress import Regex, RegressError
 
 CONTRACTS_DIR = Path(__file__).resolve().parent / "contracts"
@@ -80,8 +82,17 @@ class Bound:
     max: float | None
 
     def holds(self, value: float) -> bool:
-        """Return whether value lies inside this bound."""
+        """Return whether value is a finite number inside this bound; NaN, infinities and non-numbers never hold."""
+        if not _finite_number(value):
+            return False
         return (self.min is None or value >= self.min) and (self.max is None or value <= self.max)
+
+
+def _finite_number(value: object) -> bool:
+    """Return whether value is an int or a finite float; bool, Decimal and other numeric types are refused."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, float) and math.isfinite(value))
 
 
 @dataclass(frozen=True)
@@ -236,8 +247,12 @@ def _validators() -> dict[str, Validator]:
             raise ContractError(f"{path}: invalid schema: {err.message}") from err
         except KeyError as err:
             raise ContractError(f"{path}: missing $id") from err
+        try:
+            resource = Resource.from_contents(schema)
+        except (CannotDetermineSpecification, UnknownDialect) as err:
+            raise ContractError(f"{path}: schema dialect not recognised: {err!r}") from err
         schemas[path] = schema
-        resources.append((schema_id, Resource.from_contents(schema)))
+        resources.append((schema_id, resource))
     registry = Registry().with_resources(resources)
     return {
         "method": _ContractValidator(schemas[METHOD_SCHEMA_PATH], registry=registry),
@@ -305,9 +320,8 @@ def _definition_reasons(method: Method) -> list[str]:
     for bound in method.validity_domain:
         if method.input(bound.input) is None:
             reasons.append(f"validity bound names undeclared input {bound.input!r}")
-        if any(isinstance(end, bool) or (isinstance(end, float) and not math.isfinite(end))
-               for end in (bound.min, bound.max)):
-            reasons.append(f"validity bound of {bound.input!r} has a non-finite end")
+        if any(end is not None and not _finite_number(end) for end in (bound.min, bound.max)):
+            reasons.append(f"validity bound of {bound.input!r} has an end that is not a finite int or float")
         elif bound.min is not None and bound.max is not None and bound.min > bound.max:
             reasons.append(f"validity bound of {bound.input!r} has min above max")
     return reasons
