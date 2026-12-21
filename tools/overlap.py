@@ -42,10 +42,10 @@ from input_identity import (
     open_fingerprinted_tsv,
     output_lock,
     provider_id,
+    resolve_base_urls,
     staged_output,
     text_sha256,
     tsv_sha256,
-    validate_base_url,
     write_tsv,
 )
 from llm_client import LLMClient, structured_request_parameters
@@ -1027,8 +1027,10 @@ def run(
     embed_model: str | None = DEFAULT_EMBED_MODEL,
     provider: str = "",
     embed_dims: int | None = None,
+    embed_provider: str | None = None,
 ) -> tuple[int, int]:
-    """Detect overlap and write current pair judgments and groups."""
+    """Detect overlap and write current pair judgments and groups. The cache is keyed by embed_provider,
+    which defaults to the judge's provider."""
     overlap_out.parent.mkdir(parents=True, exist_ok=True)
     with output_lock(overlap_out):
         endpoint = provider_id(provider)
@@ -1039,7 +1041,8 @@ def run(
         all_items = candidates + existing
 
         embeddings = get_embeddings(all_items, embed_fn, cache_path, model=embed_model or "",
-                                    provider=provider, embed_dims=embed_dims)
+                                    provider=provider if embed_provider is None else embed_provider,
+                                    embed_dims=embed_dims)
         pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k)
 
         identity = PairJudgeIdentity(judge_model, endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
@@ -1070,6 +1073,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                          help="chat model name for judging (PERITIA_LLM_JUDGE_MODEL)")
     run_cmd.add_argument("--base-url", default=DEFAULT_BASE_URL,
                          help="OpenAI-compatible base URL (PERITIA_LLM_BASE_URL)")
+    run_cmd.add_argument("--embed-base-url", help="embedding endpoint (defaults to --base-url)")
     run_cmd.add_argument("--timeout", type=float, default=300.0, help="request timeout in seconds")
     run_cmd.add_argument("-k", "--k", type=int, default=DEFAULT_K, help="number of nearest neighbours")
     run_cmd.add_argument("--limit", type=int, default=None, help="limit number of candidates processed")
@@ -1085,7 +1089,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if not args.base_url:
             parser.error("missing --base-url (or set PERITIA_LLM_BASE_URL)")
         try:
-            validate_base_url(args.base_url)
+            args.base_url, args.embed_base_url = resolve_base_urls(args.base_url, args.embed_base_url)
         except ValueError as error:
             parser.error(str(error))
         if not args.embed_model:
@@ -1113,18 +1117,23 @@ def _run_cli(args: argparse.Namespace) -> None:
     """Run the overlap stage and print the current summary."""
     client = LLMClient(args.base_url, args.timeout, api_key=os.environ.get("PERITIA_LLM_API_KEY"))
     judge = OverlapJudge(client, args.embed_model, args.judge_model)
+    embedder = judge
+    if provider_id(args.embed_base_url) != provider_id(args.base_url):
+        # The bearer token belongs to the judge endpoint, so another endpoint never receives it.
+        embedder = OverlapJudge(LLMClient(args.embed_base_url, args.timeout), args.embed_model, args.judge_model)
     run(
         candidates_tsv=args.candidates,
         checkouts=args.checkouts,
         skills_dir=args.skills_dir,
         overlap_out=args.out,
         groups_out=args.groups,
-        embed_fn=judge.embed,
+        embed_fn=embedder.embed,
         judge_fn=judge.judge,
         judge_model=args.judge_model,
         cache_path=args.cache,
         embed_model=args.embed_model,
         provider=args.base_url,
+        embed_provider=args.embed_base_url,
         embed_dims=args.embed_dims,
         k=args.k,
         limit=args.limit,

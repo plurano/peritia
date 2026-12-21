@@ -1112,6 +1112,69 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         self.assertIn("https://example.test:8443/v1/embeddings", stderr.getvalue())
         self.assertNotIn("fixture-", stderr.getvalue())
 
+    def cached_providers(self) -> set[str]:
+        """Return the endpoints whose vectors the cache holds."""
+        return {space["provider"] for space in self.load_cache_json()["namespaces"].values()}
+
+    def run_cli_recording_requests(self, *extra: str) -> list[tuple[str, str, str | None]]:
+        """Run the overlap command on a mock server; return host, path and authorization per request."""
+        root = self.cache.parent
+        for name in ("one", "two"):
+            write_skill_file(root, f"owner__{name}/SKILL.md", f"---\nname: {name}\ndescription: {name}\n---\n")
+        candidates = write_candidates(root, [
+            {"source": f"owner/{name}", "path": "SKILL.md", "blob_id": name, "verdict": "candidate"}
+            for name in ("one", "two")
+        ])
+        seen = []
+
+        def answer(request: httpx2.Request) -> httpx2.Response:
+            seen.append((request.url.host, request.url.path, request.headers.get("authorization")))
+            body = json.loads(request.content)
+            if request.url.path.endswith("/embeddings"):
+                return httpx2.Response(200, json={"object": "list", "model": "embed", "data": [
+                    {"object": "embedding", "index": i, "embedding": [1.0, float(i)]}
+                    for i in range(len(body["input"]))]})
+            content = json.dumps({"same_use": False, "reason": "fixture"})
+            return httpx2.Response(200, json={
+                "id": "x", "object": "chat.completion", "created": 0, "model": "judge",
+                "choices": [{"index": 0, "finish_reason": "stop",
+                             "message": {"role": "assistant", "content": content}}]})
+
+        args = ["run", "--candidates", str(candidates), "--checkouts", str(root),
+                "--skills-dir", str(root / "skills"), "--out", str(root / "out.tsv"),
+                "--groups", str(root / "groups.tsv"), "--cache", str(self.cache),
+                "--base-url", "https://chat.test/v1", "--embed-model", "embed", "--judge-model", "judge", *extra]
+        transport = httpx2.MockTransport(answer)
+        with (patch("overlap.LLMClient", side_effect=lambda *a, **kw: llm_client.LLMClient(*a, **kw, transport=transport)),
+              patch.dict(os.environ, {"PERITIA_LLM_API_KEY": "fixture-key"}),
+              patch("sys.stdout", new_callable=io.StringIO)):
+            self.assertEqual(overlap.main(args), 0)
+        return seen
+
+    def test_overlap_cli_separate_embedding_endpoint(self):
+        """Embed at the separate endpoint without the judge's key and key the cache by that endpoint."""
+        seen = self.run_cli_recording_requests("--embed-base-url", "https://embed.test/v1")
+        self.assertEqual({row for row in seen if row[1].endswith("/embeddings")},
+                         {("embed.test", "/v1/embeddings", None)})
+        self.assertEqual({row for row in seen if not row[1].endswith("/embeddings")},
+                         {("chat.test", "/v1/chat/completions", "Bearer fixture-key")})
+        self.assertEqual(self.cached_providers(), {"https://embed.test/v1"})
+
+    def test_overlap_cli_embedding_endpoint_defaults_to_base_url(self):
+        """Without the option both request kinds use the one endpoint and its key."""
+        seen = self.run_cli_recording_requests()
+        self.assertEqual({(host, key) for host, _, key in seen}, {("chat.test", "Bearer fixture-key")})
+        self.assertEqual(self.cached_providers(), {"https://chat.test/v1"})
+
+    def test_overlap_cli_rejects_invalid_embedding_endpoint(self):
+        """Refuse a malformed or empty embedding endpoint by option name."""
+        for url in ("", "embed.test/v1", "https://embed.test/v1?query"):
+            stderr = io.StringIO()
+            with self.subTest(url=url), redirect_stderr(stderr), self.assertRaises(SystemExit):
+                overlap.parse_args(["run", "--base-url", "https://chat.test/v1", "--embed-base-url", url,
+                                    "--embed-model", "embed", "--judge-model", "judge"])
+            self.assertIn("--embed-base-url", stderr.getvalue())
+
     def write_damaged_cache(self):
         """Write a selected namespace containing one invalid vector value."""
         overlap.get_embeddings([self.item], self.embed, self.cache, model="embed", provider="https://embed.test/v1")

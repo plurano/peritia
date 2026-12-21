@@ -222,7 +222,9 @@ namespace is keyed by model, endpoint, preprocessing, and dimensions. Its
 version 2 entries can be reused by their stored text hash. Legacy vectors with
 no input hash are preserved under `legacy_unbound` when saved. Select the model
 with `--embed-model` or `PERITIA_LLM_EMBED_MODEL` and
-the embedding endpoint for overlap with `--base-url` or `PERITIA_LLM_BASE_URL`.
+the embedding endpoint with `--embed-base-url`, which defaults to `--base-url`
+or `PERITIA_LLM_BASE_URL`. Overlap sends `PERITIA_LLM_API_KEY` to the judge
+endpoint only, unless both endpoints are the same.
 Base URLs require a scheme and host and reject queries and fragments.
 Use `--embed-dims` to assert vector length or select between cached lengths.
 Invalid namespace keys or dimensions are skipped with a warning. Malformed
