@@ -11,7 +11,6 @@ reference case of that skill, and its verifier program is a stand-in: the skill 
 from __future__ import annotations
 
 import copy
-from decimal import Decimal
 import hashlib
 import itertools
 import json
@@ -21,6 +20,7 @@ import tempfile
 import unittest
 from collections.abc import Iterator
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
