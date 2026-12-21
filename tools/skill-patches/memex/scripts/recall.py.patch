@@ -1,0 +1,836 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/scripts/recall.py
++++ b/scripts/recall.py
+@@ -3,17 +3,17 @@
+ 
+ import argparse
+ import json
++import math
+ import os
+ import re
++import shlex
+ import sqlite3
+ import subprocess
+ import sys
+-import math
+ import time
++from collections import namedtuple
+ from datetime import datetime
+ from pathlib import Path
+-import shlex
+-from collections import namedtuple
+ 
+ SCRIPT_DIR = Path(__file__).resolve().parent
+ if str(SCRIPT_DIR) not in sys.path:
+@@ -150,10 +150,11 @@
+                 ["git", "-C", str(candidate), "rev-parse", "--short", "HEAD"],
+                 stderr=subprocess.DEVNULL,
+                 text=True,
++                timeout=10,
+             ).strip()
+             if commit:
+                 return commit
+-        except (subprocess.CalledProcessError, FileNotFoundError, PermissionError, OSError):
++        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, PermissionError, OSError):
+             continue
+     return "unknown"
+ 
+@@ -546,9 +547,36 @@
+ 
+ # — Claude Code session parser —————————————————————————————————————————————
+ 
+-def parse_claude_session(path):
+-    """Parse a Claude Code JSONL session file, returning (metadata, messages)."""
+-    session_id = Path(path).stem
++def _claude_message(entry, etype):
++    """Return a role and text, or None for entries excluded from the index."""
++    # Determine role: check both "type" and "role" fields
++    role = entry.get("role", "")
++    if role not in ("user", "assistant"):
++        if etype == "user" or etype == "human":
++            role = "user"
++        elif etype == "assistant":
++            role = "assistant"
++        else:
++            return None
++
++    # Extract text content — handle multiple formats:
++    # 1. {message: {content: "..."}} or {message: {content: [{type:"text",...}]}}
++    # 2. {content: "..."} or {content: [...]}
++    content = extract_claude_content(entry)
++
++    text = extract_text(content)
++    if not text:
++        return None
++
++    # Filter noise (same as Codex parser)
++    if is_noise(text):
++        return None
++
++    return role, text
++
++
++def _read_claude_messages(path):
++    """Read Claude messages and file metadata before applying path fallbacks."""
+     project = None
+     slug = None
+     earliest_ts = None
+@@ -584,29 +612,10 @@
+                 if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
+                     earliest_ts = ts_ms
+ 
+-                # Determine role: check both "type" and "role" fields
+-                role = entry.get("role", "")
+-                if role not in ("user", "assistant"):
+-                    if etype == "user" or etype == "human":
+-                        role = "user"
+-                    elif etype == "assistant":
+-                        role = "assistant"
+-                    else:
+-                        continue
+-
+-                # Extract text content — handle multiple formats:
+-                # 1. {message: {content: "..."}} or {message: {content: [{type:"text",...}]}}
+-                # 2. {content: "..."} or {content: [...]}
+-                content = extract_claude_content(entry)
+-
+-                text = extract_text(content)
+-                if not text:
++                message = _claude_message(entry, etype)
++                if message is None:
+                     continue
+-
+-                # Filter noise (same as Codex parser)
+-                if is_noise(text):
+-                    continue
+-
++                role, text = message
+                 messages.append((role, text))
+ 
+                 # Capture first meaningful user message as summary
+@@ -616,6 +625,16 @@
+     except (OSError, PermissionError) as e:
+         print(f"Warning: skipping {path}: {e}", file=sys.stderr)
+         return None
++    return project, slug, earliest_ts, summary, messages
++
++
++def parse_claude_session(path):
++    """Parse a Claude Code JSONL session file, returning (metadata, messages)."""
++    session_id = Path(path).stem
++    result = _read_claude_messages(path)
++    if result is None:
++        return None
++    project, slug, earliest_ts, summary, messages = result
+ 
+     if not slug:
+         slug = session_id[:12]
+@@ -645,31 +664,60 @@
+ 
+ # — Codex session parser ———————————————————————————————————————————————————
+ 
+-def parse_codex_session(path):
+-    """Parse a Codex JSONL session file, returning (metadata, messages).
++def _codex_entry(entry, session_id, project):
++    """Return the updated session ID and project plus any message role and content."""
++    etype = entry.get("type", "")
++
++    # Current format: {type: "session_meta", payload: {id, cwd, ...}}
++    if etype == "session_meta":
++        payload = entry.get("payload", {})
++        entry_id = payload.get("id", "")
++        if entry_id and session_id.startswith("rollout-"):
++            session_id = entry_id
++        if not project:
++            project = normalize_project_path(payload.get("cwd", ""))
++        return session_id, project, None, None
++
++    # Current format: {type: "response_item", payload: {role, content, ...}}
++    # Legacy format: {role, content, ...} (no type or type="message")
++    if etype == "response_item":
++        payload = entry.get("payload", {})
++        role = payload.get("role", "")
++        content = payload.get("content", "")
++    elif etype in ("event_msg", "turn_context"):
++        return session_id, project, None, None
++    else:
++        # Legacy format — session metadata in first entry
++        if not project and "id" in entry and "instructions" in entry:
++            entry_id = entry.get("id", "")
++            if entry_id and session_id.startswith("rollout-"):
++                session_id = entry_id
++            return session_id, project, None, None
++
++        role = entry.get("role", "")
++        content = entry.get("content", "")
++
++        # Legacy: extract cwd from <environment_context> blocks
++        if not project and isinstance(content, list):
++            for block in content:
++                if isinstance(block, dict):
++                    text = block.get("text", "")
++                    if "Current working directory:" in text:
++                        cwd_match = re.search(
++                            r"Current working directory:\s*(.+)", text
++                        )
++                        if cwd_match:
++                            project = normalize_project_path(cwd_match.group(1).strip())
++    return session_id, project, role, content
+ 
+-    Codex sessions live in ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl.
+-    Supports two formats:
+-      - Legacy: flat entries with {role, content, record_type, id, ...}
+-      - Current: wrapped entries with {timestamp, type, payload: {role, content, ...}}
+-    """
+-    session_id = Path(path).stem
++
++def _read_codex_messages(path, session_id):
++    """Collect Codex messages and metadata, allowing entries to override the filename ID."""
+     project = None
+-    slug = None
+     earliest_ts = None
+     summary = ""
+     messages = []
+ 
+-    # Extract date from path: sessions/YYYY/MM/DD/rollout-...
+-    path_match = re.search(r"sessions/(\d{4}/\d{2}/\d{2})/", path)
+-    date_slug = path_match.group(1).replace("/", "-") if path_match else None
+-
+-    # Extract session UUID from filename: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
+-    uuid_match = re.search(
+-        r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
+-        session_id,
+-    )
+-
+     try:
+         with open(path, "r", encoding="utf-8", errors="replace") as f:
+             for line in f:
+@@ -692,48 +740,7 @@
+                     if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
+                         earliest_ts = ts_ms
+ 
+-                etype = entry.get("type", "")
+-
+-                # Current format: {type: "session_meta", payload: {id, cwd, ...}}
+-                if etype == "session_meta":
+-                    payload = entry.get("payload", {})
+-                    entry_id = payload.get("id", "")
+-                    if entry_id and session_id.startswith("rollout-"):
+-                        session_id = entry_id
+-                    if not project:
+-                        project = normalize_project_path(payload.get("cwd", ""))
+-                    continue
+-
+-                # Current format: {type: "response_item", payload: {role, content, ...}}
+-                # Legacy format: {role, content, ...} (no type or type="message")
+-                if etype == "response_item":
+-                    payload = entry.get("payload", {})
+-                    role = payload.get("role", "")
+-                    content = payload.get("content", "")
+-                elif etype in ("event_msg", "turn_context"):
+-                    continue
+-                else:
+-                    # Legacy format — session metadata in first entry
+-                    if not project and "id" in entry and "instructions" in entry:
+-                        entry_id = entry.get("id", "")
+-                        if entry_id and session_id.startswith("rollout-"):
+-                            session_id = entry_id
+-                        continue
+-
+-                    role = entry.get("role", "")
+-                    content = entry.get("content", "")
+-
+-                    # Legacy: extract cwd from <environment_context> blocks
+-                    if not project and isinstance(content, list):
+-                        for block in content:
+-                            if isinstance(block, dict):
+-                                text = block.get("text", "")
+-                                if "Current working directory:" in text:
+-                                    cwd_match = re.search(
+-                                        r"Current working directory:\s*(.+)", text
+-                                    )
+-                                    if cwd_match:
+-                                        project = normalize_project_path(cwd_match.group(1).strip())
++                session_id, project, role, content = _codex_entry(entry, session_id, project)
+ 
+                 # Only index user and assistant messages (skip developer/system)
+                 if role not in ("user", "assistant"):
+@@ -756,6 +763,34 @@
+     except (OSError, PermissionError) as e:
+         print(f"Warning: skipping {path}: {e}", file=sys.stderr)
+         return None
++    return session_id, project, earliest_ts, summary, messages
++
++
++def parse_codex_session(path):
++    """Parse a Codex JSONL session file, returning (metadata, messages).
++
++    Codex sessions live in ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl.
++    Supports two formats:
++      - Legacy: flat entries with {role, content, record_type, id, ...}
++      - Current: wrapped entries with {timestamp, type, payload: {role, content, ...}}
++    """
++    session_id = Path(path).stem
++    slug = None
++
++    # Extract date from path: sessions/YYYY/MM/DD/rollout-...
++    path_match = re.search(r"sessions/(\d{4}/\d{2}/\d{2})/", path)
++    date_slug = path_match.group(1).replace("/", "-") if path_match else None
++
++    # Extract session UUID from filename: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
++    uuid_match = re.search(
++        r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
++        session_id,
++    )
++
++    result = _read_codex_messages(path, session_id)
++    if result is None:
++        return None
++    session_id, project, earliest_ts, summary, messages = result
+ 
+     if not slug:
+         short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
+@@ -893,11 +928,8 @@
+     return files
+ 
+ 
+-def index_sessions(conn, force=False):
+-    """Scan and index new/changed session files from all sources.
+-
+-    Caller must wrap this in a transaction (e.g. BEGIN IMMEDIATE) for atomicity.
+-    """
++def _prepare_index(conn, force):
++    """Return the prune count, existing file metadata, and files to scan."""
+     if force:
+         # Use individual execute() calls instead of executescript() to
+         # preserve the caller's BEGIN IMMEDIATE transaction.  executescript()
+@@ -935,7 +967,10 @@
+                     continue
+                 if current_mtime != stored_mtime:
+                     sources.append((file_path, src))
++    return orphaned, existing, sources
+ 
++
++def _index_files(conn, force, existing, sources):
+     indexed = 0
+     skipped = 0
+     wrote_messages = False
+@@ -994,6 +1029,16 @@
+         )
+ 
+         indexed += 1
++    return indexed, skipped
++
++
++def index_sessions(conn, force=False):
++    """Scan and index new/changed session files from all sources.
++
++    Caller must wrap this in a transaction (e.g. BEGIN IMMEDIATE) for atomicity.
++    """
++    orphaned, existing, sources = _prepare_index(conn, force)
++    indexed, skipped = _index_files(conn, force, existing, sources)
+ 
+     # Merge all FTS5 segments into one and restore automerge
+     if indexed > 0:
+@@ -1009,6 +1054,12 @@
+ 
+ # — Search —————————————————————————————————————————————————————————————————
+ 
++def _list_result(row):
++    """Build a list result with an empty excerpt and neutral rank."""
++    sid, src, fpath, proj, slug, ts, summ = row
++    return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
++
++
+ def list_sessions(conn, project=None, days=None, source=None, limit=10, query=None,
+                    include_subagents=False, offset=0):
+     """List sessions ordered by recency, optionally filtered by a text query."""
+@@ -1026,11 +1077,7 @@
+         def fetch_rows(batch_limit, batch_offset):
+             return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
+ 
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
+-        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
++        return _collect_visible_rows(fetch_rows, _list_result, limit, offset)
+ 
+     # Query-filtered list mode: match text, then sort by recency.
+     safe_query = sanitize_fts_query(query)
+@@ -1045,11 +1092,7 @@
+             query_params = params + [safe_query, batch_limit, batch_offset]
+             return conn.execute(query_sql, query_params).fetchall()
+ 
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
+-        results = _collect_visible_rows(fetch_rows, build_result, limit, offset)
++        results = _collect_visible_rows(fetch_rows, _list_result, limit, offset)
+     except sqlite3.OperationalError as e:
+         print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
+         return search_like_fallback(
+@@ -1075,6 +1118,18 @@
+     return results
+ 
+ 
++def _cjk_excerpt_texts(conn, matched):
++    """Map matching message row IDs to their full text."""
++    # Batch fetch excerpt texts (eliminates N per-row queries)
++    rowids = [row[1] for row in matched]
++    text_map = {}
++    if rowids:
++        ph = ",".join("?" * len(rowids))
++        for rid, txt in conn.execute(f"SELECT rowid, text FROM messages WHERE rowid IN ({ph})", rowids):
++            text_map[rid] = txt
++    return text_map
++
++
+ def search_cjk_fallback(conn, query, project=None, days=None, source=None, limit=10,
+                         include_subagents=False, preserve_sql_order=False, offset=0):
+     """Fallback search for simple CJK queries using escaped substring matching."""
+@@ -1111,13 +1166,7 @@
+         print(f"CJK fallback search error: {e}", file=sys.stderr)
+         return []
+ 
+-    # Batch fetch excerpt texts (eliminates N per-row queries)
+-    rowids = [row[1] for row in matched]
+-    text_map = {}
+-    if rowids:
+-        ph = ",".join("?" * len(rowids))
+-        for rid, txt in conn.execute(f"SELECT rowid, text FROM messages WHERE rowid IN ({ph})", rowids):
+-            text_map[rid] = txt
++    text_map = _cjk_excerpt_texts(conn, matched)
+ 
+     results = []
+     now_ms = time.time() * 1000
+@@ -1196,8 +1245,8 @@
+     return _filter_deleted(results)[offset:offset + limit]
+ 
+ 
+-def search(conn, query, project=None, days=None, source=None, limit=10, include_subagents=False, offset=0):
+-    """Search indexed sessions."""
++def _build_fts_query(query, project, days, source, limit, include_subagents, offset):
++    """Return the sanitized query, candidate SQL, and bound parameters."""
+     safe_query = sanitize_fts_query(query)
+ 
+     # FTS5 auxiliary functions (bm25, snippet) don't work with GROUP BY.
+@@ -1231,26 +1280,11 @@
+         ORDER BY best_rank
+         LIMIT ?
+     """
++    return safe_query, inner_sql, fts_params
+ 
+-    try:
+-        # Two-pass: first get sessions+ranks, then fetch snippets individually
+-        ranked = conn.execute(inner_sql, fts_params).fetchall()
+-    except sqlite3.OperationalError as e:
+-        print(f"FTS search error, falling back to LIKE: {e}", file=sys.stderr)
+-        return _filter_deleted(search_like_fallback(
+-            conn, query, project=project, days=days, source=source,
+-            limit=limit, include_subagents=include_subagents, offset=offset,
+-        ))
+-
+-    if not ranked:
+-        # FTS returned nothing — try CJK substring fallback for CJK queries.
+-        if contains_cjk(query) and is_simple_query(query):
+-            return _filter_deleted(search_cjk_fallback(
+-                conn, query, project=project, days=days, source=source,
+-                limit=limit, include_subagents=include_subagents, offset=offset,
+-            ))
+-        return []
+ 
++def _ranked_page(conn, ranked, offset, limit):
++    """Rank visible sessions by relevance and recency before pagination."""
+     # Batch fetch session metadata (eliminates N per-session queries)
+     session_ids = [sid for sid, _ in ranked]
+     ph = ",".join("?" * len(session_ids))
+@@ -1288,6 +1322,35 @@
+     # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
+     candidates.sort(key=lambda c: c[2])
+     page = candidates[offset:offset + limit]
++    return page
++
++
++def search(conn, query, project=None, days=None, source=None, limit=10, include_subagents=False, offset=0):
++    """Search indexed sessions."""
++    safe_query, inner_sql, fts_params = _build_fts_query(
++        query, project, days, source, limit, include_subagents, offset
++    )
++
++    try:
++        # Two-pass: first get sessions+ranks, then fetch snippets individually
++        ranked = conn.execute(inner_sql, fts_params).fetchall()
++    except sqlite3.OperationalError as e:
++        print(f"FTS search error, falling back to LIKE: {e}", file=sys.stderr)
++        return _filter_deleted(search_like_fallback(
++            conn, query, project=project, days=days, source=source,
++            limit=limit, include_subagents=include_subagents, offset=offset,
++        ))
++
++    if not ranked:
++        # FTS returned nothing — try CJK substring fallback for CJK queries.
++        if contains_cjk(query) and is_simple_query(query):
++            return _filter_deleted(search_cjk_fallback(
++                conn, query, project=project, days=days, source=source,
++                limit=limit, include_subagents=include_subagents, offset=offset,
++            ))
++        return []
++
++    page = _ranked_page(conn, ranked, offset, limit)
+ 
+     # Second pass: fetch snippets only for the final result page.
+     results = []
+@@ -1356,35 +1419,15 @@
+     return suggestions
+ 
+ 
+-def build_doctor_payload(conn, fix_applied=False, actions=None):
+-    """Collect health diagnostics for the local recall index."""
+-    can_write = True
+-    write_error = ""
++def _safe_size(p):
+     try:
+-        conn.execute("BEGIN IMMEDIATE")
+-        conn.rollback()
+-    except sqlite3.Error as e:
+-        can_write = False
+-        write_error = str(e)
+-
+-    total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+-    total_messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+-    subagent_sessions = conn.execute(
+-        "SELECT COUNT(*) FROM sessions WHERE COALESCE(is_subagent, 0) = 1"
+-    ).fetchone()[0]
+-    source_rows = conn.execute(
+-        "SELECT source, COUNT(*) FROM sessions GROUP BY source ORDER BY source"
+-    ).fetchall()
+-    by_source = {source: count for source, count in source_rows}
+-    latest_session_ts = conn.execute("SELECT MAX(timestamp) FROM sessions").fetchone()[0]
+-    latest_mtime = conn.execute("SELECT MAX(mtime) FROM sessions").fetchone()[0]
++        return p.stat().st_size
++    except OSError:
++        return 0
+ 
+-    def _safe_size(p):
+-        try:
+-            return p.stat().st_size
+-        except OSError:
+-            return 0
+ 
++def _doctor_storage(conn, can_write, write_error, total_sessions):
++    """Return health checks, warnings, and database, WAL, and SHM sizes."""
+     db_exists = DB_PATH.exists()
+     db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
+     wal_path = Path(str(DB_PATH) + "-wal")
+@@ -1412,6 +1455,35 @@
+         warnings.append("Neither Claude nor Codex session directory exists.")
+     if total_sessions == 0:
+         warnings.append("Index is empty. Run a search/list once to trigger indexing.")
++    return checks, warnings, db_size_bytes, wal_size_bytes, shm_size_bytes
++
++
++def build_doctor_payload(conn, fix_applied=False, actions=None):
++    """Collect health diagnostics for the local recall index."""
++    can_write = True
++    write_error = ""
++    try:
++        conn.execute("BEGIN IMMEDIATE")
++        conn.rollback()
++    except sqlite3.Error as e:
++        can_write = False
++        write_error = str(e)
++
++    total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
++    total_messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
++    subagent_sessions = conn.execute(
++        "SELECT COUNT(*) FROM sessions WHERE COALESCE(is_subagent, 0) = 1"
++    ).fetchone()[0]
++    source_rows = conn.execute(
++        "SELECT source, COUNT(*) FROM sessions GROUP BY source ORDER BY source"
++    ).fetchall()
++    by_source = {source: count for source, count in source_rows}
++    latest_session_ts = conn.execute("SELECT MAX(timestamp) FROM sessions").fetchone()[0]
++    latest_mtime = conn.execute("SELECT MAX(mtime) FROM sessions").fetchone()[0]
++
++    checks, warnings, db_size_bytes, wal_size_bytes, shm_size_bytes = _doctor_storage(
++        conn, can_write, write_error, total_sessions
++    )
+ 
+     payload = {
+         "name": SKILL_NAME,
+@@ -1523,7 +1595,8 @@
+             print(f"  - {suggestion}")
+ 
+ 
+-def main():
++def _parse_args():
++    """Validate CLI arguments and return None after printing version information."""
+     parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
+     parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
+     parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
+@@ -1561,6 +1634,140 @@
+         parser.error("--reindex cannot be combined with --doctor")
+     if not args.list and not args.query and not args.doctor:
+         parser.error("QUERY is required unless --list or --doctor is used")
++    return args
++
++
++def _print_json_results(args, inc_sub, show_summary, total_sessions, total_messages, results, display_slugs):
++    """Print a nonempty result page with its filters and index totals."""
++    payload = {
++        "mode": "list" if args.list else "search",
++        "query": args.query,
++        "filters": {
++            "project": args.project,
++            "days": args.days,
++            "source": args.source,
++            "limit": args.limit,
++            "offset": args.offset,
++            "include_subagents": inc_sub,
++        },
++        "index": {
++            "total_sessions": total_sessions,
++            "total_messages": total_messages,
++        },
++        "output": {
++            "summary_len": args.summary_len,
++            "summary_enabled": show_summary,
++        },
++    }
++    payload["results"] = [
++        result_to_dict(
++            row,
++            display_slugs.get(row.session_id),
++            summary_len=args.summary_len,
++            include_summary=show_summary,
++        )
++        for row in results
++    ]
++    print(json.dumps(payload, ensure_ascii=False, indent=2))
++
++
++def _print_text_results(args, show_summary, total_sessions, total_messages, results, display_slugs):
++    """Print numbered sessions with summaries, resume commands, and excerpts."""
++    verb = "Listed" if args.list else "Found"
++    print(f"{verb} {len(results)} sessions (index: {total_sessions} sessions, {total_messages} messages):\n")
++
++    for i, (session_id, source, file_path, project, slug, timestamp, excerpt, rank, summary) in enumerate(results, 1):
++        date = format_timestamp(timestamp, precise=True)
++        src_tag = f"[{source}]" if source else ""
++        parent_sid = subagent_parent_session_id(file_path)
++        subagent_tag = f" [subagent of {parent_sid}]" if parent_sid else ""
++        proj_name = Path(project).name if project else "unknown"
++        display_slug = display_slugs.get(session_id, slug)
++        print(f"[{i}] {date} | {proj_name} {src_tag}{subagent_tag}")
++        summary_display = truncate_summary(summary, args.summary_len) if show_summary else ""
++        if summary_display:
++            print(f"    {summary_display}")
++        if project:
++            print(f"    Project: {project}")
++        print(f"    ID: {session_id}")
++        if display_slug and display_slug != session_id:
++            print(f"    Slug: {display_slug}")
++        if parent_sid:
++            print(f"    Parent: {parent_sid}")
++        if file_path:
++            print(f"    File: {file_path}")
++        resume_cmd = build_resume_command(source, project, session_id)
++        if resume_cmd:
++            print(f"    Resume: {resume_cmd}")
++        if excerpt:
++            excerpt_clean = make_excerpt(excerpt)
++            print(f"    > {excerpt_clean}")
++        print()
++
++
++def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages):
++    """Run the requested search or listing and print the result page."""
++    # Search or list
++    if args.list:
++        results = list_sessions(
++            conn,
++            project=args.project,
++            days=args.days,
++            source=args.source,
++            limit=args.limit,
++            query=args.query,
++            include_subagents=inc_sub,
++            offset=args.offset,
++        )
++    else:
++        results = search(
++            conn, args.query, project=args.project, days=args.days,
++            source=args.source, limit=args.limit, include_subagents=inc_sub,
++            offset=args.offset,
++        )
++
++    if not results:
++        if args.json:
++            payload = {
++                "mode": "list" if args.list else "search",
++                "query": args.query,
++                "filters": {
++                    "project": args.project,
++                    "days": args.days,
++                    "source": args.source,
++                    "limit": args.limit,
++                    "offset": args.offset,
++                    "include_subagents": inc_sub,
++                },
++                "index": {
++                    "total_sessions": total_sessions,
++                    "total_messages": total_messages,
++                },
++                "output": {
++                    "summary_len": args.summary_len,
++                    "summary_enabled": show_summary,
++                },
++                "results": [],
++            }
++            print(json.dumps(payload, ensure_ascii=False, indent=2))
++        else:
++            print("No sessions found." if args.list else "No matching sessions found.")
++        return
++
++    # Deduplicate slugs across results
++    display_slugs = deduplicate_slugs(results)
++
++    if args.json:
++        _print_json_results(args, inc_sub, show_summary, total_sessions, total_messages, results, display_slugs)
++        return
++
++    _print_text_results(args, show_summary, total_sessions, total_messages, results, display_slugs)
++
++
++def main():
++    args = _parse_args()
++    if args is None:
++        return
+ 
+     inc_sub = args.include_subagents
+     show_summary = not args.no_summary
+@@ -1612,119 +1819,7 @@
+         if orphaned > 0:
+             print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
+ 
+-        # Search or list
+-        if args.list:
+-            results = list_sessions(
+-                conn,
+-                project=args.project,
+-                days=args.days,
+-                source=args.source,
+-                limit=args.limit,
+-                query=args.query,
+-                include_subagents=inc_sub,
+-                offset=args.offset,
+-            )
+-        else:
+-            results = search(
+-                conn, args.query, project=args.project, days=args.days,
+-                source=args.source, limit=args.limit, include_subagents=inc_sub,
+-                offset=args.offset,
+-            )
+-
+-        if not results:
+-            if args.json:
+-                payload = {
+-                    "mode": "list" if args.list else "search",
+-                    "query": args.query,
+-                    "filters": {
+-                        "project": args.project,
+-                        "days": args.days,
+-                        "source": args.source,
+-                        "limit": args.limit,
+-                        "offset": args.offset,
+-                        "include_subagents": inc_sub,
+-                    },
+-                    "index": {
+-                        "total_sessions": total_sessions,
+-                        "total_messages": total_messages,
+-                    },
+-                    "output": {
+-                        "summary_len": args.summary_len,
+-                        "summary_enabled": show_summary,
+-                    },
+-                    "results": [],
+-                }
+-                print(json.dumps(payload, ensure_ascii=False, indent=2))
+-            else:
+-                print("No sessions found." if args.list else "No matching sessions found.")
+-            return
+-
+-        # Deduplicate slugs across results
+-        display_slugs = deduplicate_slugs(results)
+-
+-        if args.json:
+-            payload = {
+-                "mode": "list" if args.list else "search",
+-                "query": args.query,
+-                "filters": {
+-                    "project": args.project,
+-                    "days": args.days,
+-                    "source": args.source,
+-                    "limit": args.limit,
+-                    "offset": args.offset,
+-                    "include_subagents": inc_sub,
+-                },
+-                "index": {
+-                    "total_sessions": total_sessions,
+-                    "total_messages": total_messages,
+-                },
+-                "output": {
+-                    "summary_len": args.summary_len,
+-                    "summary_enabled": show_summary,
+-                },
+-            }
+-            payload["results"] = [
+-                result_to_dict(
+-                    row,
+-                    display_slugs.get(row.session_id),
+-                    summary_len=args.summary_len,
+-                    include_summary=show_summary,
+-                )
+-                for row in results
+-            ]
+-            print(json.dumps(payload, ensure_ascii=False, indent=2))
+-            return
+-
+-        verb = "Listed" if args.list else "Found"
+-        print(f"{verb} {len(results)} sessions (index: {total_sessions} sessions, {total_messages} messages):\n")
+-
+-        for i, (session_id, source, file_path, project, slug, timestamp, excerpt, rank, summary) in enumerate(results, 1):
+-            date = format_timestamp(timestamp, precise=True)
+-            src_tag = f"[{source}]" if source else ""
+-            parent_sid = subagent_parent_session_id(file_path)
+-            subagent_tag = f" [subagent of {parent_sid}]" if parent_sid else ""
+-            proj_name = Path(project).name if project else "unknown"
+-            display_slug = display_slugs.get(session_id, slug)
+-            print(f"[{i}] {date} | {proj_name} {src_tag}{subagent_tag}")
+-            summary_display = truncate_summary(summary, args.summary_len) if show_summary else ""
+-            if summary_display:
+-                print(f"    {summary_display}")
+-            if project:
+-                print(f"    Project: {project}")
+-            print(f"    ID: {session_id}")
+-            if display_slug and display_slug != session_id:
+-                print(f"    Slug: {display_slug}")
+-            if parent_sid:
+-                print(f"    Parent: {parent_sid}")
+-            if file_path:
+-                print(f"    File: {file_path}")
+-            resume_cmd = build_resume_command(source, project, session_id)
+-            if resume_cmd:
+-                print(f"    Resume: {resume_cmd}")
+-            if excerpt:
+-                excerpt_clean = make_excerpt(excerpt)
+-                print(f"    > {excerpt_clean}")
+-            print()
++        _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages)
+     finally:
+         if conn:
+             conn.close()

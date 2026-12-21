@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub Repo Insights"
+  short_description: "Analyze repository traffic, growth, and acquisition"
+  default_prompt: "Use $github-repo-insights to analyze this GitHub repository’s traffic, growth, referrers, popular content, and recent momentum."

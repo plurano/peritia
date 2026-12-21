@@ -12,6 +12,7 @@ ai-logo-maker	sickn33/agentic-awesome-skills
 ai-multilingual-dubbing	sickn33/agentic-awesome-skills			
 ai-photo-restyler	sickn33/agentic-awesome-skills			
 ai-podcast-voiceover	sickn33/agentic-awesome-skills	media	media-automation-apps;other	113
+align-goals	awesome-skills/align-goals	planning-fleet-mgmt	other	
 android-clean-architecture	affaan-m/ecc			
 api-connector-builder	affaan-m/ecc			
 api-contract-testing	sickn33/agentic-awesome-skills			
@@ -60,6 +61,7 @@ conventional-commit-review	affaan-m/ecc	review-audit;docs-writing	governance-dev
 council-multi-model	affaan-m/ecc	review-audit;planning-fleet-mgmt	agent-runtime-llm-serving;other	50
 counterparty-channel-discipline	affaan-m/ecc			
 cpp-testing	affaan-m/ecc			
+create-html-deck	awesome-skills/create-html-deck	design-frontend;docs-writing	other	
 dashboard-builder	affaan-m/ecc			
 data-throughput-accelerator	affaan-m/ecc			
 deep-research-framework	sickn33/agentic-awesome-skills	research;docs-writing	other	15
@@ -88,10 +90,12 @@ fastapi-patterns	affaan-m/ecc
 feature-tracking	sickn33/agentic-awesome-skills	planning-fleet-mgmt;docs-writing	other	48
 fedramp-compliance	sickn33/agentic-awesome-skills			
 finance-billing-ops	affaan-m/ecc	research;data-science	other	21
+first-principles-skill	awesome-skills/first-principles-skill	research;planning-fleet-mgmt	other	
 five-axis-code-review	sickn33/agentic-awesome-skills	review-audit	other	106
 frontend-a11y	affaan-m/ecc	design-frontend;review-audit	other	24
 frontend-patterns	affaan-m/ecc	coding;design-frontend	other	36
 git-commit-message	sickn33/agentic-awesome-skills	docs-writing	other	32
+github-repo-insights	awesome-skills/github-repo-insights	research	other	
 glasser	sickn33/agentic-awesome-skills	research	other	9
 google-workspace-ops	affaan-m/ecc			
 graceful-shutdown	sickn33/agentic-awesome-skills			
@@ -120,6 +124,7 @@ laravel-patterns	affaan-m/ecc
 laravel-verification	affaan-m/ecc			
 latency-critical-systems	affaan-m/ecc			
 llm-trading-agent-security	affaan-m/ecc			
+loop-finder-skill	awesome-skills/loop-finder-skill	planning-fleet-mgmt;research	governance-devtooling	
 mageck	K-Dense-AI/scientific-agent-skills			
 mailtrap-email-integration	affaan-m/ecc			
 make-interfaces-feel-better	affaan-m/ecc	docs-writing	other	22
@@ -136,6 +141,7 @@ markstream-vue2-vite	sickn33/agentic-awesome-skills	coding;design-frontend	other
 md2video-audio	sickn33/agentic-awesome-skills			
 mdpr-skill	sickn33/agentic-awesome-skills			
 meeting-notes	sickn33/agentic-awesome-skills	docs-writing	other	157
+memex	awesome-skills/memex	planning-fleet-mgmt	agent-runtime-llm-serving	
 messages-ops	affaan-m/ecc	docs-writing	other	22
 motion-advanced	affaan-m/ecc	docs-writing	other	22
 motion-foundations	affaan-m/ecc	docs-writing	other	22

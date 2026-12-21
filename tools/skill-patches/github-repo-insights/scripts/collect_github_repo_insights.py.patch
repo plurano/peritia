@@ -1,0 +1,257 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/scripts/collect_github_repo_insights.py
++++ b/scripts/collect_github_repo_insights.py
+@@ -13,10 +13,10 @@
+ from pathlib import Path
+ from typing import Any
+ 
+-
+ SCHEMA_VERSION = 1
+ WINDOW_DAYS = 14
+ MAX_STAR_PAGES = 100
++GH_TIMEOUT_SECONDS = 60
+ REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+ STAR_QUERY = """
+ query($owner: String!, $name: String!, $cursor: String) {
+@@ -35,13 +35,21 @@
+     """Raised when a required GitHub request fails."""
+ 
+ 
++def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
++    try:
++        return subprocess.run(
++            ["gh", *args],
++            check=False,
++            capture_output=True,
++            text=True,
++            timeout=GH_TIMEOUT_SECONDS,
++        )
++    except subprocess.TimeoutExpired as exc:
++        raise GitHubError(f"gh gave no answer within {GH_TIMEOUT_SECONDS} seconds") from exc
++
++
+ def run_gh(args: list[str]) -> Any:
+-    result = subprocess.run(
+-        ["gh", *args],
+-        check=False,
+-        capture_output=True,
+-        text=True,
+-    )
++    result = run_gh_process(args)
+     if result.returncode != 0:
+         message = result.stderr.strip() or result.stdout.strip() or "unknown gh error"
+         raise GitHubError(message)
+@@ -64,11 +72,8 @@
+ 
+ 
+ def detect_repository() -> str:
+-    result = subprocess.run(
+-        ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+-        check=False,
+-        capture_output=True,
+-        text=True,
++    result = run_gh_process(
++        ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
+     )
+     if result.returncode != 0 or not result.stdout.strip():
+         raise GitHubError(
+@@ -147,6 +152,38 @@
+     return max(daily, key=lambda item: int(item.get("count", 0)))
+ 
+ 
++def star_page(owner: str, name: str, cursor: str | None) -> dict[str, Any]:
++    args = [
++        "api",
++        "graphql",
++        "-f",
++        f"query={STAR_QUERY}",
++        "-F",
++        f"owner={owner}",
++        "-F",
++        f"name={name}",
++    ]
++    if cursor:
++        args.extend(["-F", f"cursor={cursor}"])
++    return run_gh(args)["data"]["repository"]["stargazers"]
++
++
++def count_star_edges(
++    edges: list[dict[str, Any]],
++    counts: Counter[str],
++    start: datetime,
++    end: datetime,
++) -> datetime | None:
++    """Count the stars inside the window and return the oldest star of the page."""
++    oldest: datetime | None = None
++    for edge in edges:
++        starred_at = datetime.fromisoformat(edge["starredAt"].replace("Z", "+00:00"))
++        oldest = starred_at if oldest is None else min(oldest, starred_at)
++        if start <= starred_at < end + timedelta(days=1):
++            counts[starred_at.date().isoformat()] += 1
++    return oldest
++
++
+ def collect_recent_stars(
+     owner: str,
+     name: str,
+@@ -157,42 +194,20 @@
+     cursor: str | None = None
+     total_count: int | None = None
+     counts: Counter[str] = Counter()
+-    page_count = 0
+     status = "available"
+ 
+     try:
+-        while True:
+-            page_count += 1
+-            args = [
+-                "api",
+-                "graphql",
+-                "-f",
+-                f"query={STAR_QUERY}",
+-                "-F",
+-                f"owner={owner}",
+-                "-F",
+-                f"name={name}",
+-            ]
+-            if cursor:
+-                args.extend(["-F", f"cursor={cursor}"])
+-            payload = run_gh(args)
+-            connection = payload["data"]["repository"]["stargazers"]
++        for page_count in range(1, MAX_STAR_PAGES + 1):
++            connection = star_page(owner, name, cursor)
+             total_count = int(connection["totalCount"])
+-            edges = connection.get("edges") or []
+-
+-            oldest: datetime | None = None
+-            for edge in edges:
+-                starred_at = datetime.fromisoformat(edge["starredAt"].replace("Z", "+00:00"))
+-                oldest = starred_at if oldest is None else min(oldest, starred_at)
+-                if start <= starred_at < end + timedelta(days=1):
+-                    counts[starred_at.date().isoformat()] += 1
++            oldest = count_star_edges(connection.get("edges") or [], counts, start, end)
+ 
+             page_info = connection["pageInfo"]
+             if not page_info.get("hasPreviousPage"):
+                 break
+             if oldest is not None and oldest < start:
+                 break
+-            if page_count >= MAX_STAR_PAGES:
++            if page_count == MAX_STAR_PAGES:
+                 warnings.append(
+                     f"star event history truncated after {MAX_STAR_PAGES} pages"
+                 )
+@@ -259,6 +274,48 @@
+     )
+ 
+ 
++def traffic_access(values: list[Any | None]) -> str:
++    available_count = sum(value is not None for value in values)
++    if available_count == len(values):
++        return "available"
++    return "unavailable" if available_count == 0 else "incomplete"
++
++
++def repository_block(metadata: dict[str, Any]) -> dict[str, Any]:
++    return {
++        "name_with_owner": metadata["full_name"],
++        "url": metadata["html_url"],
++        "description": metadata.get("description"),
++        "visibility": metadata.get("visibility"),
++        "default_branch": metadata.get("default_branch"),
++        "created_at": metadata.get("created_at"),
++        "updated_at": metadata.get("updated_at"),
++        "pushed_at": metadata.get("pushed_at"),
++        "primary_language": metadata.get("language"),
++        "topics": metadata.get("topics") or [],
++    }
++
++
++def community_block(
++    metadata: dict[str, Any], latest_release: dict[str, Any] | None
++) -> dict[str, Any]:
++    return {
++        "forks": int(metadata.get("forks_count", 0)),
++        "watchers": int(metadata.get("subscribers_count", 0)),
++        "open_issues_and_pull_requests": int(metadata.get("open_issues_count", 0)),
++        "latest_release": (
++            {
++                "tag": latest_release.get("tag_name"),
++                "name": latest_release.get("name"),
++                "published_at": latest_release.get("published_at"),
++                "url": latest_release.get("html_url"),
++            }
++            if latest_release
++            else None
++        ),
++    }
++
++
+ def build_snapshot(repository: str) -> dict[str, Any]:
+     owner, name = repository.split("/", 1)
+     warnings: list[str] = []
+@@ -282,16 +339,6 @@
+     graph_total, star_daily, star_status = collect_recent_stars(
+         owner, name, start, end, warnings
+     )
+-    traffic_values = [views, clones, referrers, paths]
+-    available_count = sum(value is not None for value in traffic_values)
+-    traffic_status = (
+-        "available"
+-        if available_count == len(traffic_values)
+-        else "unavailable"
+-        if available_count == 0
+-        else "incomplete"
+-    )
+-
+     current_stars = int(metadata.get("stargazers_count", 0))
+     return {
+         "schema_version": SCHEMA_VERSION,
+@@ -302,20 +349,9 @@
+             "end_utc": end.date().isoformat(),
+             "source": window_source,
+         },
+-        "repository": {
+-            "name_with_owner": metadata["full_name"],
+-            "url": metadata["html_url"],
+-            "description": metadata.get("description"),
+-            "visibility": metadata.get("visibility"),
+-            "default_branch": metadata.get("default_branch"),
+-            "created_at": metadata.get("created_at"),
+-            "updated_at": metadata.get("updated_at"),
+-            "pushed_at": metadata.get("pushed_at"),
+-            "primary_language": metadata.get("language"),
+-            "topics": metadata.get("topics") or [],
+-        },
++        "repository": repository_block(metadata),
+         "access": {
+-            "traffic": {"status": traffic_status},
++            "traffic": {"status": traffic_access([views, clones, referrers, paths])},
+             "star_events": {
+                 "status": star_status,
+             },
+@@ -334,21 +370,7 @@
+             "comparison": comparison(star_daily) if star_daily else None,
+             "peak": peak(star_daily),
+         },
+-        "community": {
+-            "forks": int(metadata.get("forks_count", 0)),
+-            "watchers": int(metadata.get("subscribers_count", 0)),
+-            "open_issues_and_pull_requests": int(metadata.get("open_issues_count", 0)),
+-            "latest_release": (
+-                {
+-                    "tag": latest_release.get("tag_name"),
+-                    "name": latest_release.get("name"),
+-                    "published_at": latest_release.get("published_at"),
+-                    "url": latest_release.get("html_url"),
+-                }
+-                if latest_release
+-                else None
+-            ),
+-        },
++        "community": community_block(metadata, latest_release),
+         "warnings": warnings,
+     }
+ 

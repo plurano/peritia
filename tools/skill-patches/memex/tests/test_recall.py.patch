@@ -1,0 +1,147 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/tests/test_recall.py
++++ b/tests/test_recall.py
+@@ -143,7 +143,7 @@
+         self.assertEqual(recall.infer_project_from_path(path), "/Users/admin/work")
+ 
+     def test_no_match(self):
+-        self.assertEqual(recall.infer_project_from_path("/tmp/session.jsonl"), "")
++        self.assertEqual(recall.infer_project_from_path("/srv/session.jsonl"), "")
+ 
+     def test_none_input(self):
+         self.assertEqual(recall.infer_project_from_path(None), "")
+@@ -172,31 +172,31 @@
+ class TestResumeCommand(unittest.TestCase):
+ 
+     def test_claude_resume_command(self):
+-        cmd = recall.build_resume_command("claude", "/tmp/my project", "abc-123")
+-        self.assertEqual(cmd, "cd '/tmp/my project' && claude --resume abc-123")
++        cmd = recall.build_resume_command("claude", "/srv/my project", "abc-123")
++        self.assertEqual(cmd, "cd '/srv/my project' && claude --resume abc-123")
+ 
+     def test_codex_resume_command(self):
+-        cmd = recall.build_resume_command("codex", "/tmp/work", "sid")
+-        self.assertEqual(cmd, "cd /tmp/work && codex resume sid")
++        cmd = recall.build_resume_command("codex", "/srv/work", "sid")
++        self.assertEqual(cmd, "cd /srv/work && codex resume sid")
+ 
+     def test_unknown_source(self):
+-        self.assertEqual(recall.build_resume_command("unknown", "/tmp", "sid"), "")
++        self.assertEqual(recall.build_resume_command("unknown", "/srv", "sid"), "")
+ 
+ 
+ class TestResultSerialization(unittest.TestCase):
+ 
+     def test_summary_truncation_and_resume_command(self):
+         row = recall.SearchResult(
+-            "sid-1234", "codex", "/tmp/file.jsonl", "/tmp/work", "slug",
++            "sid-1234", "codex", "/srv/file.jsonl", "/srv/work", "slug",
+             1709510400000, "", 0.0, "a" * 40,
+         )
+         result = recall.result_to_dict(row, summary_len=10, include_summary=True)
+         self.assertEqual(result["summary"], "aaaaaaa...")
+-        self.assertEqual(result["resume_command"], "cd /tmp/work && codex resume sid-1234")
++        self.assertEqual(result["resume_command"], "cd /srv/work && codex resume sid-1234")
+ 
+     def test_summary_disabled(self):
+         row = recall.SearchResult(
+-            "sid-1", "claude", "/tmp/file.jsonl", "/tmp/work", "slug",
++            "sid-1", "claude", "/srv/file.jsonl", "/srv/work", "slug",
+             1709510400000, "", 0.0, "hello world",
+         )
+         result = recall.result_to_dict(row, summary_len=20, include_summary=False)
+@@ -658,7 +658,7 @@
+ class TestVersionHelpers(unittest.TestCase):
+ 
+     def test_build_version_payload_without_db(self):
+-        with patch.object(recall, "DB_PATH", Path("/tmp/nonexistent-recall-db.sqlite")), \
++        with patch.object(recall, "DB_PATH", Path("/srv/nonexistent-recall-db.sqlite")), \
+              patch.object(recall, "detect_commit_sha", return_value="abc1234"):
+             payload = recall.build_version_payload()
+         self.assertEqual(payload["name"], "memex")
+@@ -714,7 +714,7 @@
+                     {
+                         "type": "user",
+                         "role": "user",
+-                        "cwd": "/tmp/demo",
++                        "cwd": "/srv/demo",
+                         "message": {"content": "hello"},
+                         "timestamp": "2026-03-05T10:00:00Z",
+                     }
+@@ -829,8 +829,9 @@
+             path = f.name
+ 
+         try:
+-            import read_session
+             import importlib
++
++            import read_session
+             importlib.reload(read_session)
+             messages = list(read_session.iter_messages(path))
+             self.assertEqual(len(messages), 1)
+@@ -847,8 +848,9 @@
+             path = f.name
+ 
+         try:
+-            import read_session
+             import importlib
++
++            import read_session
+             importlib.reload(read_session)
+             messages = list(read_session.iter_messages(path))
+             self.assertEqual(messages, [("user", "top level content survives")])
+@@ -894,7 +896,7 @@
+             with open(path, "w") as f:
+                 entries = [
+                     {"timestamp": "2026-03-04T10:00:00Z", "type": "session_meta",
+-                     "payload": {"id": "my-session", "cwd": "/tmp/test"}},
++                     "payload": {"id": "my-session", "cwd": "/srv/test"}},
+                     {"timestamp": "2026-03-04T10:00:01Z", "type": "response_item",
+                      "payload": {"role": "user", "content": "hello"}},
+                     {"timestamp": "2026-03-04T10:00:02Z", "type": "response_item",
+@@ -908,7 +910,7 @@
+             metadata, messages = result
+             self.assertEqual(metadata["source"], "codex")
+             self.assertEqual(metadata["session_id"], "my-session")
+-            self.assertEqual(metadata["project"], recall.normalize_project_path("/tmp/test"))
++            self.assertEqual(metadata["project"], recall.normalize_project_path("/srv/test"))
+             self.assertEqual(len(messages), 2)
+             self.assertEqual(metadata["summary"], "hello")
+         finally:
+@@ -1273,7 +1275,7 @@
+             with open(session_path, "w") as f:
+                 f.write(json.dumps({
+                     "type": "user", "role": "user",
+-                    "cwd": "/tmp/demo",
++                    "cwd": "/srv/demo",
+                     "message": {"content": "hello"},
+                     "timestamp": "2026-03-05T10:00:00Z",
+                 }) + "\n")
+@@ -1412,7 +1414,7 @@
+                 json.dumps({
+                     "type": "user",
+                     "role": "user",
+-                    "cwd": "/tmp/demo",
++                    "cwd": "/srv/demo",
+                     "message": {"content": "<system-reminder>noise"},
+                     "timestamp": "2026-03-05T10:00:00Z",
+                 }) + "\n",
+@@ -1500,13 +1502,13 @@
+     """SearchResult should support both named and positional access."""
+ 
+     def test_named_access(self):
+-        r = recall.SearchResult("s1", "claude", "/tmp/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
++        r = recall.SearchResult("s1", "claude", "/srv/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
+         self.assertEqual(r.session_id, "s1")
+         self.assertEqual(r.rank, -0.5)
+-        self.assertEqual(r.file_path, "/tmp/f.jsonl")
++        self.assertEqual(r.file_path, "/srv/f.jsonl")
+ 
+     def test_tuple_unpacking(self):
+-        r = recall.SearchResult("s1", "claude", "/tmp/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
++        r = recall.SearchResult("s1", "claude", "/srv/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
+         sid, src, fp, proj, slug, ts, exc, rank, summ = r
+         self.assertEqual(sid, "s1")
+         self.assertEqual(rank, -0.5)
