@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -37,9 +39,12 @@ class GitHubError(RuntimeError):
 
 def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
     """Return the completed gh process or raise GitHubError if it times out."""
+    gh = shutil.which("gh")
+    if gh is None:
+        raise FileNotFoundError("gh")
     try:
         return subprocess.run(
-            ["gh", *args],
+            [gh, *args],
             check=False,
             capture_output=True,
             text=True,
@@ -169,13 +174,13 @@ def star_page(owner: str, name: str, cursor: str | None) -> dict[str, Any]:
         "graphql",
         "-f",
         f"query={STAR_QUERY}",
-        "-F",
+        "-f",
         f"owner={owner}",
-        "-F",
+        "-f",
         f"name={name}",
     ]
     if cursor:
-        args.extend(["-F", f"cursor={cursor}"])
+        args.extend(["-f", f"cursor={cursor}"])
     return run_gh(args)["data"]["repository"]["stargazers"]
 
 
@@ -351,7 +356,9 @@ def build_snapshot(repository: str) -> dict[str, Any]:
 
     try:
         latest_release = api(f"repos/{repository}/releases/latest")
-    except GitHubError:
+    except GitHubError as exc:
+        if "(HTTP 404)" not in str(exc):
+            warnings.append(f"latest release unavailable: {exc}")
         latest_release = None
 
     graph_total, star_daily, star_status = collect_recent_stars(
@@ -408,15 +415,29 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def write_snapshot(path: Path, content: str) -> None:
+    """Restrict the opened file before replacing its contents and refuse symlinks."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise OSError(f"refusing symlink output: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        output.truncate(0)
+        output.write(content)
+
+
 def main() -> int:
     """Write the snapshot as JSON and return the exit code for the collection attempt."""
     args = parse_args()
-    repository = args.repository or detect_repository()
-    if not REPO_PATTERN.fullmatch(repository):
-        print("error: repository must use OWNER/REPO format", file=sys.stderr)
-        return 2
-
     try:
+        repository = args.repository or detect_repository()
+        if not REPO_PATTERN.fullmatch(repository):
+            print("error: repository must use OWNER/REPO format", file=sys.stderr)
+            return 2
+
         snapshot = build_snapshot(repository)
     except FileNotFoundError:
         print("error: GitHub CLI 'gh' is required", file=sys.stderr)
@@ -428,8 +449,11 @@ def main() -> int:
     indent = None if args.compact else 2
     content = json.dumps(snapshot, ensure_ascii=False, indent=indent) + "\n"
     if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(content, encoding="utf-8")
+        try:
+            write_snapshot(args.output, content)
+        except OSError as exc:
+            print(f"error: cannot write snapshot: {exc}", file=sys.stderr)
+            return 2
         print(args.output)
     else:
         print(content, end="")

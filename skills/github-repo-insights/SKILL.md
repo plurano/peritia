@@ -1,6 +1,7 @@
 ---
 name: github-repo-insights
 description: Analyze a GitHub repository's current traffic, visitors, clones, star momentum, referrers, popular paths, releases, and community signals. Use when asked where repository growth data came from, how a repository is growing, which channels or README pages drive attention, whether a launch or community post changed momentum, or for a current GitHub repository growth/status report.
+author: awesome-skills
 ---
 
 # GitHub Repo Insights
@@ -12,8 +13,11 @@ Collect current GitHub data first, then separate observed facts from interpretat
 Run the bundled collector from this skill directory:
 
 ```bash
-python3 scripts/collect_github_repo_insights.py OWNER/REPO --output /tmp/github-repo-insights.json
+out="$(mktemp -d)/github-repo-insights.json"
+python3 scripts/collect_github_repo_insights.py OWNER/REPO --output "$out"
 ```
+
+The collector writes an owner-only file on POSIX systems because traffic data requires push access.
 
 Require Python 3.10+ and an authenticated GitHub CLI (`gh auth status`).
 

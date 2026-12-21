@@ -12,6 +12,11 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 
+def srcset_urls(value: str) -> list[str]:
+    """Collect candidate URLs by the HTML rule: a URL runs to whitespace and may contain commas."""
+    return re.findall(r"[\s,]*(\S*[^\s,])(?:,+|[^,]*)", value)
+
+
 class DeckParser(HTMLParser):
     def __init__(self) -> None:
         """Initialize an empty record of deck metadata, slides, element IDs, and images."""
@@ -22,7 +27,9 @@ class DeckParser(HTMLParser):
         self.has_title = False
         self.title_depth = 0
         self.ids: list[str] = []
-        self.images: list[tuple[str, str | None]] = []
+        self.images: list[tuple[list[str], str | None]] = []
+        self.picture_sources: list[str] = []
+        self.source_parents: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Record deck attributes, count slide articles, and track open title tags."""
@@ -36,10 +43,20 @@ class DeckParser(HTMLParser):
             self.title_depth += 1
         if tag == "article" and "slide" in classes:
             self.slide_count += 1
-        if tag == "img" and values.get("src"):
-            self.images.append((values["src"] or "", values.get("alt")))
+        self.record_image(tag, values)
         if values.get("id"):
             self.ids.append(values["id"] or "")
+
+    def record_image(self, tag: str, values: dict[str, str | None]) -> None:
+        """Track img alternatives and distinguish picture sources from media sources."""
+        if tag in {"picture", "video", "audio"}:
+            self.source_parents.append(tag)
+        elif tag == "img":
+            sources = [src] if (src := values.get("src")) else []
+            sources.extend(srcset_urls(values.get("srcset") or ""))
+            self.images.append((sources, values.get("alt")))
+        elif tag == "source" and self.source_parents and self.source_parents[-1] == "picture":
+            self.picture_sources.extend(srcset_urls(values.get("srcset") or ""))
 
     def handle_data(self, data: str) -> None:
         """Mark the title as present when it contains nonblank text."""
@@ -47,15 +64,17 @@ class DeckParser(HTMLParser):
             self.has_title = True
 
     def handle_endtag(self, tag: str) -> None:
-        """Reduce the title nesting depth on a closing title tag without going below zero."""
+        """Close title and picture or media contexts."""
         if tag == "title" and self.title_depth:
             self.title_depth -= 1
+        if self.source_parents and tag == self.source_parents[-1]:
+            self.source_parents.pop()
 
 
 def local_asset_path(deck_path: Path, source: str) -> Path | None:
-    """Return the decoded asset path or None for HTTP, HTTPS, data URLs, and fragments."""
+    """Return the decoded asset path or None for web URLs, data URLs, and fragments."""
     parsed = urlparse(source)
-    if parsed.scheme in {"http", "https", "data"} or source.startswith("#"):
+    if parsed.scheme in {"http", "https", "data"} or source.startswith(("#", "//")):
         return None
     if parsed.scheme == "file":
         return Path(unquote(parsed.path))
@@ -121,9 +140,12 @@ def image_errors(parser: DeckParser, deck_path: Path) -> list[str]:
     """List images without an alt attribute and local assets missing from disk."""
     errors: list[str] = []
     missing_assets: list[Path] = []
-    for source, alt in parser.images:
+    assets = parser.picture_sources.copy()
+    for sources, alt in parser.images:
         if alt is None:
-            errors.append(f"image missing alt attribute: {source}")
+            errors.append(f"image missing alt attribute: {sources[0] if sources else '<img>'}")
+        assets.extend(sources)
+    for source in assets:
         asset_path = local_asset_path(deck_path, source)
         if asset_path is not None and not asset_path.is_file():
             missing_assets.append(asset_path)
@@ -158,7 +180,8 @@ def main() -> int:
         return 1
 
     local_assets = sum(
-        local_asset_path(deck_path, source) is not None for source, _ in parser.images
+        any(local_asset_path(deck_path, source) is not None for source in sources)
+        for sources, _ in parser.images
     )
     print(
         f"PASS: {parser.slide_count} slides; "

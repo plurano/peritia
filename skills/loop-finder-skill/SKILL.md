@@ -3,6 +3,7 @@ name: loop-finder-skill
 description: Scan my AI coding agent chat history to discover recurring patterns, then grill me into precise, implementable workflow specs.
 disable-model-invocation: true
 argument-hint: "Optionally specify an agent type (pi/codex/claude-code/opencode/hermes), or leave blank to auto-discover all"
+author: awesome-skills
 ---
 
 # Loop Finder
@@ -16,7 +17,7 @@ Search for chat history files in these common locations, in priority order:
 | pi | `~/.pi/agent/sessions/` — `*.jsonl` files |
 | Codex | `~/.codex/sessions/` — `*.jsonl` files |
 | Claude Code | `~/.claude/sessions/` or `~/.claude/projects/` — `*.jsonl` files |
-| opencode | `~/.opencode/` or `~/.config/opencode/` — session files |
+| opencode | `~/.local/share/opencode/opencode.db` — a SQLite database (`opencode debug paths db` prints its path); export each session as JSON with `opencode export <sessionID>` |
 | Hermes | `~/.hermes/` — session files |
 
 If the user specifies an agent, search only that one.

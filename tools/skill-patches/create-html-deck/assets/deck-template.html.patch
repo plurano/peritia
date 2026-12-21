@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/assets/deck-template.html
++++ b/assets/deck-template.html
+@@ -119,10 +119,13 @@
+ 
+     @media (prefers-reduced-motion: reduce) { .slide { transition: none; } }
+ 
++    @page { size: 1920px 1080px; margin: 0; }
++
+     @media print {
+       html, body { overflow: visible; background: white; }
+-      .stage, .deck { position: static; display: block; width: auto; height: auto; box-shadow: none; transform: none !important; }
++      .stage, .deck { position: static; display: block; width: auto; height: auto; overflow: visible; box-shadow: none; transform: none !important; }
+       .slide { position: relative; width: 1920px; height: 1080px; opacity: 1; visibility: visible; page-break-after: always; }
++      .slide:last-child { page-break-after: auto; }
+       .controls { display: none; }
+     }
+   </style>
+@@ -176,9 +179,21 @@
+       const next = document.getElementById('next');
+       const counter = document.getElementById('counter');
+       const storageKey = `html-deck:${location.pathname}:slide`;
+-      const saved = Number.parseInt(localStorage.getItem(storageKey) ?? '0', 10);
++      const saved = Number.parseInt(readSlide() ?? '0', 10);
+       let current = Number.isFinite(saved) ? saved : 0;
+ 
++      /** Return the saved slide or null when storage is blocked. */
++      function readSlide() {
++        try { return localStorage.getItem(storageKey); }
++        catch { return null; }
++      }
++
++      /** Save the slide when storage is writable. */
++      function saveSlide(index) {
++        try { localStorage.setItem(storageKey, String(index)); }
++        catch { /* Navigation still works without persistence. */ }
++      }
++
+       function scaleDeck() {
+         const scale = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+         deck.style.transform = `translate(-50%, -50%) scale(${scale})`;
+@@ -194,7 +209,7 @@
+         counter.textContent = `${current + 1} / ${slides.length}`;
+         prev.disabled = current === 0;
+         next.disabled = current === slides.length - 1;
+-        localStorage.setItem(storageKey, String(current));
++        saveSlide(current);
+         document.title = slides[current].dataset.title || 'HTML Deck';
+       }
+ 
+@@ -202,7 +217,8 @@
+       next.addEventListener('click', () => show(current + 1));
+       window.addEventListener('resize', scaleDeck);
+       window.addEventListener('keydown', event => {
+-        if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(event.target.tagName)) return;
++        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return;
++        if (event.target.tagName === 'BUTTON' && [' ', 'Enter'].includes(event.key)) return;
+         if (['ArrowRight', 'PageDown', ' '].includes(event.key)) { event.preventDefault(); show(current + 1); }
+         if (['ArrowLeft', 'PageUp'].includes(event.key)) { event.preventDefault(); show(current - 1); }
+         if (event.key === 'Home') { event.preventDefault(); show(0); }

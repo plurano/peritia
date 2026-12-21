@@ -3,7 +3,17 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/scripts/collect_github_repo_insights.py
 +++ b/scripts/collect_github_repo_insights.py
-@@ -13,10 +13,10 @@
+@@ -5,7 +5,9 @@
+ 
+ import argparse
+ import json
++import os
+ import re
++import shutil
+ import subprocess
+ import sys
+ from collections import Counter
+@@ -13,10 +15,10 @@
  from pathlib import Path
  from typing import Any
  
@@ -15,15 +25,18 @@
  REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
  STAR_QUERY = """
  query($owner: String!, $name: String!, $cursor: String) {
-@@ -35,13 +35,23 @@
+@@ -35,13 +37,26 @@
      """Raised when a required GitHub request fails."""
  
  
 +def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
 +    """Return the completed gh process or raise GitHubError if it times out."""
++    gh = shutil.which("gh")
++    if gh is None:
++        raise FileNotFoundError("gh")
 +    try:
 +        return subprocess.run(
-+            ["gh", *args],
++            [gh, *args],
 +            check=False,
 +            capture_output=True,
 +            text=True,
@@ -45,7 +58,7 @@
      if result.returncode != 0:
          message = result.stderr.strip() or result.stdout.strip() or "unknown gh error"
          raise GitHubError(message)
-@@ -52,10 +62,12 @@
+@@ -52,10 +67,12 @@
  
  
  def api(endpoint: str) -> Any:
@@ -58,7 +71,7 @@
      try:
          return api(endpoint)
      except GitHubError as exc:
-@@ -64,11 +76,9 @@
+@@ -64,11 +81,9 @@
  
  
  def detect_repository() -> str:
@@ -73,7 +86,7 @@
      )
      if result.returncode != 0 or not result.stdout.strip():
          raise GitHubError(
-@@ -78,6 +88,7 @@
+@@ -78,6 +93,7 @@
  
  
  def iso_day(value: str) -> str:
@@ -81,7 +94,7 @@
      return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
  
  
-@@ -86,6 +97,7 @@
+@@ -86,6 +102,7 @@
      start: datetime,
      end: datetime,
  ) -> list[dict[str, Any]]:
@@ -89,7 +102,7 @@
      by_day: dict[str, dict[str, int]] = {}
      for entry in entries or []:
          day = iso_day(str(entry["timestamp"]))
-@@ -112,6 +124,7 @@
+@@ -112,6 +129,7 @@
      start: datetime,
      end: datetime,
  ) -> list[dict[str, Any]]:
@@ -97,7 +110,7 @@
      return [
          {
              "date": (start + timedelta(days=offset)).date().isoformat(),
-@@ -122,6 +135,7 @@
+@@ -122,6 +140,7 @@
  
  
  def comparison(daily: list[dict[str, Any]]) -> dict[str, Any]:
@@ -105,7 +118,7 @@
      values = [int(item.get("count", 0)) for item in daily]
      if len(values) < 14:
          return {
-@@ -142,11 +156,45 @@
+@@ -142,11 +161,45 @@
  
  
  def peak(daily: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -122,13 +135,13 @@
 +        "graphql",
 +        "-f",
 +        f"query={STAR_QUERY}",
-+        "-F",
++        "-f",
 +        f"owner={owner}",
-+        "-F",
++        "-f",
 +        f"name={name}",
 +    ]
 +    if cursor:
-+        args.extend(["-F", f"cursor={cursor}"])
++        args.extend(["-f", f"cursor={cursor}"])
 +    return run_gh(args)["data"]["repository"]["stargazers"]
 +
 +
@@ -151,7 +164,7 @@
  def collect_recent_stars(
      owner: str,
      name: str,
-@@ -154,45 +202,24 @@
+@@ -154,45 +207,24 @@
      end: datetime,
      warnings: list[str],
  ) -> tuple[int | None, list[dict[str, Any]], str]:
@@ -202,7 +215,7 @@
                  warnings.append(
                      f"star event history truncated after {MAX_STAR_PAGES} pages"
                  )
-@@ -215,6 +242,7 @@
+@@ -215,6 +247,7 @@
      start: datetime,
      end: datetime,
  ) -> dict[str, Any] | None:
@@ -210,7 +223,7 @@
      if payload is None:
          return None
      daily = normalize_daily(
-@@ -236,6 +264,7 @@
+@@ -236,6 +269,7 @@
      clones: dict[str, Any] | None,
      generated_at: datetime,
  ) -> tuple[datetime, datetime, str]:
@@ -218,7 +231,7 @@
      dates: list[datetime] = []
      for payload in (views, clones):
          if payload is None:
-@@ -259,7 +288,53 @@
+@@ -259,7 +293,53 @@
      )
  
  
@@ -272,7 +285,16 @@
      owner, name = repository.split("/", 1)
      warnings: list[str] = []
      generated_at = datetime.now(timezone.utc)
-@@ -282,16 +357,6 @@
+@@ -276,22 +356,14 @@
+ 
+     try:
+         latest_release = api(f"repos/{repository}/releases/latest")
+-    except GitHubError:
++    except GitHubError as exc:
++        if "(HTTP 404)" not in str(exc):
++            warnings.append(f"latest release unavailable: {exc}")
+         latest_release = None
+ 
      graph_total, star_daily, star_status = collect_recent_stars(
          owner, name, start, end, warnings
      )
@@ -289,7 +311,7 @@
      current_stars = int(metadata.get("stargazers_count", 0))
      return {
          "schema_version": SCHEMA_VERSION,
-@@ -302,20 +367,9 @@
+@@ -302,20 +374,9 @@
              "end_utc": end.date().isoformat(),
              "source": window_source,
          },
@@ -312,7 +334,7 @@
              "star_events": {
                  "status": star_status,
              },
-@@ -334,26 +388,13 @@
+@@ -334,26 +395,13 @@
              "comparison": comparison(star_daily) if star_daily else None,
              "peak": peak(star_daily),
          },
@@ -341,11 +363,52 @@
      parser = argparse.ArgumentParser(
          description="Collect a GitHub repository traffic and growth snapshot."
      )
-@@ -368,6 +409,7 @@
+@@ -367,14 +415,29 @@
+     return parser.parse_args()
  
  
++def write_snapshot(path: Path, content: str) -> None:
++    """Restrict the opened file before replacing its contents and refuse symlinks."""
++    path.parent.mkdir(parents=True, exist_ok=True)
++    if path.is_symlink():
++        raise OSError(f"refusing symlink output: {path}")
++    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
++    fd = os.open(path, flags, 0o600)
++    with os.fdopen(fd, "w", encoding="utf-8") as output:
++        if hasattr(os, "fchmod"):
++            os.fchmod(fd, 0o600)
++        output.truncate(0)
++        output.write(content)
++
++
  def main() -> int:
 +    """Write the snapshot as JSON and return the exit code for the collection attempt."""
      args = parse_args()
-     repository = args.repository or detect_repository()
-     if not REPO_PATTERN.fullmatch(repository):
+-    repository = args.repository or detect_repository()
+-    if not REPO_PATTERN.fullmatch(repository):
+-        print("error: repository must use OWNER/REPO format", file=sys.stderr)
+-        return 2
+-
+     try:
++        repository = args.repository or detect_repository()
++        if not REPO_PATTERN.fullmatch(repository):
++            print("error: repository must use OWNER/REPO format", file=sys.stderr)
++            return 2
++
+         snapshot = build_snapshot(repository)
+     except FileNotFoundError:
+         print("error: GitHub CLI 'gh' is required", file=sys.stderr)
+@@ -386,8 +449,11 @@
+     indent = None if args.compact else 2
+     content = json.dumps(snapshot, ensure_ascii=False, indent=indent) + "\n"
+     if args.output:
+-        args.output.parent.mkdir(parents=True, exist_ok=True)
+-        args.output.write_text(content, encoding="utf-8")
++        try:
++            write_snapshot(args.output, content)
++        except OSError as exc:
++            print(f"error: cannot write snapshot: {exc}", file=sys.stderr)
++            return 2
+         print(args.output)
+     else:
+         print(content, end="")

@@ -88,7 +88,7 @@ python3 <MEMEX_SKILL_DIR>/scripts/recall.py --doctor --fix
 
 - **Words**: `bufferStore` — matches stemmed variants (e.g., "discussing" matches "discuss")
 - **Phrases**: `"ACP protocol"` — exact phrase match
-- **Boolean**: `rust AND async`, `tauri OR electron`, `NOT deprecated`
+- **Boolean**: `rust AND async`, `tauri OR electron`, `rust NOT deprecated`
 - **Prefix**: `buffer*` — matches bufferStore, bufferMap, etc.
 - **Combined**: `"state machine" AND test`
 

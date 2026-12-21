@@ -1,6 +1,7 @@
 ---
 name: create-html-deck
 description: Create, edit, and verify polished browser-native HTML slide decks. Use when the user asks for an HTML presentation, browser-based PPT, weekly-share deck, technical talk, or a slide deck that must display safely on laptops and 16:9 projectors.
+author: awesome-skills
 ---
 
 # Create HTML Deck

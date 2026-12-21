@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -88,7 +88,7 @@
+ 
+ - **Words**: `bufferStore` — matches stemmed variants (e.g., "discussing" matches "discuss")
+ - **Phrases**: `"ACP protocol"` — exact phrase match
+-- **Boolean**: `rust AND async`, `tauri OR electron`, `NOT deprecated`
++- **Boolean**: `rust AND async`, `tauri OR electron`, `rust NOT deprecated`
+ - **Prefix**: `buffer*` — matches bufferStore, bufferMap, etc.
+ - **Combined**: `"state machine" AND test`
+ 

@@ -5,13 +5,17 @@ Covers: query sanitization, project matching, CJK fallback, orphan cleanup,
 subagent filtering, slug deduplication, directory checkpointing, noise filtering.
 """
 
+import ast
+import inspect
 import io
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,15 +41,15 @@ class DBTestCase(unittest.TestCase):
         """Close the test's in-memory database connection."""
         self.conn.close()
 
-    def _insert_session(self, session_id, source="claude", project="/test", slug="test-slug",
-                        timestamp=None, summary="", is_subagent=0, parent_session_id="",
-                        file_path=""):
+    def _insert_session(self, session_id, source="claude", project="/test", timestamp=None,
+                        summary="", parent_session_id="", file_path=""):
         """Insert a session with the supplied metadata, using the current time by default."""
         ts = timestamp or int(time.time() * 1000)
         self.conn.execute(
             "INSERT INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (session_id, source, file_path, project, slug, ts, time.time(), summary, is_subagent, parent_session_id),
+            (session_id, source, file_path, project, "test-slug", ts, time.time(), summary,
+             int(bool(parent_session_id)), parent_session_id),
         )
 
     def _insert_messages(self, session_id, messages):
@@ -92,34 +96,43 @@ class TestSanitizeFtsQuery(unittest.TestCase):
 
 # ── Project matching ──────────────────────────────────────────────────────────
 
-class TestProjectMatchClause(unittest.TestCase):
+class TestProjectMatchClause(DBTestCase):
 
     def test_exact_match(self):
-        """Verify that the equality clause binds the project path as its first parameter."""
-        clause, params = recall.project_match_clause("/Users/admin/work", "s")
-        self.assertIn("s.project = ?", clause)
+        """Verify that the first parameter selects the exact project."""
+        params = recall.project_match_clause("/Users/admin/work")
         self.assertEqual(params[0], "/Users/admin/work")
+        self._insert_session("exact", project=params[0])
+        self.assertEqual([r.session_id for r in recall.list_sessions(self.conn, project=params[0])], ["exact"])
 
     def test_child_path_match(self):
-        """Verify that the LIKE pattern for descendants ends in a slash followed by a wildcard."""
-        clause, params = recall.project_match_clause("/Users/admin/work", "s")
-        self.assertIn("LIKE", clause)
-        # Second param should be the prefix pattern
+        """Verify that the LIKE pattern matches children while escaping wildcard characters."""
+        params = recall.project_match_clause("/Users/admin/work")
         self.assertTrue(params[1].endswith("/%"))
+        self._insert_session("child", project="/a_b/sub")
+        self._insert_session("sibling", project="/axb/sub")
+        self.assertEqual([r.session_id for r in recall.list_sessions(self.conn, project="/a_b")], ["child"])
 
     def test_trailing_slash_stripped(self):
         """Verify that the exact match parameter omits the project's trailing slash."""
-        clause, params = recall.project_match_clause("/Users/admin/work/", "s")
+        params = recall.project_match_clause("/Users/admin/work/")
         self.assertEqual(params[0], "/Users/admin/work")
 
     def test_no_sibling_match(self):
         """Ensure /Users/admin/work does NOT match /Users/admin/work2."""
-        clause, params = recall.project_match_clause("/Users/admin/work", "s")
+        params = recall.project_match_clause("/Users/admin/work")
         # The LIKE pattern should be /Users/admin/work/% (with trailing slash)
         self.assertTrue(params[1].startswith("/Users/admin/work/"))
 
 
 class TestProjectMatchIntegration(DBTestCase):
+
+    def test_root_includes_absolute_children(self):
+        """Root includes every absolute path and excludes relative and unknown projects."""
+        for sid, path in (("root", "/"), ("child", "/a/b"), ("relative", "a/b"), ("unknown", "")):
+            self._insert_session(sid, project=path)
+        results = recall.list_sessions(self.conn, project="/")
+        self.assertCountEqual([row.session_id for row in results], ["root", "child"])
 
     def test_exact_project_found(self):
         """Verify that listing a project includes sessions at its exact path."""
@@ -268,6 +281,17 @@ class TestCJKHelpers(unittest.TestCase):
 
 class TestCJKFallbackSearch(DBTestCase):
 
+    def test_mixed_query_requires_every_word(self):
+        """Both fallback paths require all words in one message, ignoring ASCII case."""
+        for sid, text in (("both", "讨论数据库迁移 PostgreSQL WAL"), ("cjk", "讨论数据库迁移"),
+                          ("partial", "讨论数据库迁移 postgres"), ("latin", "postgres wal")):
+            self._insert_session(sid)
+            self._insert_messages(sid, [("user", text)])
+        for find in (recall.search, recall.list_sessions):
+            with self.subTest(path=find.__name__):
+                results = find(self.conn, query="数据库 postgres wal")
+                self.assertEqual([row.session_id for row in results], ["both"])
+
     def test_cjk_substring_match(self):
         """Verify that substring search finds a Chinese term embedded in mixed-language text."""
         self._insert_session("s1", project="/test")
@@ -332,9 +356,9 @@ class TestSubagentFiltering(DBTestCase):
 
     def test_subagents_hidden_by_default(self):
         """Verify that excluding subagents keeps the parent session visible and hides its child."""
-        self._insert_session("parent1", project="/test", is_subagent=0)
+        self._insert_session("parent1", project="/test")
         self._insert_messages("parent1", [("user", "hello")])
-        self._insert_session("sub1", project="/test", is_subagent=1, parent_session_id="parent1")
+        self._insert_session("sub1", project="/test", parent_session_id="parent1")
         self._insert_messages("sub1", [("user", "subtask")])
 
         results = recall.list_sessions(self.conn, include_subagents=False)
@@ -344,9 +368,9 @@ class TestSubagentFiltering(DBTestCase):
 
     def test_subagents_shown_with_flag(self):
         """Verify that enabling subagents lists both parent and child sessions."""
-        self._insert_session("parent1", project="/test", is_subagent=0)
+        self._insert_session("parent1", project="/test")
         self._insert_messages("parent1", [("user", "hello")])
-        self._insert_session("sub1", project="/test", is_subagent=1, parent_session_id="parent1")
+        self._insert_session("sub1", project="/test", parent_session_id="parent1")
         self._insert_messages("sub1", [("user", "subtask")])
 
         results = recall.list_sessions(self.conn, include_subagents=True)
@@ -705,6 +729,23 @@ class TestParseIsoTimestamp(unittest.TestCase):
 
 class TestSchemaMigration(unittest.TestCase):
 
+    def test_create_then_migrate_legacy_sessions(self):
+        """Upgrade a pre-source table before creating indexes on new columns."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp INTEGER)")
+            conn.execute("INSERT INTO sessions VALUES ('legacy', 1)")
+            recall.create_schema(conn)
+            recall.migrate_schema(conn)
+            self.assertEqual(conn.execute("SELECT source, is_subagent FROM sessions").fetchone(), ("claude", 0))
+            indexes = {row[1] for row in conn.execute("PRAGMA index_list(sessions)")}
+            self.assertTrue({"idx_sessions_source", "idx_sessions_subagent"} <= indexes)
+
+    def test_schema_version_statement(self):
+        """The literal user_version statement must set the declared schema version."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute(recall.SET_SCHEMA_VERSION)
+            self.assertEqual(recall.get_db_schema_version(conn), recall.SCHEMA_VERSION)
+
     def test_migrate_adds_missing_columns(self):
         """Simulate an old schema without summary/subagent columns."""
         conn = sqlite3.connect(":memory:")
@@ -733,7 +774,186 @@ class TestSchemaMigration(unittest.TestCase):
         conn.close()
 
 
+class TestDatabaseFiles(unittest.TestCase):
+    """Run migration and CLI startup against isolated files."""
+
+    def setUp(self):
+        """Keep all database, source and legacy paths inside the test directory."""
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.old = home / "recall.db"
+        self.db = home / "memex.db"
+        self.stderr = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        self.enterContext(patch("sys.argv", ["recall.py", "--list"]))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        self.enterContext(patch.multiple(recall, DB_PATH=self.db, CLAUDE_DIR=home,
+                                       CLAUDE_PROJECTS_DIR=home / "projects", CODEX_SESSIONS_DIR=home / "sessions"))
+        self.enterContext(patch.object(recall, "_run_query"))
+
+    def _blocked(self):
+        """A blocked CLI migration must be retryable without losing the legacy file."""
+        self.assertEqual(recall.cli(), 1)
+        self.assertTrue(self.old.exists())
+        self.assertFalse(self.db.exists())
+        self.assertIn(str(self.old), self.stderr.getvalue())
+        self.assertIn("retry", self.stderr.getvalue().lower())
+
+    def test_busy_reader_preserves_wal(self):
+        """Keep the original file and both sidecars while a reader holds an old snapshot."""
+        with closing(sqlite3.connect(self.old)) as writer, closing(sqlite3.connect(self.old)) as reader:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE data (value)")
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM data").fetchall()
+            writer.execute("INSERT INTO data VALUES (42)")
+            writer.commit()
+            wal = Path(str(self.old) + "-wal")
+            before = wal.read_bytes()
+            self._blocked()
+            self.assertEqual(wal.read_bytes(), before)
+            self.assertTrue(Path(str(self.old) + "-shm").exists())
+            self.assertEqual(writer.execute("SELECT * FROM data").fetchone(), (42,))
+
+    def test_checkpoint_busy_or_error(self):
+        """Both a busy result and an exception must close SQLite and preserve sidecars."""
+        extras = [Path(str(self.old) + suffix) for suffix in ("-wal", "-shm")]
+        for error in (None, sqlite3.OperationalError("checkpoint failed")):
+            with self.subTest(error=error), patch.object(sqlite3, "connect") as connect:
+                self.old.touch()
+                for extra in extras:
+                    extra.write_bytes(b"keep")
+                conn = connect.return_value
+                conn.execute.return_value.fetchone.side_effect = [("ok",), error or (1, 2, 1)]
+                self._blocked()
+                self.assertIn("checkpoint failed" if error else "busy", self.stderr.getvalue())
+                conn.close.assert_called_once()
+                self.assertEqual([extra.read_bytes() for extra in extras], [b"keep", b"keep"])
+
+    def test_corrupt_legacy_stays_put(self):
+        """A corrupt DB must not shadow a future migration or be overwritten."""
+        self.old.write_bytes(b"not a sqlite database")
+        self._blocked()
+        self.assertEqual(self.old.read_bytes(), b"not a sqlite database")
+
+    def test_missing_checkpoint_control_stops_migration(self):
+        """Do not open a WAL for recovery if closing might silently remove it."""
+        self._legacy_wal()
+        with patch.object(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None, create=True):
+            self._blocked()
+        self.assertIn("checkpoint control", self.stderr.getvalue())
+
+    def _legacy_wal(self):
+        """Snapshot a DB with a committed row present only in its WAL."""
+        source = self.old.with_name("source.db")
+        with closing(sqlite3.connect(source)) as writer:
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE data (value)")
+            writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            writer.execute("INSERT INTO data VALUES (42)")
+            writer.commit()
+            self.old.write_bytes(source.read_bytes())
+            Path(str(self.old) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
+
+    def test_failed_checkpoint_does_not_checkpoint_on_close(self):
+        """An SQLite error must leave the original WAL available for recovery."""
+        self._legacy_wal()
+        wal = Path(str(self.old) + "-wal")
+        before = wal.read_bytes()
+
+        def deny_checkpoint(action, name, value, db, trigger):
+            """Fail the checkpoint on a real connection without affecting other statements."""
+            if action == sqlite3.SQLITE_PRAGMA and name == "wal_checkpoint":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        conn = sqlite3.connect(self.old)
+        conn.set_authorizer(deny_checkpoint)
+        with patch.object(sqlite3, "connect", return_value=conn):
+            self._blocked()
+        self.assertEqual(wal.read_bytes(), before)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
+    def test_committed_wal_survives_move(self):
+        """Migrate a snapshot containing a commit only in the WAL under a writer lock."""
+        self._legacy_wal()
+        link = os.link
+
+        def check_lock(src, dst):
+            """A second writer cannot commit between the checkpoint and the link."""
+            with closing(sqlite3.connect(src, timeout=0)) as other:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                    other.execute("BEGIN IMMEDIATE")
+            link(src, dst)
+
+        with patch.object(os, "link", side_effect=check_lock) as move:
+            recall.migrate_db_location()
+            move.assert_called_once()
+        self.assertFalse(self.old.exists())
+        with closing(sqlite3.connect(self.db)) as migrated:
+            self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_nonempty_wal_after_move_is_kept(self):
+        """Leave a nonempty sidecar at the legacy path for recovery."""
+        with closing(sqlite3.connect(self.old)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+        wal = Path(str(self.old) + "-wal")
+        link = os.link
+
+        def link_with_wal(src, dst):
+            """Simulate a sidecar appearing while the file is moved."""
+            link(src, dst)
+            wal.write_bytes(b"keep")
+
+        with patch.object(os, "link", side_effect=link_with_wal):
+            recall.migrate_db_location()
+        self.assertEqual(wal.read_bytes(), b"keep")
+
+    @unittest.skipIf(os.name == "nt", "Windows chmod does not implement POSIX mode bits")
+    def test_private_before_indexing(self):
+        """New, existing and migrated databases and live sidecars must be private."""
+        def check_modes(conn, force):
+            """Observe all three files immediately before transcript writes."""
+            for suffix in ("", "-wal", "-shm"):
+                self.assertEqual(Path(str(self.db) + suffix).stat().st_mode & 0o777, 0o600)
+            return 0, 0, 0, 0, 0
+
+        with patch.object(recall, "index_sessions", side_effect=check_modes) as index:
+            recall.main()
+            with self.subTest(origin="existing"), closing(sqlite3.connect(self.db)) as other:
+                other.execute("SELECT * FROM sessions").fetchall()
+                for suffix in ("", "-wal", "-shm"):
+                    Path(str(self.db) + suffix).chmod(0o644)
+                recall.main()
+            with self.subTest(origin="migrated"):
+                self.db.rename(self.old)
+                self.old.chmod(0o644)
+                recall.main()
+            self.assertEqual(index.call_count, 3)
+            self.assertFalse(self.old.exists())
+
+    def test_chmod_failure_stops_indexing(self):
+        """Report permission failures and never pass transcripts to SQLite."""
+        with patch.object(os, "chmod", side_effect=OSError("denied")), \
+             patch.object(recall, "index_sessions", return_value=(0, 0, 0, 0, 0)) as index:
+            self.assertEqual(recall.cli(), 1)
+        self.assertIn(str(self.db), self.stderr.getvalue())
+        self.assertIn("denied", self.stderr.getvalue())
+        index.assert_not_called()
+
+
 class TestVersionHelpers(unittest.TestCase):
+
+    def test_git_lookup(self):
+        """Use an absolute executable and skip the subprocess when git is missing."""
+        for found in (None, "bin/git"):
+            with self.subTest(found=found), patch("shutil.which", return_value=found) as which, \
+                 patch.object(recall.subprocess, "check_output", return_value="abc\n") as run:
+                self.assertEqual(recall.detect_commit_sha(), "abc" if found else "unknown")
+                which.assert_called_once_with("git")
+                if found:
+                    self.assertEqual(run.call_args.args[0][0], os.path.abspath(found))
+                else:
+                    run.assert_not_called()
 
     def test_build_version_payload_without_db(self):
         """Verify that version output still includes the commit when the database is absent."""
@@ -842,6 +1062,59 @@ class TestRecencyRanking(DBTestCase):
 
 class TestIncrementalIndexFileUpdate(DBTestCase):
     """Appended file content must be re-indexed even if directory mtime is unchanged."""
+
+    def _session_file(self):
+        """Create a session in an isolated source directory."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(recall, "CLAUDE_PROJECTS_DIR", root))
+        self.enterContext(patch.object(recall, "CODEX_SESSIONS_DIR", root / "missing"))
+        path = root / "pending.jsonl"
+        path.touch()
+        return path
+
+    def test_empty_then_appended(self):
+        """An empty file remains eligible without a directory timestamp change."""
+        path = self._session_file()
+        self.assertEqual(recall.index_sessions(self.conn)[2:4], (0, 0))
+        with path.open("a") as stream:
+            stream.write('{"type":"user","message":{"content":"eventual"}}\n')
+        recall.index_sessions(self.conn)
+        self.assertEqual([r.session_id for r in recall.search(self.conn, "eventual")], ["pending"])
+
+    def test_unreadable_then_readable(self):
+        """Retry an initially unreadable transcript without re-reading indexed siblings."""
+        path = self._session_file()
+        path.write_text('{"type":"user","message":{"content":"eventual"}}\n')
+        with patch.object(recall, "parse_claude_session", return_value=None):
+            recall.index_sessions(self.conn)
+        self.assertEqual(recall.index_sessions(self.conn)[2:4], (1, 1))
+        with patch.object(recall, "parse_claude_session") as parse:
+            recall.index_sessions(self.conn)
+            parse.assert_not_called()
+
+    def test_parse_failure_preserves_rows_until_empty(self):
+        """A failed parse keeps both tables intact, a successful empty parse clears both."""
+        path = self._session_file()
+        path.write_text('{"type":"user","message":{"content":"original"}}\n')
+        recall.index_sessions(self.conn)
+        path.write_text("")
+        os.utime(path, (1, 1))
+        for force in (False, True):
+            with self.subTest(force=force), patch.object(recall, "parse_claude_session", return_value=None):
+                self.assertEqual(recall.index_sessions(self.conn, force=force)[2:4], (1, 1))
+                self.assertEqual([r.session_id for r in recall.search(self.conn, "original")], ["pending"])
+        self.assertEqual(recall.index_sessions(self.conn)[2:4], (0, 0))
+
+    def test_forced_reindex_keeps_every_file_of_a_shared_session(self):
+        """Transcripts that share a session ID all survive repeated forced reindexing."""
+        root = self._session_file().parent
+        for folder, word in (("first", "alphaword"), ("second", "bravoword")):
+            (root / folder).mkdir()
+            (root / folder / "shared.jsonl").write_text(json.dumps({"type": "user", "message": {"content": word}}) + "\n")
+        for _ in range(3):
+            recall.index_sessions(self.conn, force=True)
+            rows = self.conn.execute("SELECT text FROM messages WHERE session_id = 'shared' ORDER BY text").fetchall()
+            self.assertEqual(rows, [("alphaword",), ("bravoword",)])
 
     def test_appended_file_reindexed(self):
         """Verify that appended messages are indexed even when the directory time is unchanged."""
@@ -1155,6 +1428,14 @@ class TestCLIEndToEnd(DBTestCase):
 class TestSearchOffset(DBTestCase):
     """search() should support offset for pagination."""
 
+    def test_fixed_fts_filters(self):
+        """Filter values change bindings only, and the plan starts with the FTS index."""
+        _, plain, _ = recall._build_fts_query("word", None, None, None, 10, True, 0)
+        _, filtered, params = recall._build_fts_query("word", "/a", 1, "claude", 1, False, 2)
+        self.assertEqual(plain, filtered)
+        plan = self.conn.execute("EXPLAIN QUERY PLAN " + filtered, params).fetchall()
+        self.assertIn("VIRTUAL TABLE INDEX", plan[0][3], plan)
+
     def test_search_offset_skips_top_results(self):
         """Verify that an offset of two returns the third through fifth matches in order."""
         now_ms = int(time.time() * 1000)
@@ -1182,6 +1463,28 @@ class TestSearchOffset(DBTestCase):
 class TestVersionConsistency(unittest.TestCase):
     """Verify version strings are consistent across files."""
 
+    def test_documented_not_query(self):
+        """Every documented NOT expression must be valid binary FTS5 syntax."""
+        content = (Path(SCRIPTS_DIR).parent / "SKILL.md").read_text(encoding="utf-8")
+        queries = re.findall(r"`([^`\n]*\bNOT\b[^`\n]*)`", content)
+        self.assertIn("rust NOT deprecated", queries)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            recall.create_schema(conn)
+            for query in queries:
+                conn.execute("SELECT rowid FROM messages WHERE messages MATCH ?", (query,)).fetchall()
+
+    def test_unique_list_helpers(self):
+        """Each nested function in list_sessions has a distinct name."""
+        nodes = ast.walk(ast.parse(inspect.getsource(recall.list_sessions)))
+        names = [node.name for node in nodes if isinstance(node, ast.FunctionDef)]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_parameter_counts(self):
+        """Keep both the fallback and its session fixture within the parameter budget."""
+        for func in (recall.search_cjk_fallback, DBTestCase._insert_session):
+            with self.subTest(name=func.__name__):
+                self.assertLessEqual(len(inspect.signature(func).parameters), 8)
+
     def test_skill_md_matches_recall_version(self):
         """Verify that the version in SKILL.md matches the recall module's skill version."""
         skill_md = Path(__file__).resolve().parent.parent / "SKILL.md"
@@ -1196,6 +1499,17 @@ class TestVersionConsistency(unittest.TestCase):
 
 class TestFallbackPagination(DBTestCase):
     """Verify offset is correctly applied through fallback search paths."""
+
+    def test_bound_batch_sizes(self):
+        """Batch and term counts must not inflate SQLite's variable count."""
+        for i in range(24):
+            self._insert_session(str(i))
+            self._insert_messages(str(i), [("user", "讨论数据库迁移 postgres")])
+        self.conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 16)
+        for find, query in ((recall.search, "postgres"), (recall.search_like_fallback, "postgres"),
+                            (recall.search_cjk_fallback, "数据库")):
+            with self.subTest(path=find.__name__):
+                self.assertEqual(len(find(self.conn, query, limit=24)), 24)
 
     def test_like_fallback_with_offset(self):
         """Verify that consecutive LIKE fallback pages each have two hits with no overlap."""

@@ -16,6 +16,11 @@ engines:
       # findings on pull request 27). The repository's own Markdown gate still lints these files.
       # Verdict: FACT peritia-decided-codacy-trial-verdict-27-md024.
       - "skills/*/reference/**"
+      # MD024, same declared style: the first-principles examples repeat one heading per worked
+      # example (4 findings on pull request 72). Exception category D (120 days, expires
+      # 2027-04-20). Verdict: FACT peritia-decided-codacy-verdict-72-md024.
+      - "skills/first-principles-skill/references/elon-musk-examples.md"
+      - "skills/first-principles-skill/references/software-examples.md"
   agentlinter:
     exclude_paths:
       # skill-safety dangerous-commands: the XSS prevention guide names eval(), new Function()
@@ -77,6 +82,13 @@ engines:
       - "tools/test_skill_deadlines.py"
       - "skills/cellprofiler/scripts/nuclei_assay.py"
       - "skills/mageck/scripts/screen_analysis.py"
+      # B404 subprocess import and B603 subprocess without shell: the collector starts gh and
+      # memex starts git with a fixed program, a list argument vector, no shell and a deadline
+      # (findings on pull request 72).
+      # Exception category D (120 days, expires 2027-04-20).
+      # Verdict: FACT peritia-decided-codacy-verdict-72-skill-subprocess.
+      - "skills/github-repo-insights/scripts/collect_github_repo_insights.py"
+      - "skills/memex/scripts/recall.py"
   prospector:
     exclude_paths:
       # Prospector's bandit plugin repeats the B603 finding above (2 findings); Ruff still lints
@@ -90,3 +102,19 @@ engines:
       - "tools/test_skill_deadlines.py"
       - "skills/cellprofiler/scripts/nuclei_assay.py"
       - "skills/mageck/scripts/screen_analysis.py"
+      # Prospector's bandit plugin repeats the B404 and B603 findings above for the collector
+      # and memex (findings on pull request 72).
+      # Exception category D (120 days, expires 2027-04-20).
+      # Verdict: FACT peritia-decided-codacy-verdict-72-skill-subprocess.
+      - "skills/github-repo-insights/scripts/collect_github_repo_insights.py"
+      - "skills/memex/scripts/recall.py"
+  lizard:
+    exclude_paths:
+      # file-nloc-medium (500 lines) and parameter-count-medium (8): memex ships as two pinned
+      # upstream files, and the local changes are carried as patches. Splitting the files or
+      # changing signatures here would turn every re-pin into a hand merge. praetorctl audit
+      # still holds each function to 60 lines and Ruff still lints both files. Exception
+      # category D (120 days, expires 2027-04-20).
+      # Verdict: FACT peritia-decided-codacy-verdict-72-memex-size.
+      - "skills/memex/scripts/recall.py"
+      - "skills/memex/tests/test_recall.py"

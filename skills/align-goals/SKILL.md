@@ -1,6 +1,7 @@
 ---
 name: align-goals
 description: Restate the user's goal and the problem they want to solve in your own words so both parties can spot misunderstandings. Use when explicitly asked to align goals, restate the goal, explain what problem the user wants to solve, or revisit understanding before planning or after the conversation drifts. Chinese triggers include “目标对齐”, “先复述我的目标”, and “你觉得我想解决什么问题”. Also callable with @align-goals. Do not trigger routinely during ordinary tasks.
+author: awesome-skills
 ---
 # Align Goals
 
