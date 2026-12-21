@@ -63,7 +63,6 @@ select = [
 # Category D.
 "tools/census.py" = ["S603"]
 "tools/install_user_skills.py" = ["S603", "S607"]
-"tools/test_adopt_skills.py" = ["S603"]
 "tools/test_skill_patches.py" = ["S603"]
 "skills/cellprofiler/scripts/nuclei_assay.py" = ["I001", "S603"]
 "skills/mageck/scripts/screen_analysis.py" = ["I001", "S603"]
