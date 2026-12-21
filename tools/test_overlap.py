@@ -1128,6 +1128,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         seen = []
 
         def answer(request: httpx2.Request) -> httpx2.Response:
+            """Record the request and return mock embeddings or a negative overlap judgment."""
             seen.append((request.url.host, request.url.path, request.headers.get("authorization")))
             body = json.loads(request.content)
             if request.url.path.endswith("/embeddings"):

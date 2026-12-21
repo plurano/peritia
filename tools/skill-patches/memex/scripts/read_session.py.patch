@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/scripts/read_session.py
++++ b/scripts/read_session.py
+@@ -101,6 +101,7 @@
+ 
+ 
+ def main():
++    """Print session messages as JSON or show up to 500 characters per message in pretty mode."""
+     import argparse
+     parser = argparse.ArgumentParser(description="Pretty-print a Claude Code or Codex session transcript")
+     parser.add_argument("path", help="Path to a session .jsonl file")

@@ -160,6 +160,7 @@ class CensusTests(unittest.TestCase):
         self.assertEqual("licence:none", result.rows[1].ineligible)
 
     def test_root_level_skills_are_named_after_their_repository(self):
+        """Verify that root skills take repository names and nested skills take folder names."""
         trees = {
             f"a/{name}": {"pin": pin * 40, "license": "MIT", "tree": {"truncated": False, "tree": [
                 entry("SKILL.md", pin * 40), entry(f"nested/in-{name}/SKILL.md", blob * 40)]}}

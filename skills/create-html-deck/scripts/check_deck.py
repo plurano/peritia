@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlparse
 
 class DeckParser(HTMLParser):
     def __init__(self) -> None:
+        """Initialize an empty record of deck metadata, slides, element IDs, and images."""
         super().__init__()
         self.slide_count = 0
         self.html_lang = ""
@@ -24,6 +25,7 @@ class DeckParser(HTMLParser):
         self.images: list[tuple[str, str | None]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Record deck attributes, count slide articles, and track open title tags."""
         values = dict(attrs)
         classes = set((values.get("class") or "").split())
         if tag == "html":
@@ -40,15 +42,18 @@ class DeckParser(HTMLParser):
             self.ids.append(values["id"] or "")
 
     def handle_data(self, data: str) -> None:
+        """Mark the title as present when it contains nonblank text."""
         if self.title_depth and data.strip():
             self.has_title = True
 
     def handle_endtag(self, tag: str) -> None:
+        """Reduce the title nesting depth on a closing title tag without going below zero."""
         if tag == "title" and self.title_depth:
             self.title_depth -= 1
 
 
 def local_asset_path(deck_path: Path, source: str) -> Path | None:
+    """Return the decoded asset path or None for HTTP, HTTPS, data URLs, and fragments."""
     parsed = urlparse(source)
     if parsed.scheme in {"http", "https", "data"} or source.startswith("#"):
         return None
@@ -58,6 +63,7 @@ def local_asset_path(deck_path: Path, source: str) -> Path | None:
 
 
 def structure_errors(parser: DeckParser, html: str) -> list[str]:
+    """List missing deck features and duplicate element IDs found in the HTML."""
     errors: list[str] = []
     if not re.search(r"<!doctype\s+html", html, flags=re.IGNORECASE):
         errors.append("missing HTML5 doctype")
@@ -92,6 +98,7 @@ def structure_errors(parser: DeckParser, html: str) -> list[str]:
 
 
 def page_marker_errors(parser: DeckParser, html: str) -> list[str]:
+    """Report any mismatch between optional page numbers, their totals, and the slides."""
     page_markers = [
         (int(current), int(total))
         for current, total in re.findall(
@@ -111,6 +118,7 @@ def page_marker_errors(parser: DeckParser, html: str) -> list[str]:
 
 
 def image_errors(parser: DeckParser, deck_path: Path) -> list[str]:
+    """List images without an alt attribute and local assets missing from disk."""
     errors: list[str] = []
     missing_assets: list[Path] = []
     for source, alt in parser.images:
@@ -125,6 +133,7 @@ def image_errors(parser: DeckParser, deck_path: Path) -> list[str]:
 
 
 def main() -> int:
+    """Report deck errors and return 1 on failure or print deck counts and return 0."""
     argument_parser = argparse.ArgumentParser(description=__doc__)
     argument_parser.add_argument("deck", type=Path, help="HTML deck to check")
     args = argument_parser.parse_args()

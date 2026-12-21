@@ -36,6 +36,7 @@ class GitHubError(RuntimeError):
 
 
 def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
+    """Return the completed gh process or raise GitHubError if it times out."""
     try:
         return subprocess.run(
             ["gh", *args],
@@ -49,6 +50,7 @@ def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def run_gh(args: list[str]) -> Any:
+    """Return decoded JSON or raise GitHubError on timeout, command failure, or invalid JSON."""
     result = run_gh_process(args)
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip() or "unknown gh error"
@@ -60,10 +62,12 @@ def run_gh(args: list[str]) -> Any:
 
 
 def api(endpoint: str) -> Any:
+    """Return the decoded GitHub API response or raise GitHubError if the request fails."""
     return run_gh(["api", endpoint])
 
 
 def optional_api(endpoint: str, warnings: list[str], label: str) -> Any | None:
+    """Return the API response or record a labeled warning and return None on GitHubError."""
     try:
         return api(endpoint)
     except GitHubError as exc:
@@ -72,6 +76,7 @@ def optional_api(endpoint: str, warnings: list[str], label: str) -> Any | None:
 
 
 def detect_repository() -> str:
+    """Return the checkout's owner and repository name or raise GitHubError if detection fails."""
     result = run_gh_process(
         ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
     )
@@ -83,6 +88,7 @@ def detect_repository() -> str:
 
 
 def iso_day(value: str) -> str:
+    """Return the ISO calendar date or raise ValueError for an invalid timestamp."""
     return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
 
 
@@ -91,6 +97,7 @@ def normalize_daily(
     start: datetime,
     end: datetime,
 ) -> list[dict[str, Any]]:
+    """Return daily counts and uniques for the inclusive window, filling gaps with zeros."""
     by_day: dict[str, dict[str, int]] = {}
     for entry in entries or []:
         day = iso_day(str(entry["timestamp"]))
@@ -117,6 +124,7 @@ def complete_count_series(
     start: datetime,
     end: datetime,
 ) -> list[dict[str, Any]]:
+    """Return a count for each day from start through end, using zero for missing days."""
     return [
         {
             "date": (start + timedelta(days=offset)).date().isoformat(),
@@ -127,6 +135,7 @@ def complete_count_series(
 
 
 def comparison(daily: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare the last two seven-day totals or report fewer than 14 days of data."""
     values = [int(item.get("count", 0)) for item in daily]
     if len(values) < 14:
         return {
@@ -147,12 +156,14 @@ def comparison(daily: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def peak(daily: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the first day with the highest count or None for an empty series."""
     if not daily:
         return None
     return max(daily, key=lambda item: int(item.get("count", 0)))
 
 
 def star_page(owner: str, name: str, cursor: str | None) -> dict[str, Any]:
+    """Fetch a page of stargazers before the cursor or the latest page if no cursor is set."""
     args = [
         "api",
         "graphql",
@@ -191,6 +202,7 @@ def collect_recent_stars(
     end: datetime,
     warnings: list[str],
 ) -> tuple[int | None, list[dict[str, Any]], str]:
+    """Return total stars, daily additions, and status, warning on errors or truncation."""
     cursor: str | None = None
     total_count: int | None = None
     counts: Counter[str] = Counter()
@@ -230,6 +242,7 @@ def traffic_block(
     start: datetime,
     end: datetime,
 ) -> dict[str, Any] | None:
+    """Return traffic totals, daily figures, comparison, and peak or None for absent data."""
     if payload is None:
         return None
     daily = normalize_daily(
@@ -251,6 +264,7 @@ def resolve_window(
     clones: dict[str, Any] | None,
     generated_at: datetime,
 ) -> tuple[datetime, datetime, str]:
+    """Return UTC bounds and their source, using the last 14 days if traffic dates are absent."""
     dates: list[datetime] = []
     for payload in (views, clones):
         if payload is None:
@@ -275,6 +289,7 @@ def resolve_window(
 
 
 def traffic_access(values: list[Any | None]) -> str:
+    """Classify traffic access as available, incomplete, or unavailable by response count."""
     available_count = sum(value is not None for value in values)
     if available_count == len(values):
         return "available"
@@ -282,6 +297,7 @@ def traffic_access(values: list[Any | None]) -> str:
 
 
 def repository_block(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Map GitHub metadata to snapshot fields and default missing topics to an empty list."""
     return {
         "name_with_owner": metadata["full_name"],
         "url": metadata["html_url"],
@@ -299,6 +315,7 @@ def repository_block(metadata: dict[str, Any]) -> dict[str, Any]:
 def community_block(
     metadata: dict[str, Any], latest_release: dict[str, Any] | None
 ) -> dict[str, Any]:
+    """Return community counts and details of the latest release if available."""
     return {
         "forks": int(metadata.get("forks_count", 0)),
         "watchers": int(metadata.get("subscribers_count", 0)),
@@ -317,6 +334,7 @@ def community_block(
 
 
 def build_snapshot(repository: str) -> dict[str, Any]:
+    """Return a snapshot with optional metrics or raise GitHubError if the metadata call fails."""
     owner, name = repository.split("/", 1)
     warnings: list[str] = []
     generated_at = datetime.now(timezone.utc)
@@ -376,6 +394,7 @@ def build_snapshot(repository: str) -> dict[str, Any]:
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the optional repository, output path, and compact JSON flag."""
     parser = argparse.ArgumentParser(
         description="Collect a GitHub repository traffic and growth snapshot."
     )
@@ -390,6 +409,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
+    """Write the snapshot as JSON and return the exit code for the collection attempt."""
     args = parse_args()
     repository = args.repository or detect_repository()
     if not REPO_PATTERN.fullmatch(repository):

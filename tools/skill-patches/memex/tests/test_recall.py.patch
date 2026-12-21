@@ -3,38 +3,174 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/tests/test_recall.py
 +++ b/tests/test_recall.py
-@@ -143,7 +143,7 @@
+@@ -29,15 +29,18 @@
+     """Base class that sets up an in-memory DB with the recall schema."""
+ 
+     def setUp(self):
++        """Create an in-memory database with the recall schema for each test."""
+         self.conn = sqlite3.connect(":memory:")
+         recall.create_schema(self.conn)
+ 
+     def tearDown(self):
++        """Close the test's in-memory database connection."""
+         self.conn.close()
+ 
+     def _insert_session(self, session_id, source="claude", project="/test", slug="test-slug",
+                         timestamp=None, summary="", is_subagent=0, parent_session_id="",
+                         file_path=""):
++        """Insert a session with the supplied metadata, using the current time by default."""
+         ts = timestamp or int(time.time() * 1000)
+         self.conn.execute(
+             "INSERT INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id) "
+@@ -46,6 +49,7 @@
+         )
+ 
+     def _insert_messages(self, session_id, messages):
++        """Add the supplied role and text pairs to the session's message index."""
+         self.conn.executemany(
+             "INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)",
+             [(session_id, role, text) for role, text in messages],
+@@ -57,25 +61,31 @@
+ class TestSanitizeFtsQuery(unittest.TestCase):
+ 
+     def test_plain_words_unchanged(self):
++        """Verify that plain words pass through FTS5 query sanitization without added quotes."""
+         self.assertEqual(recall.sanitize_fts_query("hello world"), "hello world")
+ 
+     def test_dashes_auto_quoted(self):
++        """Verify that FTS5 receives a hyphenated term enclosed in double quotes."""
+         result = recall.sanitize_fts_query("local-command-caveat")
+         self.assertEqual(result, '"local-command-caveat"')
+ 
+     def test_explicit_fts_syntax_preserved(self):
++        """Verify that sanitization preserves a quoted phrase combined with AND."""
+         q = '"exact phrase" AND term'
+         self.assertEqual(recall.sanitize_fts_query(q), q)
+ 
+     def test_prefix_syntax_preserved(self):
++        """Verify that a trailing asterisk survives as an FTS5 prefix operator."""
+         q = "buffer*"
+         self.assertEqual(recall.sanitize_fts_query(q), q)
+ 
+     def test_empty_returns_empty(self):
++        """Verify that an empty query stays empty and None stays None."""
+         self.assertEqual(recall.sanitize_fts_query(""), "")
+         self.assertIsNone(recall.sanitize_fts_query(None))
+ 
+     def test_mixed_tokens(self):
++        """Verify that only the hyphenated term gains quotes in a mixed query."""
+         result = recall.sanitize_fts_query("hello my-var world")
+         self.assertEqual(result, 'hello "my-var" world')
+ 
+@@ -85,17 +95,20 @@
+ class TestProjectMatchClause(unittest.TestCase):
+ 
+     def test_exact_match(self):
++        """Verify that the equality clause binds the project path as its first parameter."""
+         clause, params = recall.project_match_clause("/Users/admin/work", "s")
+         self.assertIn("s.project = ?", clause)
+         self.assertEqual(params[0], "/Users/admin/work")
+ 
+     def test_child_path_match(self):
++        """Verify that the LIKE pattern for descendants ends in a slash followed by a wildcard."""
+         clause, params = recall.project_match_clause("/Users/admin/work", "s")
+         self.assertIn("LIKE", clause)
+         # Second param should be the prefix pattern
+         self.assertTrue(params[1].endswith("/%"))
+ 
+     def test_trailing_slash_stripped(self):
++        """Verify that the exact match parameter omits the project's trailing slash."""
+         clause, params = recall.project_match_clause("/Users/admin/work/", "s")
+         self.assertEqual(params[0], "/Users/admin/work")
+ 
+@@ -109,6 +122,7 @@
+ class TestProjectMatchIntegration(DBTestCase):
+ 
+     def test_exact_project_found(self):
++        """Verify that listing a project includes sessions at its exact path."""
+         self._insert_session("s1", project="/Users/admin/work")
+         self._insert_messages("s1", [("user", "hello")])
+ 
+@@ -116,6 +130,7 @@
+         self.assertEqual(len(results), 1)
+ 
+     def test_child_project_found(self):
++        """Verify that listing a project includes sessions in its subdirectories."""
+         self._insert_session("s1", project="/Users/admin/work/subdir")
+         self._insert_messages("s1", [("user", "hello")])
+ 
+@@ -123,6 +138,7 @@
+         self.assertEqual(len(results), 1)
+ 
+     def test_sibling_project_excluded(self):
++        """Verify that a sibling directory sharing the project name's prefix is excluded."""
+         self._insert_session("s1", project="/Users/admin/work2")
+         self._insert_messages("s1", [("user", "hello")])
+ 
+@@ -135,29 +151,35 @@
+ class TestInferProjectFromPath(unittest.TestCase):
+ 
+     def test_standard_path(self):
++        """Verify that an encoded Claude project directory yields its absolute project path."""
+         path = "/Users/test/.claude/projects/-Users-test-myproject/session.jsonl"
+         self.assertEqual(recall.infer_project_from_path(path), "/Users/test/myproject")
+ 
+     def test_nested_path(self):
++        """Verify that decoding the project directory restores the user and work directories."""
+         path = "/Users/admin/.claude/projects/-Users-admin-work/session.jsonl"
          self.assertEqual(recall.infer_project_from_path(path), "/Users/admin/work")
  
      def test_no_match(self):
 -        self.assertEqual(recall.infer_project_from_path("/tmp/session.jsonl"), "")
++        """Verify that an unrelated session path yields an empty project path."""
 +        self.assertEqual(recall.infer_project_from_path("/srv/session.jsonl"), "")
  
      def test_none_input(self):
++        """Verify that a missing session path yields an empty project path."""
          self.assertEqual(recall.infer_project_from_path(None), "")
-@@ -172,31 +172,31 @@
+ 
+ 
+ class TestNormalizeProjectPath(unittest.TestCase):
+ 
+     def test_trailing_slash_removed(self):
++        """Verify that normalization removes a trailing slash from the project path."""
+         self.assertEqual(
+             recall.normalize_project_path("/Users/admin/work/"),
+             "/Users/admin/work",
+         )
+ 
+     def test_symlink_resolved(self):
++        """Verify that a symlink and its target resolve to the same project path."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             real_dir = Path(tmpdir) / "real"
+             link_dir = Path(tmpdir) / "link"
+@@ -172,31 +194,36 @@
  class TestResumeCommand(unittest.TestCase):
  
      def test_claude_resume_command(self):
 -        cmd = recall.build_resume_command("claude", "/tmp/my project", "abc-123")
 -        self.assertEqual(cmd, "cd '/tmp/my project' && claude --resume abc-123")
++        """Verify that the Claude resume command quotes a project path containing spaces."""
 +        cmd = recall.build_resume_command("claude", "/srv/my project", "abc-123")
 +        self.assertEqual(cmd, "cd '/srv/my project' && claude --resume abc-123")
  
      def test_codex_resume_command(self):
 -        cmd = recall.build_resume_command("codex", "/tmp/work", "sid")
 -        self.assertEqual(cmd, "cd /tmp/work && codex resume sid")
++        """Verify that the Codex command changes to the project directory before resuming by ID."""
 +        cmd = recall.build_resume_command("codex", "/srv/work", "sid")
 +        self.assertEqual(cmd, "cd /srv/work && codex resume sid")
  
      def test_unknown_source(self):
 -        self.assertEqual(recall.build_resume_command("unknown", "/tmp", "sid"), "")
++        """Verify that an unknown session source yields an empty resume command."""
 +        self.assertEqual(recall.build_resume_command("unknown", "/srv", "sid"), "")
  
  
  class TestResultSerialization(unittest.TestCase):
  
      def test_summary_truncation_and_resume_command(self):
++        """Verify that a result with a shortened summary retains its Codex resume command."""
          row = recall.SearchResult(
 -            "sid-1234", "codex", "/tmp/file.jsonl", "/tmp/work", "slug",
 +            "sid-1234", "codex", "/srv/file.jsonl", "/srv/work", "slug",
@@ -46,22 +182,372 @@
 +        self.assertEqual(result["resume_command"], "cd /srv/work && codex resume sid-1234")
  
      def test_summary_disabled(self):
++        """Verify that disabling summaries leaves the serialized summary field empty."""
          row = recall.SearchResult(
 -            "sid-1", "claude", "/tmp/file.jsonl", "/tmp/work", "slug",
 +            "sid-1", "claude", "/srv/file.jsonl", "/srv/work", "slug",
              1709510400000, "", 0.0, "hello world",
          )
          result = recall.result_to_dict(row, summary_len=20, include_summary=False)
-@@ -658,7 +658,7 @@
+@@ -208,26 +235,33 @@
+ class TestCJKHelpers(unittest.TestCase):
+ 
+     def test_contains_cjk_chinese(self):
++        """Verify that Chinese characters trigger CJK detection."""
+         self.assertTrue(recall.contains_cjk("测试"))
+ 
+     def test_contains_cjk_japanese_katakana(self):
++        """Verify that Japanese katakana triggers CJK detection."""
+         self.assertTrue(recall.contains_cjk("カタカナ"))
+ 
+     def test_contains_cjk_korean_hangul(self):
++        """Verify that Korean Hangul triggers CJK detection."""
+         self.assertTrue(recall.contains_cjk("한글"))
+ 
+     def test_contains_cjk_english(self):
++        """Verify that an English word alone does not trigger CJK detection."""
+         self.assertFalse(recall.contains_cjk("test"))
+ 
+     def test_extract_cjk_terms(self):
++        """Verify that extraction keeps Chinese terms in order and skips English words."""
+         terms = recall.extract_cjk_terms("hello 你好 world 世界")
+         self.assertEqual(terms, ["你好", "世界"])
+ 
+     def test_extract_cjk_terms_japanese(self):
++        """Verify that extraction retains kanji, katakana, and hiragana as separate terms."""
+         terms = recall.extract_cjk_terms("検索 カタカナ ひらがな")
+         self.assertEqual(terms, ["検索", "カタカナ", "ひらがな"])
+ 
+     def test_extract_cjk_dedup(self):
++        """Verify that a repeated Chinese term appears only once in the extracted terms."""
+         terms = recall.extract_cjk_terms("你好 test 你好")
+         self.assertEqual(terms, ["你好"])
+ 
+@@ -235,6 +269,7 @@
+ class TestCJKFallbackSearch(DBTestCase):
+ 
+     def test_cjk_substring_match(self):
++        """Verify that substring search finds a Chinese term embedded in mixed-language text."""
+         self._insert_session("s1", project="/test")
+         self._insert_messages("s1", [("user", "讨论WebSocket重连策略")])
+ 
+@@ -243,6 +278,7 @@
+         self.assertEqual(results[0][0], "s1")
+ 
+     def test_cjk_no_match(self):
++        """Verify that the CJK fallback returns no sessions when the term is absent."""
+         self._insert_session("s1", project="/test")
+         self._insert_messages("s1", [("user", "讨论WebSocket")])
+ 
+@@ -255,6 +291,7 @@
+ class TestLikeFallback(DBTestCase):
+ 
+     def test_special_char_query(self):
++        """Verify that LIKE search finds a hyphenated term within a message."""
+         self._insert_session("s1", project="/test")
+         self._insert_messages("s1", [("user", "check local-command-caveat handling")])
+ 
+@@ -264,6 +301,7 @@
+         self.assertEqual(len(results), 1)
+ 
+     def test_percent_in_query_escaped(self):
++        """Verify that a query containing a percent sign finds the matching percentage."""
+         self._insert_session("s1", project="/test")
+         self._insert_messages("s1", [("user", "100% done")])
+ 
+@@ -276,12 +314,15 @@
+ class TestEscapeLike(unittest.TestCase):
+ 
+     def test_percent_escaped(self):
++        """Verify that LIKE escaping prefixes a percent sign with a backslash."""
+         self.assertIn("\\%", recall.escape_like("100%"))
+ 
+     def test_underscore_escaped(self):
++        """Verify that LIKE escaping prefixes an underscore with a backslash."""
+         self.assertIn("\\_", recall.escape_like("my_var"))
+ 
+     def test_plain_unchanged(self):
++        """Verify that LIKE escaping leaves plain letters unchanged."""
+         self.assertEqual(recall.escape_like("hello"), "hello")
+ 
+ 
+@@ -290,6 +331,7 @@
+ class TestSubagentFiltering(DBTestCase):
+ 
+     def test_subagents_hidden_by_default(self):
++        """Verify that excluding subagents keeps the parent session visible and hides its child."""
+         self._insert_session("parent1", project="/test", is_subagent=0)
+         self._insert_messages("parent1", [("user", "hello")])
+         self._insert_session("sub1", project="/test", is_subagent=1, parent_session_id="parent1")
+@@ -301,6 +343,7 @@
+         self.assertNotIn("sub1", session_ids)
+ 
+     def test_subagents_shown_with_flag(self):
++        """Verify that enabling subagents lists both parent and child sessions."""
+         self._insert_session("parent1", project="/test", is_subagent=0)
+         self._insert_messages("parent1", [("user", "hello")])
+         self._insert_session("sub1", project="/test", is_subagent=1, parent_session_id="parent1")
+@@ -315,10 +358,12 @@
+ class TestSubagentDetection(unittest.TestCase):
+ 
+     def test_subagent_path(self):
++        """Verify that a subagent transcript path yields its parent session ID."""
+         path = "/Users/test/.claude/projects/-Users-test-work/abc123/subagents/agent-def456.jsonl"
+         self.assertEqual(recall.subagent_parent_session_id(path), "abc123")
+ 
+     def test_normal_path(self):
++        """Verify that a regular transcript path yields no parent session ID."""
+         path = "/Users/test/.claude/projects/-Users-test-work/session.jsonl"
+         self.assertIsNone(recall.subagent_parent_session_id(path))
+ 
+@@ -328,6 +373,7 @@
+ class TestOrphanCleanup(DBTestCase):
+ 
+     def test_removes_orphaned_sessions(self):
++        """Verify that pruning removes and counts a session whose transcript is missing."""
+         # Insert a session pointing to a non-existent file
+         self._insert_session("orphan1", file_path="/nonexistent/path.jsonl")
+         self._insert_messages("orphan1", [("user", "old")])
+@@ -339,6 +385,7 @@
+         self.assertEqual(remaining, 0)
+ 
+     def test_keeps_existing_files(self):
++        """Verify that pruning keeps a session whose file exists and reports zero removals."""
+         # Use a file that exists
+         with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as f:
+             existing_path = f.name
+@@ -362,6 +409,7 @@
+ class TestSlugDeduplication(unittest.TestCase):
+ 
+     def test_unique_slugs_unchanged(self):
++        """Verify that distinct session slugs retain their original spelling."""
+         results = [
+             recall.SearchResult("sess-aaa11111", "claude", "", "/test", "slug-a", 1000, "", 0.0, ""),
+             recall.SearchResult("sess-bbb22222", "claude", "", "/test", "slug-b", 1000, "", 0.0, ""),
+@@ -371,6 +419,7 @@
+         self.assertEqual(slugs["sess-bbb22222"], "slug-b")
+ 
+     def test_duplicate_slugs_get_suffix(self):
++        """Verify that session ID suffixes distinguish otherwise identical slugs."""
+         results = [
+             recall.SearchResult("sess-aaa11111", "claude", "", "/test", "same-slug", 1000, "", 0.0, ""),
+             recall.SearchResult("sess-bbb22222", "claude", "", "/test", "same-slug", 1000, "", 0.0, ""),
+@@ -381,6 +430,7 @@
+         self.assertNotEqual(slugs["sess-aaa11111"], slugs["sess-bbb22222"])
+ 
+     def test_mixed_unique_and_duplicate(self):
++        """Verify that a unique slug stays intact alongside a duplicate with an ID suffix."""
+         results = [
+             recall.SearchResult("sess-aaa11111", "claude", "", "/test", "dup", 1000, "", 0.0, ""),
+             recall.SearchResult("sess-bbb22222", "claude", "", "/test", "dup", 1000, "", 0.0, ""),
+@@ -396,22 +446,28 @@
+ class TestNoiseFiltering(unittest.TestCase):
+ 
+     def test_system_reminder_is_noise(self):
++        """Verify that the noise filter recognizes a system reminder."""
+         self.assertTrue(is_noise("<system-reminder>Some content here"))
+ 
+     def test_local_command_caveat_is_noise(self):
++        """Verify that the noise filter recognizes the local command caveat tag."""
+         self.assertTrue(is_noise("<local-command-caveat>"))
+ 
+     def test_user_instructions_is_noise(self):
++        """Verify that the noise filter recognizes the user instructions tag."""
+         self.assertTrue(is_noise("<user_instructions>..."))
+ 
+     def test_normal_text_not_noise(self):
++        """Verify that an ordinary request for help passes the noise filter."""
+         self.assertFalse(is_noise("Help me fix this bug"))
+ 
+     def test_empty_is_noise(self):
++        """Verify that the noise filter rejects both empty strings and None."""
+         self.assertTrue(is_noise(""))
+         self.assertTrue(is_noise(None))
+ 
+     def test_leading_whitespace_handled(self):
++        """Verify that leading spaces do not hide a system reminder from the noise filter."""
+         self.assertTrue(is_noise("  <system-reminder>content"))
+ 
+ 
+@@ -420,20 +476,25 @@
+ class TestExtractText(unittest.TestCase):
+ 
+     def test_string_passthrough(self):
++        """Verify that text extraction returns a plain string unchanged."""
+         self.assertEqual(extract_text("hello"), "hello")
+ 
+     def test_text_block_list(self):
++        """Verify that text extraction joins consecutive text blocks with a newline."""
+         content = [{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}]
+         self.assertEqual(extract_text(content), "hello\nworld")
+ 
+     def test_skips_non_text_blocks(self):
++        """Verify that text extraction skips a tool call and keeps the following text."""
+         content = [{"type": "tool_use", "name": "bash"}, {"type": "text", "text": "result"}]
+         self.assertEqual(extract_text(content), "result")
+ 
+     def test_empty_list(self):
++        """Verify that an empty block list yields an empty string."""
+         self.assertEqual(extract_text([]), "")
+ 
+     def test_none(self):
++        """Verify that missing content yields an empty string."""
+         self.assertEqual(extract_text(None), "")
+ 
+ 
+@@ -442,17 +503,20 @@
+ class TestFormatTimestamp(unittest.TestCase):
+ 
+     def test_date_only(self):
++        """Verify that the default timestamp shows a year, month, and day without a time."""
+         ts_ms = 1709510400000  # 2024-03-04 approx
+         result = recall.format_timestamp(ts_ms)
+         self.assertRegex(result, r"\d{4}-\d{2}-\d{2}")
+         self.assertNotIn(":", result)
+ 
+     def test_precise_includes_time(self):
++        """Verify that precise timestamp output includes a time separator."""
+         ts_ms = 1709510400000
+         result = recall.format_timestamp(ts_ms, precise=True)
+         self.assertIn(":", result)
+ 
+     def test_zero_returns_unknown(self):
++        """Verify that zero and missing timestamps both display as unknown."""
+         self.assertEqual(recall.format_timestamp(0), "unknown")
+         self.assertEqual(recall.format_timestamp(None), "unknown")
+ 
+@@ -462,15 +526,18 @@
+ class TestMakeExcerpt(unittest.TestCase):
+ 
+     def test_short_text_unchanged(self):
++        """Verify that short messages appear in full without an ellipsis."""
+         self.assertEqual(recall.make_excerpt("hello world"), "hello world")
+ 
+     def test_long_text_truncated(self):
++        """Verify that a long excerpt ends in an ellipsis and fits within 210 characters."""
+         text = "a" * 300
+         result = recall.make_excerpt(text)
+         self.assertTrue(result.endswith("..."))
+         self.assertLessEqual(len(result), 210)
+ 
+     def test_needle_centering(self):
++        """Verify that an excerpt retains a search term buried in the middle of a long message."""
+         text = "x" * 200 + "NEEDLE" + "y" * 200
+         result = recall.make_excerpt(text, "NEEDLE")
+         self.assertIn("NEEDLE", result)
+@@ -481,6 +548,7 @@
+ class TestDirCheckpoint(DBTestCase):
+ 
+     def test_checkpoint_table_created(self):
++        """Verify that schema creation adds the directory checkpoint table."""
+         # Verify the table exists
+         row = self.conn.execute(
+             "SELECT name FROM sqlite_master WHERE type='table' AND name='dir_checkpoints'"
+@@ -488,6 +556,7 @@
+         self.assertIsNotNone(row)
+ 
+     def test_checkpoint_skips_unchanged_dirs(self):
++        """Verify that a second scan skips files in an unchanged directory."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             # Create a session file
+             session_file = os.path.join(tmpdir, "test.jsonl")
+@@ -507,6 +576,7 @@
+             self.assertEqual(len(files2), 0)
+ 
+     def test_force_ignores_checkpoints(self):
++        """Verify that a forced scan rediscovers files despite an existing checkpoint."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             session_file = os.path.join(tmpdir, "test.jsonl")
+             with open(session_file, "w") as f:
+@@ -524,6 +594,7 @@
+             self.assertEqual(len(files), 1)
+ 
+     def test_nonexistent_dir(self):
++        """Verify that scanning a missing directory returns no files."""
+         files = recall._collect_files_with_dir_checkpoint(
+             self.conn, Path("/nonexistent/dir"), "claude", force=False
+         )
+@@ -535,6 +606,7 @@
+ class TestClaudeSessionParser(unittest.TestCase):
+ 
+     def test_basic_parsing(self):
++        """Verify that parsing keeps both messages and uses the user's message as the summary."""
+         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+             entries = [
+                 {"type": "user", "role": "user", "message": {"content": "hello world"}, "timestamp": "2026-03-04T10:00:00Z"},
+@@ -554,6 +626,7 @@
+             os.unlink(path)
+ 
+     def test_noise_filtered(self):
++        """Verify that a system reminder appears in neither the messages nor the summary."""
+         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+             entries = [
+                 {"type": "user", "role": "user", "message": {"content": "<system-reminder>noise</system-reminder>"}},
+@@ -573,6 +646,7 @@
+             os.unlink(path)
+ 
+     def test_top_level_content_parsed(self):
++        """Verify that top-level content supplies the first message and the session summary."""
+         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+             entries = [
+                 {"type": "user", "role": "user", "content": "top level content"},
+@@ -609,17 +683,21 @@
+ class TestParseIsoTimestamp(unittest.TestCase):
+ 
+     def test_z_suffix(self):
++        """Verify that an ISO timestamp ending in Z parses to an integer."""
+         ts = recall.parse_iso_timestamp("2026-03-04T10:00:00.000Z")
+         self.assertIsNotNone(ts)
+         self.assertIsInstance(ts, int)
+ 
+     def test_numeric_passthrough(self):
++        """Verify that a numeric timestamp passes through unchanged."""
+         self.assertEqual(recall.parse_iso_timestamp(1234567890000), 1234567890000)
+ 
+     def test_none_returns_none(self):
++        """Verify that parsing a missing timestamp returns None."""
+         self.assertIsNone(recall.parse_iso_timestamp(None))
+ 
+     def test_invalid_returns_none(self):
++        """Verify that an invalid date string yields None."""
+         self.assertIsNone(recall.parse_iso_timestamp("not a date"))
+ 
+ 
+@@ -658,7 +736,8 @@
  class TestVersionHelpers(unittest.TestCase):
  
      def test_build_version_payload_without_db(self):
 -        with patch.object(recall, "DB_PATH", Path("/tmp/nonexistent-recall-db.sqlite")), \
++        """Verify that version output still includes the commit when the database is absent."""
 +        with patch.object(recall, "DB_PATH", Path("/srv/nonexistent-recall-db.sqlite")), \
               patch.object(recall, "detect_commit_sha", return_value="abc1234"):
              payload = recall.build_version_payload()
          self.assertEqual(payload["name"], "memex")
-@@ -714,7 +714,7 @@
+@@ -670,6 +749,7 @@
+         self.assertIsNone(payload["db_schema_version"])
+ 
+     def test_read_db_schema_version(self):
++        """Verify that the reported schema version matches SQLite's user_version value."""
+         with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
+             db_path = Path(f.name)
+         try:
+@@ -686,6 +766,7 @@
+ class TestDoctorPayload(DBTestCase):
+ 
+     def test_doctor_payload_contains_expected_fields(self):
++        """Verify that diagnostics include checks, index counts by source, and timestamps."""
+         self._insert_session("s1", source="codex", summary="hello")
+         self._insert_messages("s1", [("user", "hello")])
+         payload = recall.build_doctor_payload(self.conn)
+@@ -702,6 +783,7 @@
+ class TestDoctorFixes(DBTestCase):
+ 
+     def test_fix_indexes_when_empty(self):
++        """Verify that repairing an empty index adds sessions and reports the actions taken."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             claude_dir = Path(tmpdir) / ".claude" / "projects"
+             codex_dir = Path(tmpdir) / ".codex" / "sessions"
+@@ -714,7 +796,7 @@
                      {
                          "type": "user",
                          "role": "user",
@@ -70,7 +556,31 @@
                          "message": {"content": "hello"},
                          "timestamp": "2026-03-05T10:00:00Z",
                      }
-@@ -829,8 +829,9 @@
+@@ -739,6 +821,7 @@
+     """Recent sessions must rank higher than older ones at equal BM25 relevance."""
+ 
+     def test_recent_session_ranks_higher(self):
++        """Verify that the newer session comes first when both messages match equally well."""
+         now_ms = int(time.time() * 1000)
+         old_ts = now_ms - 90 * 86_400_000  # 90 days ago
+         new_ts = now_ms - 1 * 86_400_000   # 1 day ago
+@@ -761,6 +844,7 @@
+     """Appended file content must be re-indexed even if directory mtime is unchanged."""
+ 
+     def test_appended_file_reindexed(self):
++        """Verify that appended messages are indexed even when the directory time is unchanged."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             session_file = os.path.join(tmpdir, "test-session.jsonl")
+             with open(session_file, "w") as f:
+@@ -801,6 +885,7 @@
+ 
+     @patch("sys.stderr", new_callable=io.StringIO)
+     def test_fts_error_falls_back_to_like(self, _mock_stderr):
++        """Verify that listing finds the original term via LIKE after a full-text syntax error."""
+         self._insert_session("s1", project="/test")
+         self._insert_messages("s1", [("user", "deploy kubernetes cluster")])
+ 
+@@ -829,8 +914,9 @@
              path = f.name
  
          try:
@@ -81,7 +591,15 @@
              importlib.reload(read_session)
              messages = list(read_session.iter_messages(path))
              self.assertEqual(len(messages), 1)
-@@ -847,8 +848,9 @@
+@@ -838,6 +924,7 @@
+             os.unlink(path)
+ 
+     def test_top_level_content_is_not_dropped(self):
++        """Verify that the transcript reader preserves the role and text of top-level content."""
+         with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
+             f.write(json.dumps({
+                 "type": "user",
+@@ -847,8 +934,9 @@
              path = f.name
  
          try:
@@ -92,7 +610,7 @@
              importlib.reload(read_session)
              messages = list(read_session.iter_messages(path))
              self.assertEqual(messages, [("user", "top level content survives")])
-@@ -894,7 +896,7 @@
+@@ -894,7 +982,7 @@
              with open(path, "w") as f:
                  entries = [
                      {"timestamp": "2026-03-04T10:00:00Z", "type": "session_meta",
@@ -101,7 +619,7 @@
                      {"timestamp": "2026-03-04T10:00:01Z", "type": "response_item",
                       "payload": {"role": "user", "content": "hello"}},
                      {"timestamp": "2026-03-04T10:00:02Z", "type": "response_item",
-@@ -908,7 +910,7 @@
+@@ -908,7 +996,7 @@
              metadata, messages = result
              self.assertEqual(metadata["source"], "codex")
              self.assertEqual(metadata["session_id"], "my-session")
@@ -110,7 +628,79 @@
              self.assertEqual(len(messages), 2)
              self.assertEqual(metadata["summary"], "hello")
          finally:
-@@ -1273,7 +1275,7 @@
+@@ -1005,6 +1093,7 @@
+     """End-to-end tests for CLI output formats and behavior."""
+ 
+     def test_search_returns_results(self):
++        """Verify that searching for an indexed word returns the matching session first."""
+         self._insert_session("s1", project="/test/proj", summary="hello world")
+         self._insert_messages("s1", [("user", "hello world search term")])
+ 
+@@ -1013,6 +1102,7 @@
+         self.assertEqual(results[0][0], "s1")
+ 
+     def test_json_result_has_all_fields(self):
++        """Verify that results include session details, rank, parent ID, and a resume command."""
+         self._insert_session("s1", project="/test", source="claude", summary="test summary")
+         self._insert_messages("s1", [("user", "hello search term")])
+ 
+@@ -1031,6 +1121,7 @@
+             self.assertIn(field, result_dict, f"Missing field: {field}")
+ 
+     def test_list_with_offset_pagination(self):
++        """Verify that consecutive two-session list pages are full and share no session IDs."""
+         for i in range(5):
+             ts = int(time.time() * 1000) - i * 86_400_000
+             self._insert_session(f"s{i}", timestamp=ts)
+@@ -1046,6 +1137,7 @@
+         self.assertEqual(len(ids1 & ids2), 0)
+ 
+     def test_doctor_payload_has_suggestions(self):
++        """Verify that diagnostics recommend reindexing when the index is empty."""
+         payload = recall.build_doctor_payload(self.conn)
+         self.assertIn("suggestions", payload)
+         # Empty index should suggest reindex
+@@ -1064,6 +1156,7 @@
+     """search() should support offset for pagination."""
+ 
+     def test_search_offset_skips_top_results(self):
++        """Verify that an offset of two returns the third through fifth matches in order."""
+         now_ms = int(time.time() * 1000)
+         for i in range(5):
+             ts = now_ms - i * 86_400_000
+@@ -1090,6 +1183,7 @@
+     """Verify version strings are consistent across files."""
+ 
+     def test_skill_md_matches_recall_version(self):
++        """Verify that the version in SKILL.md matches the recall module's skill version."""
+         skill_md = Path(__file__).resolve().parent.parent / "SKILL.md"
+         content = skill_md.read_text(encoding="utf-8")
+         import re
+@@ -1104,6 +1198,7 @@
+     """Verify offset is correctly applied through fallback search paths."""
+ 
+     def test_like_fallback_with_offset(self):
++        """Verify that consecutive LIKE fallback pages each have two hits with no overlap."""
+         for i in range(5):
+             ts = int(time.time() * 1000) - i * 86_400_000
+             self._insert_session(f"s{i}", timestamp=ts)
+@@ -1122,6 +1217,7 @@
+         self.assertEqual(len(ids1 & ids2), 0, "Pages should not overlap")
+ 
+     def test_cjk_fallback_with_offset(self):
++        """Verify that consecutive CJK fallback pages each have two hits with no overlap."""
+         for i in range(5):
+             ts = int(time.time() * 1000) - i * 86_400_000
+             self._insert_session(f"s{i}", timestamp=ts)
+@@ -1265,6 +1361,7 @@
+     """doctor --fix should force-rebuild even when dir checkpoints exist."""
+ 
+     def test_fix_clears_checkpoints_on_empty_index(self):
++        """Verify that repair repopulates an empty index despite a stale directory checkpoint."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             claude_dir = Path(tmpdir)
+             codex_dir = Path("/nonexistent")
+@@ -1273,7 +1370,7 @@
              with open(session_path, "w") as f:
                  f.write(json.dumps({
                      "type": "user", "role": "user",
@@ -119,7 +709,71 @@
                      "message": {"content": "hello"},
                      "timestamp": "2026-03-05T10:00:00Z",
                  }) + "\n")
-@@ -1412,7 +1414,7 @@
+@@ -1302,6 +1399,7 @@
+     """CJK fallback ranks should be negative so they interleave with FTS results."""
+ 
+     def test_cjk_fallback_ranks_are_negative(self):
++        """Verify that the CJK fallback assigns a negative rank to a matching session."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("s1", timestamp=now_ms - 1 * 86_400_000)
+         self._insert_messages("s1", [("user", "数据库迁移问题")])
+@@ -1312,6 +1410,7 @@
+                         f"CJK fallback rank should be negative, got {results[0].rank}")
+ 
+     def test_recent_session_ranks_higher(self):
++        """Verify that the CJK fallback gives the newer match a lower numeric rank."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("old", timestamp=now_ms - 90 * 86_400_000)
+         self._insert_messages("old", [("user", "数据库迁移问题")])
+@@ -1330,6 +1429,7 @@
+     """search() should automatically try CJK fallback when FTS returns empty."""
+ 
+     def test_search_returns_cjk_results_directly(self):
++        """Verify that search finds a Chinese phrase embedded in a longer message."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("s1", timestamp=now_ms)
+         self._insert_messages("s1", [("user", "讨论数据库迁移方案")])
+@@ -1339,6 +1439,7 @@
+         self.assertEqual(results[0].session_id, "s1")
+ 
+     def test_search_returns_japanese_results_via_fallback(self):
++        """Verify that search finds a katakana term within a Japanese message."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("s1", timestamp=now_ms)
+         self._insert_messages("s1", [("user", "カタカナ検索の話")])
+@@ -1354,6 +1455,7 @@
+     """list_sessions() should exclude sessions whose source file no longer exists."""
+ 
+     def test_list_excludes_deleted_file(self):
++        """Verify that listing excludes missing files but keeps sessions with no recorded path."""
+         import tempfile
+         now_ms = int(time.time() * 1000)
+ 
+@@ -1377,6 +1479,7 @@
+         os.unlink(existing_path)
+ 
+     def test_list_backfills_page_after_deleted_rows(self):
++        """Verify that listing fills the page in recency order after skipping a missing file."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
+         self._insert_messages("gone", [("user", "deleted session")])
+@@ -1389,6 +1492,7 @@
+         self.assertEqual([r.session_id for r in results], ["live1", "live2"])
+ 
+     def test_search_backfills_page_after_deleted_rows(self):
++        """Verify that search fills the page with live matches after skipping a missing file."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
+         self._insert_messages("gone", [("user", "hello world")])
+@@ -1405,6 +1509,7 @@
+     """Noise-only transcripts should not create empty sessions."""
+ 
+     def test_noise_only_file_not_indexed(self):
++        """Verify that a transcript containing only a reminder leaves all index counts at zero."""
+         with tempfile.TemporaryDirectory() as tmpdir:
+             claude_dir = Path(tmpdir)
+             session_path = claude_dir / "noise.jsonl"
+@@ -1412,7 +1517,7 @@
                  json.dumps({
                      "type": "user",
                      "role": "user",
@@ -128,11 +782,61 @@
                      "message": {"content": "<system-reminder>noise"},
                      "timestamp": "2026-03-05T10:00:00Z",
                  }) + "\n",
-@@ -1500,13 +1502,13 @@
+@@ -1438,22 +1543,27 @@
+     """sanitize_fts_query should handle unbalanced double quotes gracefully."""
+ 
+     def test_unbalanced_opening_quote(self):
++        """Verify that a lone opening quote leaves an even quote count after sanitization."""
+         result = recall.sanitize_fts_query('he said "hello')
+         self.assertEqual(result.count('"') % 2, 0, f"Unbalanced quotes in: {result}")
+ 
+     def test_unbalanced_closing_quote(self):
++        """Verify that a stray closing quote leaves an even quote count after sanitization."""
+         result = recall.sanitize_fts_query('hello" world')
+         self.assertEqual(result.count('"') % 2, 0, f"Unbalanced quotes in: {result}")
+ 
+     def test_balanced_quotes_preserved(self):
++        """Verify that sanitization preserves a fully quoted phrase verbatim."""
+         result = recall.sanitize_fts_query('"hello world"')
+         self.assertEqual(result, '"hello world"')
+ 
+     def test_multiple_unbalanced(self):
++        """Verify that an unfinished second phrase leaves an even number of quotes."""
+         result = recall.sanitize_fts_query('"a" "b')
+         self.assertEqual(result.count('"') % 2, 0, f"Unbalanced quotes in: {result}")
+ 
+     def test_preserves_valid_phrase_in_mixed_input(self):
++        """Verify that sanitization balances a stray quote while preserving a valid phrase."""
+         # "hello world" foo" — the valid phrase should be preserved, trailing quote closed
+         result = recall.sanitize_fts_query('"hello world" foo"')
+         self.assertIn('"hello world"', result)
+@@ -1466,6 +1576,7 @@
+     """search_like_fallback should apply recency-based ranking."""
+ 
+     def test_results_have_nonzero_rank(self):
++        """Verify that LIKE matches have nonzero ranks and the newer match has the lower rank."""
+         now_ms = int(time.time() * 1000)
+         self._insert_session("s1", timestamp=now_ms - 1 * 86_400_000)
+         self._insert_messages("s1", [("user", "special-chars-query test")])
+@@ -1486,10 +1597,12 @@
+     """--doctor should include a db_integrity check."""
+ 
+     def test_integrity_check_present(self):
++        """Verify that diagnostics include a database integrity check."""
+         payload = recall.build_doctor_payload(self.conn)
+         self.assertIn("db_integrity", payload["checks"])
+ 
+     def test_integrity_check_ok_for_healthy_db(self):
++        """Verify that a healthy database passes the diagnostic integrity check."""
+         payload = recall.build_doctor_payload(self.conn)
+         self.assertTrue(payload["checks"]["db_integrity"])
+ 
+@@ -1500,13 +1613,15 @@
      """SearchResult should support both named and positional access."""
  
      def test_named_access(self):
 -        r = recall.SearchResult("s1", "claude", "/tmp/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
++        """Verify that session ID, rank, and file path are accessible by name."""
 +        r = recall.SearchResult("s1", "claude", "/srv/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
          self.assertEqual(r.session_id, "s1")
          self.assertEqual(r.rank, -0.5)
@@ -141,6 +845,7 @@
  
      def test_tuple_unpacking(self):
 -        r = recall.SearchResult("s1", "claude", "/tmp/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
++        """Verify that unpacking a result places the session ID first and rank eighth."""
 +        r = recall.SearchResult("s1", "claude", "/srv/f.jsonl", "/p", "sl", 1000, "ex", -0.5, "sum")
          sid, src, fp, proj, slug, ts, exc, rank, summ = r
          self.assertEqual(sid, "s1")

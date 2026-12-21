@@ -46,6 +46,7 @@ SearchResult = namedtuple('SearchResult', [
 
 
 def create_schema(conn):
+    """Create missing tables and indexes without committing the caller's transaction."""
     # Use individual execute() calls (not executescript) so the caller's
     # transaction context is preserved if one exists.
     conn.execute("""
@@ -971,6 +972,7 @@ def _prepare_index(conn, force):
 
 
 def _index_files(conn, force, existing, sources):
+    """Index nonempty sessions and return the counts of files indexed and skipped."""
     indexed = 0
     skipped = 0
     wrote_messages = False
@@ -1007,7 +1009,6 @@ def _index_files(conn, force, existing, sources):
         metadata, messages = result
         if not messages:
             continue
-
         # Disable FTS5 automerge only when we know we'll write new rows.
         if not wrote_messages:
             conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
@@ -1075,6 +1076,7 @@ def list_sessions(conn, project=None, days=None, source=None, limit=10, query=No
         sql += " ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?"
 
         def fetch_rows(batch_limit, batch_offset):
+            """Return a batch of sessions in recency order without filtering message text."""
             return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
 
         return _collect_visible_rows(fetch_rows, _list_result, limit, offset)
@@ -1089,6 +1091,7 @@ def list_sessions(conn, project=None, days=None, source=None, limit=10, query=No
 
     try:
         def fetch_rows(batch_limit, batch_offset):
+            """Return a batch of sessions matching the full-text query, newest first."""
             query_params = params + [safe_query, batch_limit, batch_offset]
             return conn.execute(query_sql, query_params).fetchall()
 
@@ -1420,6 +1423,7 @@ def build_doctor_suggestions(payload):
 
 
 def _safe_size(p):
+    """Return the file size in bytes or zero if the operating system cannot report it."""
     try:
         return p.stat().st_size
     except OSError:
@@ -1765,6 +1769,7 @@ def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages
 
 
 def main():
+    """Run diagnostics or refresh and query the index, exiting with 1 on database open errors."""
     args = _parse_args()
     if args is None:
         return

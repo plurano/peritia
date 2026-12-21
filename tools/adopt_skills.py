@@ -686,6 +686,7 @@ def names_file(document: Path, rel: str) -> bool:
 
 
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
+    """Remove and record rejected files, returning False for missing or protected targets."""
     pairs = re.findall(r'([A-Za-z0-9_,\s-]+) in (\S+)', message)
     if not pairs:
         return False

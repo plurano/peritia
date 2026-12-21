@@ -1987,6 +1987,7 @@ class AdoptionTests(unittest.TestCase):
         self.candidate(name='root-skill', folder='', source='owner/root-skill', pin=pin)
 
         def gate(_root, _staging, skill):
+            """Raise Refused while the staged skill still contains the offending script."""
             if (skill / 'scripts/tool.py').is_file():
                 raise adopt.Refused('hiss: HISS-04 in scripts/tool.py')
 
@@ -1994,12 +1995,14 @@ class AdoptionTests(unittest.TestCase):
         return rows[0]
 
     def test_refused_script_the_skill_names_refuses_the_skill(self):
+        """Verify that a HISS refusal blocks adoption when the skill names the script."""
         row = self.refuse_long_script('\nRun `python3 scripts/tool.py`.\n')
         self.assertNotEqual(row['verdict'], 'adopted', row)
         self.assertEqual(row['reason'], 'hiss: HISS-04 in scripts/tool.py')
         self.assertFalse((self.root / 'skills/root-skill').exists())
 
     def test_refused_script_the_skill_does_not_name_is_omitted(self):
+        """Verify that adoption records the omission of a refused script the skill never names."""
         row = self.refuse_long_script('\nRun `python3 scripts/mytool.py`.\n')
         self.assertEqual(row['verdict'], 'adopted', row)
         origin = (self.root / 'skills/root-skill/ORIGIN.md').read_text(encoding='utf-8')

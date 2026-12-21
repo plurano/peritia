@@ -101,6 +101,7 @@ def detect_format(path):
 
 
 def main():
+    """Print session messages as JSON or show up to 500 characters per message in pretty mode."""
     import argparse
     parser = argparse.ArgumentParser(description="Pretty-print a Claude Code or Codex session transcript")
     parser.add_argument("path", help="Path to a session .jsonl file")

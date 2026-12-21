@@ -260,6 +260,7 @@ def is_script(path: str) -> str | None:
 
 
 def rows_for_source(source: Source, pin: str, repository_license: str, entries: list[dict[str, Any]], limit: int | None) -> list[Row]:
+    """Return one row per selected SKILL.md with script types and licence eligibility."""
     selected = [entry for entry in entries if Path(entry["path"]).name == "SKILL.md"]
     if limit is not None:
         selected = selected[:limit]
