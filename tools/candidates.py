@@ -55,7 +55,8 @@ CORE_FUNCTIONS = frozenset({
     "security",
     "infra-ops",
 })
-assert CORE_FUNCTIONS.issubset(FUNCTIONS), f"unknown core functions: {CORE_FUNCTIONS - set(FUNCTIONS)}"
+if not CORE_FUNCTIONS.issubset(FUNCTIONS):
+    raise ImportError(f"unknown core functions: {sorted(CORE_FUNCTIONS - set(FUNCTIONS))}")
 
 MAX_ROWS = 200_000
 MAX_GH_CALLS = 2000
@@ -64,24 +65,24 @@ MAX_SKILL_CHARS = 8192
 _UNREADABLE_TEXT_ERRORS = (FileNotFoundError, TypeError, ValueError)
 
 HEADINGS: list[tuple[str, re.Pattern[str]]] = [
-    ("AGPL-3.0", re.compile(r"GNU\s+Affero\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.I | re.S)),
-    ("LGPL-3.0", re.compile(r"GNU\s+Lesser\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.I | re.S)),
-    ("LGPL-2.1", re.compile(r"GNU\s+(?:Lesser|Library)\s+General\s+Public\s+License.*?(?:Version\s+2\.1|v2\.1|\b2\.1\b)", re.I | re.S)),
-    ("GPL-3.0", re.compile(r"GNU\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.I | re.S)),
-    ("GPL-2.0", re.compile(r"GNU\s+General\s+Public\s+License.*?(?:Version\s+2|v2|\b2\b)", re.I | re.S)),
-    ("Apache-2.0", re.compile(r"Apache\s+License.*?(?:Version\s+2\.0|2\.0)", re.I | re.S)),
-    ("MPL-2.0", re.compile(r"Mozilla\s+Public\s+License.*?(?:Version\s+2\.0|2\.0)", re.I | re.S)),
-    ("EUPL-1.2", re.compile(r"European\s+Union\s+Public\s+Licen[sc]e.*?(?:Version\s+1\.2|v\.?\s*1\.2|\b1\.2\b)", re.I | re.S)),
-    ("CC-BY-4.0", re.compile(r"Creative\s+Commons\s+Attribution\s+4\.0|CC[- ]BY[- ]4\.0", re.I)),
-    ("CC0-1.0", re.compile(r"Creative\s+Commons\s+Zero|CC0\s+1\.0|CC0-1\.0", re.I)),
-    ("0BSD", re.compile(r"\b0BSD\b|Zero[- ]Clause\s+BSD|Free\s+Public\s+License\s+1\.0\.0", re.I)),
-    ("BSD-3-Clause", re.compile(r"BSD\s+3-Clause|3-Clause\s+BSD", re.I)),
-    ("BSD-2-Clause", re.compile(r"BSD\s+2-Clause|2-Clause\s+BSD", re.I)),
-    ("ISC", re.compile(r"\bISC\s+License\b", re.I)),
-    ("Zlib", re.compile(r"\bzlib\s+License\b|The\s+zlib/libpng\s+License", re.I)),
-    ("Unlicense", re.compile(r"\bThe\s+Unlicense\b|unlicense\.org", re.I)),
-    ("MIT-0", re.compile(r"\bMIT-0\b|MIT\s+No\s+Attribution", re.I)),
-    ("MIT", re.compile(r"\bMIT\s+License\b|\bThe\s+MIT\s+License\b", re.I)),
+    ("AGPL-3.0", re.compile(r"GNU\s+Affero\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.IGNORECASE | re.DOTALL)),
+    ("LGPL-3.0", re.compile(r"GNU\s+Lesser\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.IGNORECASE | re.DOTALL)),
+    ("LGPL-2.1", re.compile(r"GNU\s+(?:Lesser|Library)\s+General\s+Public\s+License.*?(?:Version\s+2\.1|v2\.1|\b2\.1\b)", re.IGNORECASE | re.DOTALL)),
+    ("GPL-3.0", re.compile(r"GNU\s+General\s+Public\s+License.*?(?:Version\s+3|v3|\b3\b)", re.IGNORECASE | re.DOTALL)),
+    ("GPL-2.0", re.compile(r"GNU\s+General\s+Public\s+License.*?(?:Version\s+2|v2|\b2\b)", re.IGNORECASE | re.DOTALL)),
+    ("Apache-2.0", re.compile(r"Apache\s+License.*?(?:Version\s+2\.0|2\.0)", re.IGNORECASE | re.DOTALL)),
+    ("MPL-2.0", re.compile(r"Mozilla\s+Public\s+License.*?(?:Version\s+2\.0|2\.0)", re.IGNORECASE | re.DOTALL)),
+    ("EUPL-1.2", re.compile(r"European\s+Union\s+Public\s+Licen[sc]e.*?(?:Version\s+1\.2|v\.?\s*1\.2|\b1\.2\b)", re.IGNORECASE | re.DOTALL)),
+    ("CC-BY-4.0", re.compile(r"Creative\s+Commons\s+Attribution\s+4\.0|CC[- ]BY[- ]4\.0", re.IGNORECASE)),
+    ("CC0-1.0", re.compile(r"Creative\s+Commons\s+Zero|CC0\s+1\.0|CC0-1\.0", re.IGNORECASE)),
+    ("0BSD", re.compile(r"\b0BSD\b|Zero[- ]Clause\s+BSD|Free\s+Public\s+License\s+1\.0\.0", re.IGNORECASE)),
+    ("BSD-3-Clause", re.compile(r"BSD\s+3-Clause|3-Clause\s+BSD", re.IGNORECASE)),
+    ("BSD-2-Clause", re.compile(r"BSD\s+2-Clause|2-Clause\s+BSD", re.IGNORECASE)),
+    ("ISC", re.compile(r"\bISC\s+License\b", re.IGNORECASE)),
+    ("Zlib", re.compile(r"\bzlib\s+License\b|The\s+zlib/libpng\s+License", re.IGNORECASE)),
+    ("Unlicense", re.compile(r"\bThe\s+Unlicense\b|unlicense\.org", re.IGNORECASE)),
+    ("MIT-0", re.compile(r"\bMIT-0\b|MIT\s+No\s+Attribution", re.IGNORECASE)),
+    ("MIT", re.compile(r"\bMIT\s+License\b|\bThe\s+MIT\s+License\b", re.IGNORECASE)),
 ]
 
 AGGREGATOR_UPSTREAM_KEYS = (
@@ -89,7 +90,7 @@ AGGREGATOR_UPSTREAM_KEYS = (
 )
 GITHUB_REPO_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)",
-    re.I,
+    re.IGNORECASE,
 )
 GITHUB_REPO_PLAIN_RE = re.compile(
     r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)$",

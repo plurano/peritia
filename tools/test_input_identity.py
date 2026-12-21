@@ -14,9 +14,8 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-import httpx2
-
 import classify
+import httpx2
 import input_identity
 from input_identity import (
     fingerprint,

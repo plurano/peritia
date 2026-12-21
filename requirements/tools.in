@@ -6,3 +6,4 @@ jsonschema
 regress
 networkx
 openai
+ruff

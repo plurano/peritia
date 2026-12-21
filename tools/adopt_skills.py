@@ -86,11 +86,11 @@ NAME = re.compile(r'[a-z0-9][a-z0-9-]*\Z')
 MARKDOWN_EXTENSIONS = ('.md', '.markdown', '.mdx')
 GATE_FINDING = re.compile(
     r'^(?P<path>\S+?):\d+(?::\d+)?(?::?\s+(?:error|warning))?\s+(?P<rule>[A-Za-z0-9_-]+)(?:/\S*)?',
-    re.M
+    re.MULTILINE
 )
 HISS_FINDING = re.compile(
     r'^\s*\[(?P<rule>[^\]]+)\]\s+(?P<path>\S+?):\d+',
-    re.M
+    re.MULTILINE
 )
 THREAD_HEADER = re.compile(r'^#?\s*threads:\s*(.+)\Z', re.IGNORECASE)
 THREAD_ID = re.compile(r'^[A-Za-z0-9_-]+\Z')
