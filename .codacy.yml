@@ -68,6 +68,19 @@ engines:
       # tools/test_overlap.py pins known Git blob IDs (2 findings on pull request 45).
       # Verdict: FACT peritia-decided-codacy-verdict-45-git-blob-sha1.
       - "tools/git_blob.py"
+      # python dangerous subprocess use (audit): the same gh and git calls as the bandit entry
+      # for pull request 72 below: a full path from shutil.which, a list argument vector, no
+      # shell and a deadline (2 findings). CodeQL, Ruff and praetorctl audit still check both
+      # files. Exception category D (120 days, expires 2027-04-20).
+      # Verdict: FACT peritia-decided-codacy-verdict-72-skill-subprocess.
+      - "skills/github-repo-insights/scripts/collect_github_repo_insights.py"
+      - "skills/memex/scripts/recall.py"
+      # sqlalchemy execute raw query: test_fixed_fts_filters puts EXPLAIN QUERY PLAN in front of
+      # the query text recall.py builds; the filter values stay bound parameters, and the
+      # database is a test fixture (1 finding on pull request 72). Exception category D
+      # (120 days, expires 2027-04-20).
+      # Verdict: FACT peritia-decided-codacy-verdict-72-test-explain.
+      - "skills/memex/tests/test_recall.py"
   bandit:
     exclude_paths:
       # B603 subprocess without shell: same calls as the opengrep entry above (2 findings).
