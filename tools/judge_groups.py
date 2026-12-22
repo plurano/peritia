@@ -706,6 +706,14 @@ def _write_verdicts(verdicts_out: Path, verdicts_rows: list[dict[str, Any]]) -> 
         os.replace(temporary, verdicts_out)
 
 
+def _use_copy_vectors(groups_tsv: Path, endpoints: OverlapEndpoints, embed_base_url: str, *, warn: bool) -> bool:
+    """Decide whether vectors may identify copies, naming the fallback when the endpoints are unknown."""
+    if warn and not endpoints.embed_endpoint:
+        print(f"judge-groups: warning: {groups_tsv} does not record its endpoints; comparing descriptions "
+              "instead of vectors to find copies. Rerun overlap to record them.", file=sys.stderr)
+    return endpoints.copy_vectors_allowed(embed_base_url)
+
+
 def run(
     groups_tsv: Path,
     eval_tasks_json: Path,
@@ -751,7 +759,7 @@ def run(
         items = {item.item_id: item for item in candidates + load_existing_skills(skills_dir)}
 
         provider = provider_id(base_url)
-        use_vectors = endpoints.copy_vectors_allowed(embed_base_url)
+        use_vectors = _use_copy_vectors(groups_tsv, endpoints, embed_base_url, warn=bool(groups and cache_path))
         embeddings = load_embeddings(cache_path, list(items.values()),
                                      embed_model or os.environ.get("PERITIA_LLM_EMBED_MODEL", ""),
                                      embed_base_url, embed_dims)

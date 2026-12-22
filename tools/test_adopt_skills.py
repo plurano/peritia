@@ -18,6 +18,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -2054,6 +2055,23 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('omitted files refused by markdown gate (reference/bad.md (MD018))', origin)
         self.assertEqual(check_skills.check(self.root), 0)
 
+    def test_markdown_refused_file_named_by_skill_refuses_the_skill(self):
+        """Keep a skill out when dropping its refused Markdown file would leave a dead reference."""
+        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        for name, body, verdict in (('named', '\nRead reference/bad.md first.\n', 'refused'),
+                                    ('unnamed', '\nRead the guide first.\n', 'adopted')):
+            with self.subTest(name=name):
+                self.candidates, self.census = [], []
+                source = f'owner/{name}'
+                pin = self.source({'SKILL.md': MD.format(name=name) + body, 'LICENSE': LICENCE,
+                                   'reference/bad.md': '#BadHeading\n'}, source=source)
+                self.candidate(name=name, folder='', source=source, pin=pin)
+                rows, _ = self.invoke(apply=True, gate=adopt.markdown_gate)
+                self.assertEqual(rows[0]['verdict'], verdict, rows)
+                self.assertEqual((self.root / 'skills' / name).exists(), verdict == 'adopted')
+                if verdict == 'refused':
+                    self.assertEqual(rows[0]['reason'], 'markdown: MD018 in reference/bad.md')
+
     def refuse_long_script(self, body, rel='scripts/tool.py'):
         """Adopt a root skill whose script the invariant gate refuses."""
         pin = self.source({'SKILL.md': MD.format(name='root-skill') + body, 'LICENSE': LICENCE,
@@ -2174,6 +2192,16 @@ class AdoptionTests(unittest.TestCase):
         rel = 'scripts/target/run.py'
         document.write_text('wrong/run.py!/' * 8000 + rel, encoding='utf-8')
         self.assertTrue(adopt.names_file(document, rel))
+
+    def test_names_file_ignores_web_addresses(self):
+        """A link to the upstream copy still works when the local file is omitted."""
+        document = self.root / 'SKILL.md'
+        link = '[Guide](https://github.com/owner/repo/blob/main/reference/guide.md)'
+        for text, expected in ((link, False), (f'{link} or reference/guide.md', True),
+                               ('[Guide](reference/guide.md)', True), ('file://reference/guide.md', True)):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, 'reference/guide.md'), expected)
 
     def test_names_file_at_start_of_text(self):
         """A bare file name needs no preceding delimiter."""
@@ -2369,51 +2397,43 @@ class AdoptionTests(unittest.TestCase):
         (in_tree / 'SKILL.md').write_text(expected, encoding='utf-8')
         self.assertEqual(adopt.get_member_skill_text('owner/repo:SKILL.md', self.checkouts, skills), expected)
 
-    def test_refill_command_preserves_endpoint_roles(self):
-        """Round-trip split and shared endpoints through overlap without exposing URL userinfo."""
+    def refill_inputs(self, producer, selected=EMBED_PROVIDER):
+        """Bind grouped-adoption inputs to the endpoints recorded for a generation."""
+        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, selected, None, True)
+        return replace(inputs, producer=producer)
+
+    def test_refill_command_uses_the_recorded_endpoints(self):
+        """Round-trip the producer's split and shared roles whatever judge the adopter has configured."""
         judge = 'https://judge.example.test/v1'
-        for base, embed, expected_base, expected_embed in (
-            (judge, EMBED_PROVIDER, judge, EMBED_PROVIDER),
-            ('https://alice:private@judge.example.test/v1/', 'https://bob:hidden@models.example.test/v1',
-             judge, EMBED_PROVIDER),
-            (EMBED_PROVIDER, None, EMBED_PROVIDER, EMBED_PROVIDER),
-            (EMBED_PROVIDER, EMBED_PROVIDER + '/', EMBED_PROVIDER, EMBED_PROVIDER),
-        ):
-            with self.subTest(base=base, embed=embed):
-                inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, base, embed, None, True)
-                with patch.dict(os.environ, {'PERITIA_LLM_JUDGE_MODEL': 'fixture-judge'}):
+        for recorded in (judge, EMBED_PROVIDER):
+            for inherited in ('https://alice:private@other.example.test/v1', EMBED_PROVIDER, ''):
+                with (self.subTest(recorded=recorded, inherited=inherited),
+                      patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': inherited, 'PERITIA_LLM_JUDGE_MODEL': 'judge'})):
+                    inputs = self.refill_inputs(overlap.OverlapEndpoints(recorded, EMBED_PROVIDER))
                     command = inputs.refill_command()
-                args = shlex.split(command)
-                self.assertNotIn('@', command)
-                self.assertEqual(args.count('--embed-base-url'), int(expected_base != expected_embed))
-                parsed = overlap.parse_args([*args[2:], '--judge-model', 'fixture-judge'])
-                self.assertEqual((parsed.base_url, parsed.embed_base_url), (expected_base, expected_embed))
+                    parsed = overlap.parse_args([*shlex.split(command)[2:], '--judge-model', 'judge'])
+                    self.assertEqual((parsed.base_url, parsed.embed_base_url), (recorded, EMBED_PROVIDER))
+                    self.assertNotIn('other.example.test', command)
+                    self.assertEqual(inputs.refill_hint(), f'run {command}')
 
-    def test_refill_command_keeps_the_judge_from_the_environment(self):
-        """Print the judge set in the environment next to an explicit embedding endpoint."""
-        judge = 'https://judge.example.test/v1'
-        with patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'https://alice:private@judge.example.test/v1/'}):
-            inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
-        self.assertEqual(inputs.endpoint, EMBED_PROVIDER)
-        command = inputs.refill_command()
-        self.assertIn(f'--base-url {judge} --embed-base-url {EMBED_PROVIDER}', command)
-        self.assertNotIn('private', command)
+    def test_refill_hint_names_the_recorded_embedding_endpoint(self):
+        """A refill for the producer's namespace helps only if adoption selects it too."""
+        inputs = self.refill_inputs(overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER), 'https://other.test/v1')
+        self.assertTrue(inputs.refill_hint().endswith(f' and adopt with --embed-base-url {EMBED_PROVIDER}'))
+        self.assertNotIn('other.test', inputs.refill_hint())
 
-    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': ''})
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'https://judge.example.test/v1'})
     def test_refill_command_requires_unknown_judge_url(self):
-        """Never put the embedding endpoint in the judge slot when only embeddings are configured."""
-        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
-        command = inputs.refill_command()
-        self.assertIn('--base-url <judge-url>', command)
-        self.assertIn(f'--embed-base-url {EMBED_PROVIDER}', command)
-        self.assertNotIn(f'--base-url {EMBED_PROVIDER}', command)
+        """Never fill an unrecorded judge from the environment or the embedding endpoint."""
+        command = self.refill_inputs(overlap.OverlapEndpoints('', EMBED_PROVIDER)).refill_command()
+        self.assertIn(f'--base-url <judge-url> --embed-base-url {EMBED_PROVIDER}', command)
+        self.assertNotIn('judge.example.test', command)
 
     @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
     def test_cache_ignores_invalid_inherited_judge_with_explicit_embed_url(self):
         """A cache lookup with its own embedding endpoint needs no usable judge."""
         inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
         self.assertEqual(inputs.endpoint, EMBED_PROVIDER)
-        self.assertIn(f'--base-url <judge-url> --embed-base-url {EMBED_PROVIDER}', inputs.refill_command())
 
     def test_cache_rejects_invalid_explicit_judge_url(self):
         """An explicit judge URL must be valid even with a separate embedding endpoint."""
@@ -2484,10 +2504,10 @@ class AdoptionTests(unittest.TestCase):
         members = [adopt.candidate_id(row) for row in self.candidates]
         self.groups = [{'group_id': '77', 'members': ','.join(members)}]
         cache_file = self.embedding_cache({'alpha': [1.0, 0.0]})
-        expected_cmd = adopt._copy_embedding_inputs(
+        expected_cmd = replace(adopt._copy_embedding_inputs(
             cache_file, EMBED_MODEL, EMBED_PROVIDER, None, None, True,
             refill_paths=(self.base / 'candidates.tsv', self.checkouts, self.root / 'skills'),
-        ).refill_command()
+        ), producer=overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER)).refill_command()
         hint_cmd = 'git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>'
 
         stderr_present = io.StringIO()

@@ -950,7 +950,8 @@ def _manifest_object(fields: list[tuple[str, Any]]) -> dict:
 
 def _verified_endpoints(record: Any, groups_sha: str, pairs_sha: str) -> OverlapEndpoints:
     """Match the exact schema and digests for either supported generation."""
-    if not isinstance(record, dict) or type(record.get("version")) is not int:
+    version = record.get("version") if isinstance(record, dict) else None
+    if isinstance(version, bool) or not isinstance(version, int):
         raise ValueError("invalid generation version")
     if record == {"version": 1, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}:
         return OverlapEndpoints()

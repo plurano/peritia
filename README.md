@@ -258,8 +258,10 @@ nonempty endpoint for judging and embedding and the selected embedding
 endpoint matches it. Changing the current judge alone leaves this rule unchanged.
 Otherwise, the full parsed descriptions must be nonempty and equal after
 Unicode NFKC normalisation, case folding and whitespace collapse.
-Version 1 manifests still verify but lack endpoint IDs, so both tools use
-descriptions. Rerun overlap to record the endpoints.
+Version 1 manifests and older inputs lack endpoint IDs. Group judging then
+warns and compares descriptions, and `--include-grouped` stops. Rerun overlap
+with the original endpoints to record them. The overlap command that grouped
+adoption prints for missing vectors uses the recorded endpoints.
 The lower `rank` in `tools/census-sources.json` wins,
 with lexical source order breaking ties. The remaining members vote for one
 primary function class. Ties follow `classify.FUNCTIONS` order. Only the three

@@ -24,7 +24,7 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 # isort: split
@@ -681,11 +681,14 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
 
 NAME_END = r'[\w.+-]'  # a character that continues a file or folder name
 REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
+WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*')
 
 
 def names_file(document: Path, rel: str) -> bool:
-    """Whether the document names the file: a skill that runs a script is broken without it."""
+    """Whether the document names its own copy of the file, which a web address does not."""
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
+    if '://' in text:
+        text = WEB_ADDRESS.sub(' ', text)
     parts = Path(rel).parts
     wanted, name = parts[:-1], parts[-1]
     delimiters = re.compile(rf'[{REFERENCE_DELIMITERS}]')
@@ -749,7 +752,7 @@ def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> boo
             return False
         if not (skill / rel).is_file():
             return False
-        if message.startswith('hiss:') and names_file(skill / 'SKILL.md', rel):
+        if names_file(skill / 'SKILL.md', rel):
             return False
         drop_file(skill, rel)
         dropped[rel] = rules.strip()
@@ -1140,14 +1143,13 @@ class CopyEmbeddingInputs:
     dims: int | None
     refill_paths: tuple[Path, Path, Path] | None = None
     judge_model: str = ''
-    judge_endpoint: str = ''
+    producer: overlap.OverlapEndpoints = overlap.OverlapEndpoints()
 
     def refill_command(self) -> str:
-        """Show which overlap command populates the needed cache."""
+        """Show the overlap command that fills the cache from the endpoints that produced the groups."""
         args = ['python3', 'tools/overlap.py', 'run', '--cache', str(self.cache or 'embed-cache.json'),
                 '--embed-model', self.model or 'MODEL']
-        judge = provider_id(self.judge_endpoint)
-        embed = provider_id(self.endpoint)
+        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
         if judge:
             args += ['--base-url', judge]
             if embed and embed != judge:
@@ -1161,35 +1163,38 @@ class CopyEmbeddingInputs:
         if self.judge_model and not env_judge:
             args += ['--judge-model', self.judge_model]
         cmd = shlex.join(args)
-        if embed and not judge:
-            cmd += f' --base-url <judge-url> --embed-base-url {shlex.quote(embed)}'
+        if not judge:
+            cmd += f' --base-url <judge-url> --embed-base-url {shlex.quote(embed) if embed else "<embed-url>"}'
         if not self.judge_model and not env_judge:
             cmd += ' --judge-model <model>'
         return cmd
 
+    def refill_hint(self) -> str:
+        """Add the endpoint adoption must select when it differs from the one the refill writes."""
+        hint = f'run {self.refill_command()}'
+        if self.producer.embed_endpoint and provider_id(self.endpoint) != self.producer.embed_endpoint:
+            hint += f' and adopt with --embed-base-url {shlex.quote(self.producer.embed_endpoint)}'
+        return hint
+
     def require_cache(self) -> Path:
         """Require a cache and model only when grouped adoption reads embeddings."""
         if self.cache is None or not self.model:
-            raise ValueError(f'--include-grouped requires --cache and --embed-model; run {self.refill_command()}')
+            raise ValueError('--include-grouped requires --cache and --embed-model: '
+                             'pass the cache and model of the overlap run that wrote the groups file')
         return self.cache
 
 
 def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include_grouped, *, refill_paths=None):
-    """Validate cache endpoints, treating an unused inherited judge as a refill hint."""
+    """Validate the endpoint that selects the cache, ignoring an unused inherited judge."""
     if base_url == '':
         validate_base_url(base_url, '--base-url')
     if include_grouped and base_url is None and embed_base_url is not None:
         endpoint = validate_base_url(embed_base_url, '--embed-base-url')
-        try:
-            judge = provider_id(os.environ.get('PERITIA_LLM_BASE_URL'))
-        except ValueError:
-            judge = ''
     else:
-        judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
-        judge = provider_id(judge)
+        _, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
     embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
                                     model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
-                                    endpoint, dims, refill_paths, judge_endpoint=judge)
+                                    endpoint, dims, refill_paths)
     if include_grouped:
         embedding.require_cache()
     return embedding
@@ -1207,7 +1212,7 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
     group_id = group.get('group_id', '')
     print(
         f"group {group_id}: missing embedding vectors for {', '.join(missing)}; "
-        f"run {embedding.refill_command()} "
+        f"{embedding.refill_hint()} "
         "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
         "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
         "rerunning; checkouts that contain the files can run the printed command unchanged)",
@@ -1218,11 +1223,16 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
 
 
 def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs,
-                   *, endpoints: overlap.OverlapEndpoints | None = None):
+                   *, endpoints: overlap.OverlapEndpoints):
     """Resolve grouped copies using provenance, then vectors or local descriptions."""
+    if group_rows and not endpoints.embed_endpoint:
+        raise ValueError('the groups file does not record which endpoints produced it, so --include-grouped cannot '
+                         'repeat its copy decisions; rerun python3 tools/overlap.py run with the endpoints of the '
+                         'original run')
+    embedding = replace(embedding, producer=endpoints)
     cache_path = embedding.require_cache()
     if not cache_path.is_file():
-        raise ValueError(f'embedding cache not found: {cache_path}; run {embedding.refill_command()}')
+        raise ValueError(f'embedding cache not found: {cache_path}; {embedding.refill_hint()}')
     ranks = _copy_ranks(sources)
     cand_by_cid = {candidate_id(r): r for r in all_candidates}
     all_members = {m.strip() for grow in group_rows for m in grow['members'].split(',') if m.strip()}
@@ -1238,10 +1248,10 @@ def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, e
         embeddings = overlap.load_embeddings(cache_path, list(items.values()), embedding.model, embedding.endpoint,
                                              embedding.dims, require_namespace=True)
     except overlap.MissingEmbeddingNamespace as error:
-        raise ValueError(f'{error}; run {embedding.refill_command()}') from error
+        raise ValueError(f'{error}; {embedding.refill_hint()}') from error
 
     copies_map = {}
-    use_vectors = endpoints is not None and endpoints.copy_vectors_allowed(embedding.endpoint)
+    use_vectors = endpoints.copy_vectors_allowed(embedding.endpoint)
     for grow in group_rows:
         copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding,
                                                 use_vectors=use_vectors))

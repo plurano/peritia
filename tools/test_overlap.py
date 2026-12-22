@@ -929,8 +929,8 @@ class GenerationCopyTests(unittest.TestCase):
         self.generate("")
         self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
 
-    def test_version_one_uses_descriptions_under_either_name(self):
-        """A verified v1 generation has no evidence of shared endpoints."""
+    def test_version_one_needs_a_rerun_before_grouped_adoption(self):
+        """Judging names its fallback for a v1 generation, and grouped adoption refuses it."""
         self.generate(self.endpoint)
         path = overlap._generation_path(self.groups)
         with self.groups.open(newline="") as handle:
@@ -944,7 +944,16 @@ class GenerationCopyTests(unittest.TestCase):
             with self.subTest(name=name):
                 if name != path:
                     path.rename(name)
-                self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
+                stderr = io.StringIO()
+                with (redirect_stderr(stderr),
+                      self.assertRaisesRegex(ValueError, r"does not record.*rerun python3 tools/overlap\.py run")):
+                    self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
+                self.assertIn("comparing descriptions", stderr.getvalue())
+                with (self.root / "verdicts.tsv").open(newline="") as handle:
+                    row, = csv.DictReader(handle, delimiter="\t")
+                self.assertEqual(json.loads(row["copies"]), {})
+                reports, _ = adopt_skills.run(self.candidates, self.groups, self.census, self.checkouts, self.root)
+                self.assertEqual({r["reason"] for r in reports}, {"awaiting-group-judge"})
 
 
 class OverlapEmbeddingIdentityTests(unittest.TestCase):
@@ -1394,9 +1403,10 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         """Point grouped adoption to the cache-producing command when its space is unavailable."""
         overlap.get_embeddings([self.item], self.embed, self.cache, model="other-model",
                                provider="https://embed.test/v1")
-        for cache in (self.cache, None, self.cache.with_name("missing.json")):
-            with (self.subTest(cache=cache),
-                  self.assertRaisesRegex(ValueError, r"python3 tools/overlap\.py run --cache .* --embed-model embed"),
+        rerun = r"python3 tools/overlap\.py run --cache .* --embed-model embed .*--embed-base-url <embed-url>"
+        for cache, message in ((self.cache, rerun), (self.cache.with_name("missing.json"), rerun),
+                               (None, "--include-grouped requires --cache and --embed-model: pass the cache")):
+            with (self.subTest(cache=cache), self.assertRaisesRegex(ValueError, message),
                   self.empty_adoption_inputs()):
                 adopt_skills.run(None, None, None, self.cache.parent, self.cache.parent, include_grouped=True,
                                  cache=cache, embed_model="embed", embed_base_url="https://embed.test/v1")
