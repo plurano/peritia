@@ -19,6 +19,7 @@ import threading
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import replace
+from functools import partial as partial_call
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -1650,6 +1651,38 @@ class AdoptionTests(unittest.TestCase):
                                                   inputs, endpoints=endpoints)
                     self.assertEqual(result, {copy: f'copy-of:{original}'} if expected else {})
 
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': '', 'PERITIA_LLM_EMBED_MODEL': ''})
+    def test_description_copies_need_no_embedding_cache(self):
+        """An unusable cache stops only a run whose vectors decide copies."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        for source in ranks:
+            path = self.checkouts / source.replace('/', '__') / 'SKILL.md'
+            path.parent.mkdir()
+            text = MD.format(name='demo')
+            path.write_text(text.replace('description: ', 'description: ' + ' ' * ranks[source] + 'same words ', 1)
+                            if source == 'one/repo' else text.replace('description: ', 'description: Same Words ', 1),
+                            encoding='utf-8')
+            self.candidate(folder='', source=source, blob_id=source)
+        original, copy = [adopt.candidate_id(row) for row in self.candidates]
+        groups = [{'group_id': '7', 'members': f'{original},{copy}'}]
+        invalid = self.base / 'invalid.json'
+        invalid.write_text('{', encoding='utf-8')
+        partial = self.embedding_cache({'one/repo': [1, 0]})
+        for cache, model in ((None, ''), (self.base / 'absent.json', EMBED_MODEL), (invalid, EMBED_MODEL),
+                             (partial, EMBED_MODEL)):
+            for judge in ('https://judge.test', EMBED_PROVIDER):
+                with self.subTest(cache=cache, judge=judge), redirect_stderr(io.StringIO()) as stderr:
+                    inputs = adopt._copy_embedding_inputs(cache, model, None, EMBED_PROVIDER, None, True)
+                    resolve = partial_call(adopt.resolve_copies, groups, self.checkouts, self.root, {}, self.candidates,
+                                           ranks, inputs, endpoints=overlap.OverlapEndpoints(judge, EMBED_PROVIDER))
+                    if judge != EMBED_PROVIDER:
+                        self.assertEqual(resolve(), {copy: f'copy-of:{original}'})
+                        self.assertIn('comparing descriptions instead of vectors', stderr.getvalue())
+                    elif cache == partial:
+                        self.assertEqual(resolve(), dict.fromkeys((original, copy), 'missing-embedding-vector'))
+                    else:
+                        self.assertRaises(ValueError, resolve)
+
     def test_group_adopts_original_and_refuses_composio_copy(self):
         """Collapse a copy only when matching embeddings support it."""
         orig_pin = self.source({'pack/demo/SKILL.md': MD.format(name='demo'), 'pack/demo/LICENSE': LICENCE},
@@ -2078,6 +2111,7 @@ class AdoptionTests(unittest.TestCase):
         """Keep a skill out when dropping its refused Markdown file would leave a dead reference."""
         shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
         for name, body, verdict in (('named', '\nRead reference/bad.md first.\n', 'refused'),
+                                    ('entity', '\nRead <a href="reference/bad&#46;md">notes</a>.\n', 'refused'),
                                     ('unnamed', '\nRead the guide first.\n', 'adopted')):
             with self.subTest(name=name):
                 self.candidates, self.census = [], []
@@ -2265,6 +2299,34 @@ class AdoptionTests(unittest.TestCase):
                     document.write_text(text + web, encoding='utf-8')
                     self.assertTrue(adopt.names_file(document, rel))
                     self.assertFalse(adopt.names_file(document, 'reference/other.md'))
+
+    def test_names_file_keeps_percent_text_literal(self):
+        """A command names the path as written, so only link and URI attribute values are percent-decoded."""
+        document = self.root / 'SKILL.md'
+        for text in ('```sh\npython3 scripts/run%2Epy\n```', 'Use `python3 scripts/run%2Epy`.', 'Run scripts/run%2Epy now.',
+                     '<pre>\npython3 scripts/run%2Epy\n</pre>', '<b title="scripts/run%2Epy">x</b>'):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertFalse(adopt.names_file(document, 'scripts/run.py'))
+                    self.assertTrue(adopt.names_file(document, 'scripts/run%2Epy'))
+
+    def test_names_file_decodes_raw_html(self):
+        """Raw HTML names a file as a browser resolves it, inline and as a block."""
+        document = self.root / 'SKILL.md'
+        for text, expected in (('See <a href="reference/bad&#46;md">notes</a>.', True),
+                               ('<div>\n<a href="reference/bad&#46;md">notes</a>\n</div>', True),
+                               ('<div>\n<img src="reference/bad%2Emd">\n</div>', True),
+                               ('<pre>\ncat reference/bad&#46;md\n</pre>', True),
+                               ('<div>\nRead <reference/bad.md> first.\n</div>', True),
+                               ('<!-- reference/bad.md -->', True),
+                               ('Write `reference/bad&#46;md` as shown.', False),
+                               ('<a href="https&#58;//example.org/reference/bad.md">notes</a>', False),
+                               ('<div>\n<a href="https://example.org/x_(y)/reference/bad.md">notes</a>\n</div>', False)):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertEqual(adopt.names_file(document, 'reference/bad.md'), expected)
 
     def test_names_file_at_start_of_text(self):
         """A bare file name needs no preceding delimiter."""

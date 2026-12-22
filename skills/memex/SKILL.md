@@ -119,6 +119,7 @@ If results are missing `File:` paths, run `--reindex` to backfill.
 ## Notes
 
 - Index is stored at `~/.memex.db` (SQLite FTS5, auto-migrated from legacy paths)
+- An interrupted migration can leave the old index behind. Memex restricts it to your account and names it on stderr; delete it once no older version uses it
 - Native Windows is not supported because Memex cannot restrict the index to your account there; use WSL and keep the index on the Linux file system
 - Indexes both `~/.claude/projects/` (Claude Code) and `~/.codex/sessions/` (Codex)
 - Each session shows a one-line summary (first meaningful user message)

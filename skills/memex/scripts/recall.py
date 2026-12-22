@@ -287,13 +287,38 @@ def _move_legacy_db(old_path):
 
 
 def migrate_db_location():
-    """Stop startup if a legacy database cannot be moved safely."""
-    if DB_PATH.exists():
-        return
+    """Stop startup if a legacy database cannot be moved safely, and keep one that stays behind private."""
     legacy_paths = [
         CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
         Path.home() / ".recall.db",     # v0.3-v0.4 location
     ]
+    if not DB_PATH.exists():
+        try:
+            _migrate_first_legacy_db(legacy_paths)
+        except StartupError as exc:
+            # A move that fails after publication leaves both files; report its cause first.
+            try:
+                _secure_leftover_dbs(legacy_paths)
+            except StartupError as leftover:
+                raise StartupError(f"{exc}\n{leftover}") from exc
+            raise
+    _secure_leftover_dbs(legacy_paths)
+
+
+def _secure_leftover_dbs(legacy_paths):
+    """Restrict legacy databases that are no longer read, and tell the user about them."""
+    if not DB_PATH.exists():
+        return
+    for old_path in legacy_paths:
+        if not old_path.exists() or old_path.samefile(DB_PATH):
+            continue
+        _secure_db_files(old_path)
+        print(f"Notice: {old_path} is an old index that memex no longer reads. "
+              "Delete it once no older version uses it.", file=sys.stderr)
+
+
+def _migrate_first_legacy_db(legacy_paths):
+    """Move the first legacy database that exists."""
     for old_path in legacy_paths:
         if not old_path.exists() or old_path == DB_PATH:
             continue
@@ -305,17 +330,17 @@ def migrate_db_location():
         return
 
 
-def _secure_db_files():
-    """Restrict the database and any existing WAL sidecars before indexing."""
+def _secure_db_files(path):
+    """Restrict a database and any existing WAL sidecars."""
     try:
-        os.chmod(DB_PATH, 0o600)
+        os.chmod(path, 0o600)
         for suffix in ("-wal", "-shm"):
             try:
-                os.chmod(str(DB_PATH) + suffix, 0o600)
+                os.chmod(str(path) + suffix, 0o600)
             except FileNotFoundError:
                 continue
     except OSError as exc:
-        raise StartupError(f"Error: cannot secure database {DB_PATH}: {exc}") from exc
+        raise StartupError(f"Error: cannot secure database {path}: {exc}") from exc
 
 
 def _open_db():
@@ -326,14 +351,14 @@ def _open_db():
     finally:
         os.umask(old_umask)
     try:
-        _secure_db_files()
+        _secure_db_files(DB_PATH)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout = 5000")
         create_schema(conn)
         migrate_schema(conn)
         conn.commit()
-        _secure_db_files()
+        _secure_db_files(DB_PATH)
         return conn
     except BaseException:
         conn.close()
@@ -1804,27 +1829,33 @@ def _print_text_results(args, show_summary, total_sessions, total_messages, resu
         print()
 
 
-def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages):
-    """Run the requested search or listing and print the result page."""
-    # Search or list
-    if args.list:
-        results = list_sessions(
-            conn,
-            project=args.project,
-            days=args.days,
-            source=args.source,
-            limit=args.limit,
-            query=args.query,
-            include_subagents=inc_sub,
-            offset=args.offset,
-        )
-    else:
-        results = search(
+def _read_results(conn, args, inc_sub):
+    """Read a result page from one snapshot, so a refresh by another process cannot change it halfway."""
+    conn.execute("BEGIN")
+    try:
+        if args.list:
+            return list_sessions(
+                conn,
+                project=args.project,
+                days=args.days,
+                source=args.source,
+                limit=args.limit,
+                query=args.query,
+                include_subagents=inc_sub,
+                offset=args.offset,
+            )
+        return search(
             conn, args.query, project=args.project, days=args.days,
             source=args.source, limit=args.limit, include_subagents=inc_sub,
             offset=args.offset,
         )
+    finally:
+        conn.rollback()
 
+
+def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages):
+    """Run the requested search or listing and print the result page."""
+    results = _read_results(conn, args, inc_sub)
     if not results:
         if args.json:
             payload = {

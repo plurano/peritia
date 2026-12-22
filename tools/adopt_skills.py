@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import html
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
 # isort: split
@@ -692,6 +694,40 @@ WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*', re.IGNORECASE)
 MARKDOWN = MarkdownIt('commonmark', {'maxNesting': 100}).disable('text_join')
 
 
+class HtmlSource(HTMLParser):
+    """Collect HTML as a reader sees it: entities decoded everywhere, percent escapes only in URI attributes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Keep local attribute values, and the tag as written unless it holds a web address."""
+        local = [(name, value) for name, value in attrs if value and not WEB_ADDRESS.match(value.strip())]
+        if len(local) == sum(bool(value) for _, value in attrs):
+            self.parts.append(self.get_starttag_text() or '')  # A placeholder such as <scripts/run.py> parses as a tag.
+        self.parts.extend(f' "{urllib.parse.unquote(value) if name in ("href", "src") else value}" '
+                          for name, value in local)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Keep names on both sides of a closing tag apart."""
+        self.parts.append(f'</{tag}>')
+
+    def handle_data(self, data: str) -> None:
+        """Keep text, which can hold a literal percent sign."""
+        self.parts.append(data)
+
+    handle_comment = handle_decl = handle_pi = unknown_decl = handle_data
+
+
+def html_source(text: str) -> str:
+    """Decode raw HTML without its web addresses in attributes."""
+    parser = HtmlSource()
+    parser.feed(text)
+    parser.close()
+    return ''.join(parser.parts)
+
+
 def inline_source(tokens: list[Token]) -> str:
     """Rebuild inline Markdown without its web links and images, labels included."""
     parts: list[str] = []
@@ -712,6 +748,8 @@ def inline_source(tokens: list[Token]) -> str:
             parts.append('\n')
         elif token.type == 'code_inline':
             parts.append(f'`{token.content}`')
+        elif token.type == 'html_inline':
+            parts.append(html_source(token.content))
         elif token.type == 'text_special' and token.info == 'escape':
             parts.append(token.markup)
         else:  # Emphasis marks can be part of a name such as __init__.py.
@@ -724,8 +762,14 @@ def without_web_links(text: str) -> str:
     env: dict = {}
     parts: list[str] = []
     for token in MARKDOWN.parse(text, env):
-        parts.append(inline_source(token.children or []) if token.type == 'inline' else f'{token.info} {token.content}')
-    parts.extend(urllib.parse.unquote(link['href']) for link in env.get('references', {}).values())
+        if token.type == 'inline':
+            parts.append(inline_source(token.children or []))
+        elif token.type == 'html_block':
+            parts.append(html_source(token.content))
+        else:
+            parts.append(f'{token.info} {token.content}')
+    parts.extend(urllib.parse.unquote(link['href']) for link in env.get('references', {}).values()
+                 if not WEB_ADDRESS.match(link['href']))
     return WEB_ADDRESS.sub(' ', '\n'.join(parts))
 
 
@@ -733,11 +777,9 @@ def names_file(document: Path, rel: str) -> bool:
     """Whether the document names its own copy of the file, which a link to the web does not."""
     text = document.read_text(encoding='utf-8', errors='replace')
     readings = [without_web_links(text)]
-    if '://' not in text:
+    if '://' not in html.unescape(text):
         readings.append(text)
-    # A name can be percent-encoded in a link or in HTML, or can itself contain a percent sign.
-    return any(text_names_file(name, rel) for reading in readings
-               for name in dict.fromkeys((reading, urllib.parse.unquote(reading))))
+    return any(text_names_file(reading, rel) for reading in readings)
 
 
 def text_names_file(text: str, rel: str) -> bool:
@@ -1243,7 +1285,7 @@ class CopyEmbeddingInputs:
         return hint
 
     def require_cache(self) -> Path:
-        """Require a cache and model only when grouped adoption reads embeddings."""
+        """Require a cache and model when vectors decide copies."""
         if self.cache is None or not self.model:
             raise ValueError('--include-grouped requires --cache and --embed-model: '
                              'pass the cache and model of the overlap run that wrote the groups file')
@@ -1261,15 +1303,15 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
     embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
                                     model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
                                     endpoint, dims, refill_paths)
-    if include_grouped:
-        embedding.require_cache()
+    if include_grouped and cache is not None and not embedding.model:
+        embedding.require_cache()  # Whether vectors are needed at all is known only once the generation is read.
     return embedding
 
 
 def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs, *, use_vectors):
     """Keep provenance and local copy decisions even when the cache is incomplete."""
     members = [m.strip() for m in group['members'].split(',') if m.strip()]
-    missing = [m for m in members if m not in embeddings]
+    missing = [m for m in members if m not in embeddings] if use_vectors else []
     _, copies = collapse_copies(members, items, metadata, {} if missing else embeddings, ranks,
                                 use_vectors=use_vectors)
     if not missing:
@@ -1288,6 +1330,18 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
     return {**dict.fromkeys((m for m in members if m not in originals), 'missing-embedding-vector'), **copies}
 
 
+def _copy_vectors(items: list[overlap.Item], embedding: CopyEmbeddingInputs) -> dict[str, list[float]]:
+    """Read the vectors that decide copies, naming the command that fills an unusable cache."""
+    cache_path = embedding.require_cache()
+    if not cache_path.is_file():
+        raise ValueError(f'embedding cache not found: {cache_path}; {embedding.refill_hint()}')
+    try:
+        return overlap.load_embeddings(cache_path, items, embedding.model, embedding.endpoint, embedding.dims,
+                                       require_namespace=True)
+    except overlap.MissingEmbeddingNamespace as error:
+        raise ValueError(f'{error}; {embedding.refill_hint()}') from error
+
+
 def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs,
                    *, endpoints: overlap.OverlapEndpoints):
     """Resolve grouped copies using provenance, then vectors or local descriptions."""
@@ -1296,9 +1350,7 @@ def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, e
                          'repeat its copy decisions; rerun python3 tools/overlap.py run with the endpoints of the '
                          'original run')
     embedding = replace(embedding, producer=endpoints)
-    cache_path = embedding.require_cache()
-    if not cache_path.is_file():
-        raise ValueError(f'embedding cache not found: {cache_path}; {embedding.refill_hint()}')
+    use_vectors = endpoints.copy_vectors_allowed(embedding.endpoint)
     ranks = _copy_ranks(sources)
     cand_by_cid = {candidate_id(r): r for r in all_candidates}
     all_members = {m.strip() for grow in group_rows for m in grow['members'].split(',') if m.strip()}
@@ -1310,14 +1362,12 @@ def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, e
         metadata[m] = front_matter_or_empty(text)
         if text:
             items[m] = _copy_item(m, cand_by_cid.get(m), text, skills_dir)
-    try:
-        embeddings = overlap.load_embeddings(cache_path, list(items.values()), embedding.model, embedding.endpoint,
-                                             embedding.dims, require_namespace=True)
-    except overlap.MissingEmbeddingNamespace as error:
-        raise ValueError(f'{error}; {embedding.refill_hint()}') from error
+    embeddings = _copy_vectors(list(items.values()), embedding) if use_vectors else {}
+    if group_rows and not use_vectors:
+        print('adopt-skills: comparing descriptions instead of vectors to find copies, because the selected '
+              'embedding endpoint did not both judge and embed these groups', file=sys.stderr)
 
     copies_map = {}
-    use_vectors = endpoints.copy_vectors_allowed(embedding.endpoint)
     for grow in group_rows:
         copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding,
                                                 use_vectors=use_vectors))
@@ -2223,7 +2273,7 @@ def main(argv=None):
     parser.add_argument('--apply', action='store_true', help='write accepted skills and attribution')
     parser.add_argument('--report', help=f'write {DEFAULT_REPORT_FILE} to this path')
     parser.add_argument('--include-grouped', action='store_true', help='adopt overlap-group members except collapsed copies')
-    parser.add_argument('--cache', type=Path, default=None, help='embedding cache JSON path (required by --include-grouped)')
+    parser.add_argument('--cache', type=Path, default=None, help='embedding cache JSON path (required by --include-grouped when vectors decide copies)')
     parser.add_argument('--embed-model', default=os.environ.get('PERITIA_LLM_EMBED_MODEL'),
                         help='model for cached embeddings (PERITIA_LLM_EMBED_MODEL)')
     parser.add_argument('--base-url', help='default provider URL (PERITIA_LLM_BASE_URL)')

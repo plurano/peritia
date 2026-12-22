@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -391,6 +392,30 @@ class EndToEndAndResumeTests(unittest.TestCase):
                     )[0]
                     copies = {members[1]: f"copy-of:{members[0]}"} if expected else {}
                     self.assertEqual(json.loads(row["copies"]), copies)
+
+    def test_description_copies_ignore_an_unusable_cache(self):
+        """A missing, invalid or incomplete cache stops only a run whose vectors decide copies."""
+        endpoint = "http://127.0.0.1:9999/v1"
+        for judge in ("https://chat.test", endpoint):
+            for damage in ("absent", "invalid", "partial"):
+                with (self.subTest(judge=judge, damage=damage), tempfile.TemporaryDirectory() as folder,
+                      redirect_stderr(io.StringIO()) as stderr):
+                    paths, members, cache = setup_copy_env(Path(folder), descriptions=("Same", "same"), judge=judge)
+                    groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+                    if damage == "absent":
+                        cache.unlink()
+                    else:
+                        cache.write_text("{" if damage == "invalid" else '{"version": 2, "namespaces": {}}')
+                    run = partial(judge_groups.run, groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                                  chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0), k=1,
+                                  cache_path=cache, embed_model="embed-model", base_url=endpoint)
+                    if judge == endpoint and damage != "partial":
+                        self.assertRaises(ValueError, run)
+                        continue
+                    copies = {} if judge == endpoint else {members[1]: f"copy-of:{members[0]}"}
+                    self.assertEqual(json.loads(run()[0]["copies"]), copies)
+                    if judge != endpoint:
+                        self.assertIn("comparing descriptions instead of vectors", stderr.getvalue())
 
     def test_cli_reports_malformed_cached_vector(self):
         """Return the cache path and input hash for a malformed vector."""

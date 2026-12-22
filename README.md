@@ -214,6 +214,9 @@ Adoption stops if its candidate table holds a different set, for example after
 an overlap run with `--limit` or with a checkout missing. Give both commands
 the same table. Version 1 manifests do not record the set, so adoption cannot
 check it. Rerun overlap to add it.
+Tools from before version 2 cannot read this manifest. Before you go back to
+them, keep a version 1 copy of all three files or rerun overlap with the older
+tools.
 Readers check the hashes and accept the older `<stem>.generation.json` name
 only when `<groups>.generation.json` is absent.
 A change to k or to the embedding space can drop an edge while its judgment
@@ -262,7 +265,8 @@ adoption use cached cosine >= 0.97 only when overlap recorded the same
 nonempty endpoint for judging and embedding and the selected embedding
 endpoint matches it. Changing the current judge alone leaves this rule unchanged.
 Otherwise, the full parsed descriptions must be nonempty and equal after
-Unicode NFKC normalisation, case folding and whitespace collapse.
+Unicode NFKC normalisation, case folding and whitespace collapse. This
+comparison reads no cache, and a run that uses it says so on stderr.
 Version 1 manifests and older inputs lack endpoint IDs. Group judging then
 warns and compares descriptions, and `--include-grouped` stops. Rerun overlap
 with the original endpoints to record them. The overlap command that grouped
@@ -313,8 +317,9 @@ verified `endpoints` from `open_overlap_generation` for vector matching.
 
 `python3 -B tools/adopt_skills.py --candidates candidates.tsv --groups groups.tsv --census census.tsv --checkouts <folder> --root .` previews adoption in census order. Add `--apply` to write accepted skills, upstream attribution in `REUSE.toml` and `CREDITS.md`, and rebuild `skills/INDEX.tsv`, downloading missing licence texts into `LICENSES/` with `reuse`.
 
-`--include-grouped` reads a compatible namespace from `--cache` and requires
-`--embed-model` or `PERITIA_LLM_EMBED_MODEL`. Use `--embed-base-url` and
+When vectors decide copies, `--include-grouped` reads a compatible namespace
+from `--cache` and requires `--embed-model` or `PERITIA_LLM_EMBED_MODEL`. When
+descriptions decide, it needs neither. Use `--embed-base-url` and
 `--embed-dims` as in group judging. If the namespace is missing or incompatible,
 populate it with `python3 tools/overlap.py run --cache <path> --embed-model <name>`
 using the embedding endpoint and dimensions. If a matching namespace lacks

@@ -5,6 +5,7 @@ Covers: query sanitization, project matching, CJK fallback, orphan cleanup,
 subagent filtering, slug deduplication, directory checkpointing, noise filtering.
 """
 
+import argparse
 import ast
 import inspect
 import io
@@ -924,6 +925,37 @@ class TestDatabaseFiles(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as migrated:
             self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
 
+    def test_leftover_legacy_database_becomes_private(self):
+        """The next start restricts a file that an interrupted move left behind, without changing or removing it."""
+        self._legacy_wal()
+        with patch.object(Path, "unlink", autospec=True, side_effect=self._interrupt_on_old(Path.unlink)):
+            self.assertRaises(KeyboardInterrupt, recall.migrate_db_location)
+        files = [self.old, *(Path(str(self.old) + suffix) for suffix in ("-wal", "-shm"))]
+        for path in files:
+            path.touch()
+            path.chmod(0o644)
+        before = [path.read_bytes() for path in files]
+        self.stderr.truncate(0)
+        recall.migrate_db_location()
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 3)
+        self.assertEqual([path.read_bytes() for path in files], before)
+        self.assertIn(f"{self.old} is an old index", self.stderr.getvalue())
+
+    def test_leftover_that_cannot_be_secured_stops_startup(self):
+        """Name the legacy file whose permissions cannot be changed."""
+        self.db.touch()
+        self.old.touch()
+        with patch.object(os, "chmod", side_effect=OSError("denied")):
+            self.assertRaisesRegex(recall.StartupError, f"{self.old}: denied", recall.migrate_db_location)
+
+    def test_no_leftover_notice_without_a_second_file(self):
+        """Stay silent without a legacy file, or when its path is only a link to the current database."""
+        self.db.touch()
+        recall.migrate_db_location()
+        self.old.symlink_to(self.db)
+        recall.migrate_db_location()
+        self.assertEqual(self.stderr.getvalue(), "")
+
     def _interrupt_on_old(self, unlink):
         """Return an unlink that stops the process when the old database would be removed."""
         def interrupt(path, missing_ok=False):
@@ -1838,6 +1870,40 @@ class TestCLIEndToEnd(DBTestCase):
 
 
 # ── Search offset ────────────────────────────────────────────────────────
+
+class TestQuerySnapshot(unittest.TestCase):
+    """Refresh the index from a second connection in the middle of a query."""
+
+    def test_refresh_between_reads_stays_out_of_the_result(self):
+        """A session that moves to another project must not appear in a search of its old project."""
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "memex.db"
+        with patch.object(recall, "DB_PATH", path):
+            conn, other = self.enterContext(closing(recall._open_db())), self.enterContext(closing(recall._open_db()))
+        self._replace(conn, "/srv/first", "commonword firstword")
+        ranked_page = recall._ranked_page
+
+        def refresh(*args):
+            """Commit the replacement after the filter matched and before the metadata is read."""
+            self._replace(other, "/srv/second", "commonword secondword")
+            return ranked_page(*args)
+
+        args = argparse.Namespace(list=False, query="commonword", project="/srv/first", days=None, source=None,
+                                  limit=10, offset=0)
+        with patch.object(recall, "_ranked_page", side_effect=refresh):
+            result, = recall._read_results(conn, args, False)
+        self.assertEqual(result.project, "/srv/first")
+        self.assertIn("firstword", result.excerpt)
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(recall._read_results(conn, args, False), [])
+
+    def _replace(self, conn, project, text):
+        """Store one session in the given project, as a refresh does."""
+        conn.execute("DELETE FROM messages")
+        conn.execute("INSERT OR REPLACE INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime) "
+                     "VALUES ('shared', 'claude', '', ?, 's', ?, 0)", (project, int(time.time() * 1000)))
+        conn.execute("INSERT INTO messages (session_id, role, text) VALUES ('shared', 'user', ?)", (text,))
+        conn.commit()
+
 
 class TestSearchOffset(DBTestCase):
     """search() should support offset for pagination."""

@@ -1406,8 +1406,9 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         self.cache.write_text(json.dumps(data))
 
     def empty_adoption_inputs(self):
-        """Isolate cache lookup from the adoption tables."""
-        empty = ([], {}, {}, {}, [], {}, [], overlap.OverlapEndpoints())
+        """Isolate cache lookup from the adoption tables, in a generation whose vectors decide copies."""
+        shared = overlap.OverlapEndpoints("https://embed.test/v1", "https://embed.test/v1")
+        empty = ([], {}, {}, {}, [], {}, [], shared)
         return patch.object(adopt_skills, "inputs", return_value=empty)
 
     def test_adoption_cli_reports_malformed_cached_vector(self):
@@ -1428,7 +1429,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         """Point grouped adoption to the cache-producing command when its space is unavailable."""
         overlap.get_embeddings([self.item], self.embed, self.cache, model="other-model",
                                provider="https://embed.test/v1")
-        rerun = r"python3 tools/overlap\.py run --cache .* --embed-model embed .*--embed-base-url <embed-url>"
+        rerun = r"python3 tools/overlap\.py run --cache .* --embed-model embed .*--base-url <judge-url>"
         for cache, message in ((self.cache, rerun), (self.cache.with_name("missing.json"), rerun),
                                (None, "--include-grouped requires --cache and --embed-model: pass the cache")):
             with (self.subTest(cache=cache), self.assertRaisesRegex(ValueError, message),
