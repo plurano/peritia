@@ -151,4 +151,6 @@ except sqlite3.Error as error:
 PY
 ```
 
-Only if the command succeeds, move `~/.memex.db` to `~/.claude/recall.db` for v0.1–v0.2 or to `~/.recall.db` for v0.3–v0.4.
+Only if the command succeeds, choose the destination: `~/.claude/recall.db` for v0.1–v0.2, or `~/.recall.db` for v0.3–v0.4.
+
+An interrupted upgrade can leave an older database there, with sessions that `~/.memex.db` does not have. If the destination or a file with the same name plus `-wal`, `-shm` or `-journal` exists, move all of them together into an empty private folder first, and keep them. Then move `~/.memex.db` to the destination.
