@@ -919,7 +919,7 @@ class OverlapEndpoints:
     candidates_sha256: str = ""
 
     def screened(self, candidate_ids: Iterable[str]) -> bool:
-        """Report whether overlap compared exactly these candidates, or left no record of them."""
+        """Report whether overlap compared exactly these candidates, or predates that record (version 1)."""
         return self.candidates_sha256 in ("", candidates_sha256(candidate_ids))
 
     def copy_vectors_allowed(self, selected_embed: str) -> bool:
@@ -969,6 +969,8 @@ def _verified_endpoints(record: Any, groups_sha: str, pairs_sha: str) -> Overlap
     judge, embed, screened = (record.get(name) for name in ("judge_endpoint", "embed_endpoint", "candidates_sha256"))
     if not isinstance(judge, str) or not isinstance(embed, str) or not isinstance(screened, str):
         raise ValueError("invalid generation endpoints or candidates")
+    if not re.fullmatch(r"[0-9a-f]{64}", screened):
+        raise ValueError("generation without a candidate digest")
     endpoints = OverlapEndpoints(provider_id(judge), provider_id(embed), screened)
     if record != _generation(groups_sha, pairs_sha, endpoints):
         raise ValueError("mismatched generation")

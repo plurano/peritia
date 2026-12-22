@@ -732,8 +732,16 @@ def without_web_links(text: str) -> str:
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names its own copy of the file, which a link to the web does not."""
     text = document.read_text(encoding='utf-8', errors='replace')
-    if '://' in text:
-        text = without_web_links(text)
+    readings = [without_web_links(text)]
+    if '://' not in text:
+        readings.append(text)
+    # A name can be percent-encoded in a link or in HTML, or can itself contain a percent sign.
+    return any(text_names_file(name, rel) for reading in readings
+               for name in dict.fromkeys((reading, urllib.parse.unquote(reading))))
+
+
+def text_names_file(text: str, rel: str) -> bool:
+    """Whether the text contains the file's name, in its own folder if one is given."""
     text = text.replace('\\', '/')
     parts = Path(rel).parts
     wanted, name = parts[:-1], parts[-1]
@@ -2121,21 +2129,23 @@ def run(candidates, groups, census, checkouts, root=Path('.'), *, apply=False,
         include_grouped=False, cache=None, sources=None, embed_model=None, base_url=None, embed_dims=None,
         embed_base_url=None):
     """Preview adoption with the selected overlap cache namespace, or reconcile and publish when applying."""
-    embedding = _copy_embedding_inputs(cache, embed_model, base_url, embed_base_url, embed_dims, include_grouped,
-                                       refill_paths=(candidates, checkouts, root / 'skills'))
+    refill_paths = (candidates, checkouts, root / 'skills')
     if download_runner is not None:
         runner = download_runner
     if runner is None:
         runner = default_download_runner
     root, checkouts = root.resolve(), checkouts.resolve()
     report_file = resolve_report_path(report, root)
-    parsed = inputs(candidates, groups, census)
     if (report is not None and Path(report).is_symlink()) or (
         report_file is not None and report_file.is_symlink()
     ):
         raise _output_symlink_error('report')
     with output_lock(root / APPLY_LOCK_PREFIX) if apply else nullcontext():
+        # Undoing an interrupted run must not depend on the inputs of the next one.
         _reconcile_publish_journal(root, apply=apply)
+        embedding = _copy_embedding_inputs(cache, embed_model, base_url, embed_base_url, embed_dims, include_grouped,
+                                           refill_paths=refill_paths)
+        parsed = inputs(candidates, groups, census)
         _check_output_symlinks(root, report_file, raw_report=report)
         opts = _RunOptions(
             apply=apply, reader=reader, gates=GateOptions(gate=gate, hiss_gate=hiss_gate),

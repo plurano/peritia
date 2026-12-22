@@ -343,7 +343,8 @@ class EndToEndAndResumeTests(unittest.TestCase):
             existing.mkdir()
             (existing / "SKILL.md").write_text("---\nname: pdf\nsource_repo: anthropics/skills\n---\nExisting content\n")
             overlap._write_overlap_generation(
-                groups, [{"group_id": "1", "members": members[0] + ",skills/pdf"}], [], overlap.OverlapEndpoints(),
+                groups, [{"group_id": "1", "members": members[0] + ",skills/pdf"}], [],
+                overlap.OverlapEndpoints(candidates_sha256=overlap.candidates_sha256(members[:1])),
             )
             chat = Mock(return_value="hello")
             row = judge_groups.run(groups, tasks, checkouts, skills, verdicts, trials, candidates,

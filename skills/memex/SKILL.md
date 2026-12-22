@@ -129,31 +129,11 @@ If results are missing `File:` paths, run `--reindex` to backfill.
 - First run indexes all sessions (a few seconds); subsequent runs are incremental
 - Automatically prunes orphaned DB rows when indexed source files are removed
 - Each transcript file has its own entry, so files that share a session ID can appear as separate results with the same ID
-- The first run on an index from an older version reads every transcript again; messages of a file that cannot be read then stay searchable, without a project or path if several files could have written them, until Memex can read it
+- The first run on an index from an older version rebuilds it from the transcripts; if a file or folder cannot be read, Memex prints a warning and leaves its sessions out until it can read them
 - Only user and assistant messages are indexed; system noise (`<local-command-caveat>`, `<system-reminder>`, etc.) is filtered
 - Results show `[claude]` or `[codex]` tags to indicate the source
 - For simple CJK queries, adds substring fallback matching to improve recall
 
 ### Downgrading
 
-Close all programs that use the database. Run this command to fold committed changes from `~/.memex.db-wal` into `~/.memex.db`.
-
-```bash
-python3 - <<'PY'
-import sqlite3
-from contextlib import closing
-from pathlib import Path
-
-uri = (Path.home() / ".memex.db").as_uri() + "?mode=rw"
-try:
-    with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db:
-        if db.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
-            raise SystemExit("SQLite did not switch to DELETE mode. Do not move the database.")
-except sqlite3.Error as error:
-    raise SystemExit(f"Do not move the database. SQLite reported {error}.") from error
-PY
-```
-
-Only if the command succeeds, choose the destination: `~/.claude/recall.db` for v0.1–v0.2, or `~/.recall.db` for v0.3–v0.4.
-
-An interrupted or failed upgrade can leave an older database there, with sessions that `~/.memex.db` does not have. If the destination or a file with the same name plus `-wal`, `-shm` or `-journal` exists, move all of them together into an empty private folder first, and keep them. Then move `~/.memex.db` to the destination.
+An older version cannot use this version's index, because it would misread the session IDs. Close all programs that use Memex, delete `~/.memex.db` and any file with the same name plus `-wal` or `-shm`, then install the older version. It builds a new index from your transcripts on its first run.

@@ -248,7 +248,8 @@ class AdoptionTests(unittest.TestCase):
         tsv(self.base / 'candidates.tsv', cand_fields, self.candidates)
         tsv(self.base / 'census.tsv', ['source', 'path', 'pin'], self.census)
         if include_grouped:
-            endpoints = overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER)
+            compared = [adopt.candidate_id(row) for row in self.candidates if row['verdict'] == 'candidate']
+            endpoints = overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER, overlap.candidates_sha256(compared))
             overlap._write_overlap_generation(self.base / 'groups.tsv', self.groups, [], endpoints)
         else:
             group_fields = ['group_id', 'members'] if any('group_id' in g for g in self.groups) else ['members']
@@ -322,7 +323,7 @@ class AdoptionTests(unittest.TestCase):
         groups = self.base / 'groups.tsv'
         tsv(candidates, CANDIDATE_FIELDS, [])
         tsv(census_path, ['source', 'path', 'pin'], [])
-        overlap._write_overlap_generation(groups, [], [], overlap.OverlapEndpoints())
+        overlap._write_overlap_generation(groups, [], [], overlap.OverlapEndpoints('', '', overlap.candidates_sha256([])))
         self.assertEqual(adopt.inputs(candidates, groups, census_path)[4], [])
         pairs = overlap._current_pairs_path(groups)
         pairs.write_bytes(pairs.read_bytes() + b'\n')
@@ -2252,6 +2253,19 @@ class AdoptionTests(unittest.TestCase):
                 document.write_text(f'{text}\n\n[upstream](https://example.org/x)\n', encoding='utf-8')
                 self.assertTrue(adopt.names_file(document, rel))
 
+    def test_names_file_decodes_local_links(self):
+        """An encoded link names the same file whether or not the document also links to the web."""
+        document = self.root / 'SKILL.md'
+        for text, rel in (('[notes](reference/bad%2Emd)', 'reference/bad.md'), ('[x](<scripts/a%20b.py>)', 'scripts/a b.py'),
+                          ('<a href="reference/bad%2Emd">notes</a>', 'reference/bad.md'),
+                          ('[notes](reference/bad&#46;md)', 'reference/bad.md'),
+                          ('Read reference/100%25.md', 'reference/100%25.md')):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertTrue(adopt.names_file(document, rel))
+                    self.assertFalse(adopt.names_file(document, 'reference/other.md'))
+
     def test_names_file_at_start_of_text(self):
         """A bare file name needs no preceding delimiter."""
         document = self.root / 'SKILL.md'
@@ -2743,6 +2757,24 @@ class AdoptionTests(unittest.TestCase):
             self.assertIn(f'skills/{name}/**', (self.root / 'REUSE.toml').read_text(encoding='utf-8'))
             self.assertIn(f'`{name}`', (self.root / 'CREDITS.md').read_text(encoding='utf-8'))
             self.assertIn(f'{name}\t', (self.root / 'skills/INDEX.tsv').read_text(encoding='utf-8'))
+
+    def test_unusable_inputs_do_not_block_recovery(self):
+        """Roll an interrupted publication back even if the next run's groups cover other candidates."""
+        self._seed_existing_skill()
+        before = snapshot(self.root)
+        fake_runner, _ = self._two_mit0_candidates()
+        self._fork_kill_on_second_skill(fake_runner)
+        self.assertTrue((self.root / adopt.JOURNAL_NAME).is_file())
+        tables = [self.base / name for name in ('candidates.tsv', 'groups.tsv', 'census.tsv')]
+        overlap._write_overlap_generation(tables[1], [], [], overlap.OverlapEndpoints(
+            candidates_sha256=overlap.candidates_sha256(['other/repo:SKILL.md'])))
+        with self.assertRaisesRegex(ValueError, 'different set of candidates'):
+            adopt.run(*tables, self.checkouts, self.root, apply=True, reader=self.reader)
+        self.assertFalse((self.root / adopt.JOURNAL_NAME).exists())
+        after = snapshot(self.root)
+        after.pop('.adopt-skills.lock', None)
+        before.pop('.adopt-skills.lock', None)
+        self.assertEqual(after, before)
 
     def test_apply_lock_timeout_preserves_interrupted_journal(self):
         """Leave an interrupted publish journal and its staged backups untouched when --apply times out on the lock."""

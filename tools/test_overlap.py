@@ -644,6 +644,12 @@ class OverlapResumeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "overlap generation"):
                         overlap.summary(self.out, self.groups)
 
+    def test_manifest_requires_a_candidate_digest(self):
+        """Only a version 1 manifest may leave the compared candidates out."""
+        overlap._write_overlap_generation(self.groups, [], [], overlap.OverlapEndpoints())
+        with self.assertRaisesRegex(ValueError, "overlap generation"), overlap.open_overlap_generation(self.groups):
+            self.fail("accepted a manifest without a candidate digest")
+
     def test_generation_covers_only_the_compared_candidates(self):
         """A limited run and a missing checkout both leave candidates out of the recorded set."""
         ids = [f"{row['source']}:{row['path']}" for row in self.rows]
@@ -1524,7 +1530,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
 
     def test_group_too_large_to_read_keeps_the_previous_generation(self):
         """Neither consumer could parse an oversized field, so it must not replace a readable snapshot."""
-        endpoints = overlap.OverlapEndpoints("https://judge.example", "https://embed.example")
+        endpoints = overlap.OverlapEndpoints("https://judge.example", "https://embed.example", overlap.candidates_sha256(["a", "b"]))
         group = {"group_id": "1", "members": "a,b", "edges": "a|b", "has_existing": "false"}
         with tempfile.TemporaryDirectory() as folder:
             groups = Path(folder) / "groups.tsv"
@@ -1694,7 +1700,8 @@ class OverlapSummaryTests(unittest.TestCase):
             ]
             out_overlap = tmp / "overlap.tsv"
             out_groups = tmp / "groups.tsv"
-            overlap._write_overlap_generation(out_groups, groups, pairs, overlap.OverlapEndpoints())
+            overlap._write_overlap_generation(out_groups, groups, pairs, overlap.OverlapEndpoints(
+                candidates_sha256=overlap.candidates_sha256(["owner/a:SKILL.md"])))
 
             with chdir(tmp):
                 implicit = overlap.summary(out_overlap, out_groups, cand_tsv, skills_dir=None)

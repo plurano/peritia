@@ -46,8 +46,6 @@ RECENCY_WEIGHT = 0.2            # blended rank = bm25 * (1 + weight * boost)
 RECENCY_HALF_LIFE_DAYS = 30     # exponential decay half-life
 LN2 = 0.693147                  # math.log(2), used in decay formula
 
-OLD_ROW_COLUMNS = "session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id"
-
 SearchResult = namedtuple('SearchResult', [
     'session_id', 'source', 'file_path', 'project', 'slug',
     'timestamp', 'excerpt', 'rank', 'summary',
@@ -238,7 +236,7 @@ def _publish_private_copy(conn):
             copy.execute("PRAGMA journal_mode=DELETE")
             create_schema(copy)
             migrate_schema(copy)
-            # An older version wrote this index last, so its rows must be split again.
+            # An older version wrote this index last, so it must be rebuilt.
             copy.execute("DELETE FROM metadata WHERE key = '_row_per_file'")
             copy.commit()
         try:
@@ -358,7 +356,6 @@ FTS_SPECIAL_QUERY_RE = re.compile(r'["*():]|(^|\s)(AND|OR|NOT)(\s|$)', re.IGNORE
 CLAUDE_SUBAGENT_RE = re.compile(r"/([^/]+)/subagents/agent-[^/]+\.jsonl$")
 CODEX_UUID_RE = re.compile(r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 ROW_SUFFIX_RE = re.compile(r"/[0-9a-f]{16}\Z")
-UNASSIGNED_SUFFIX = "/" + "0" * 16  # Rows of an older index whose transcript is not known.
 CLAUDE_PROJECT_DIR_RE = re.compile(r"/\.claude/projects/(-[^/]+)")
 LIKE_ESCAPE = "\\"
 # Characters that are FTS5 operators and need quoting when used literally
@@ -1035,7 +1032,7 @@ def _within(path, folders):
 
 
 def _prepare_index(conn, force):
-    """Return the prune count, existing file metadata, files to scan, and unlisted folders by source."""
+    """Return the prune count, existing file metadata, files to scan, and folders that cannot be listed."""
     if force:
         # Scan every folder. Prior rows stay until each replacement transcript parses successfully.
         conn.execute("DELETE FROM dir_checkpoints")
@@ -1049,18 +1046,16 @@ def _prepare_index(conn, force):
     existing = {row[0]: row[1:] for row in rows if row[0]}
 
     # Collect files from changed directories only (fast path)
-    unread = {"claude": set(), "codex": set()}
+    unread = set()
     sources = []
     for base_dir, source in ((CLAUDE_PROJECTS_DIR, "claude"), (CODEX_SESSIONS_DIR, "codex")):
-        sources.extend(_collect_files_with_dir_checkpoint(conn, base_dir, source, force, unread[source]))
+        sources.extend(_collect_files_with_dir_checkpoint(conn, base_dir, source, force, unread))
 
     collected_paths = {fpath for fpath, _ in sources}
     if force:
-        unlisted = unread["claude"] | unread["codex"]
         _delete_sessions(conn, [
             row_id for file_path, row_id, *_ in rows
-            if not row_id.endswith(UNASSIGNED_SUFFIX)
-            and (not file_path or file_path not in collected_paths and not _within(file_path, unlisted))
+            if not file_path or file_path not in collected_paths and not _within(file_path, unread)
         ])
     else:
         # Appending to a JSONL file changes file mtime but not directory mtime.
@@ -1069,8 +1064,6 @@ def _prepare_index(conn, force):
                 try:
                     current_mtime = os.path.getmtime(file_path)
                 except OSError:
-                    if not _file_missing(file_path):
-                        unread[src].add(file_path)
                     continue
                 if current_mtime != stored_mtime:
                     sources.append((file_path, src))
@@ -1126,7 +1119,7 @@ def _index_files(conn, force, existing, sources, unread):
         except OSError:
             conn.execute("DELETE FROM dir_checkpoints WHERE dir_path = ?", (os.path.dirname(fpath),))
             if not _file_missing(fpath):
-                unread[source].add(fpath)
+                unread.add(fpath)
             continue
 
         if (
@@ -1140,7 +1133,7 @@ def _index_files(conn, force, existing, sources, unread):
 
         result = _read_index_file(conn, fpath, source)
         if result is None:
-            unread[source].add(fpath)
+            unread.add(fpath)
             continue
         # A successful empty parse clears stale rows, but a failed read keeps them.
         if fpath in existing:
@@ -1155,67 +1148,18 @@ def _index_files(conn, force, existing, sources, unread):
     return indexed, skipped
 
 
-# — Indexes from before one row per transcript —————————————————————————————
-
-def _message_key(row_id, role, text):
-    """Identify a message within its session without keeping the text in memory."""
-    return public_session_id(row_id), role, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
-
-
-def _row_for_unread(conn, row, unread):
-    """Return the row that keeps an old session's leftover messages, or None if no unread file can own them.
-
-    The old row names one file, but its messages can come from any file with that session ID. They keep the
-    named project and path only if no other unread file could have written them.
-    """
-    session_id, source, file_path, *_ = row
-    paths = unread.get(source or "claude", ())
-    if file_path and _file_missing(file_path):
-        return None  # As in older versions, a session goes with the file its row names.
-    # A Codex file name does not always carry the session ID, and an unlisted folder can hold any file.
-    others = any(path != file_path and (source == "codex" or not path.endswith(".jsonl") or Path(path).stem == session_id)
-                 for path in paths)
-    if others:
-        return (session_id + UNASSIGNED_SUFFIX, source, "", "", *row[4:])
-    if file_path in paths:
-        return (_free_row_id(conn, session_id, file_path), *row[1:6], None, *row[7:])  # No time: read it again.
-    return None
-
-
-def _keep_unread_messages(conn, old_rows, last_old, unread):
-    """Drop the old index's messages, except those that only an unreadable transcript can still explain."""
-    kept = {row[0]: new for row in old_rows if (new := _row_for_unread(conn, row, unread))}
-    moves = []
-    if kept:
-        reread = {_message_key(*message) for message in conn.execute(
-            "SELECT session_id, role, text FROM messages WHERE rowid > ?", (last_old,))}
-        moves = [(kept[row_id][0], rowid) for rowid, row_id, role, text in conn.execute(
-            "SELECT rowid, session_id, role, text FROM messages WHERE rowid <= ?", (last_old,))
-            if row_id in kept and _message_key(row_id, role, text) not in reread]
-    conn.execute("DELETE FROM messages WHERE rowid <= ? AND rowid NOT IN (SELECT value FROM json_each(?))",
-                 (last_old, json.dumps([rowid for _, rowid in moves])))
-    conn.executemany("UPDATE messages SET session_id = ? WHERE rowid = ?", moves)
-    used = {row_id for row_id, _ in moves}
-    conn.executemany(f"INSERT INTO sessions ({OLD_ROW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     [row for row in kept.values() if row[0] in used])
-
-
-def _split_old_index(conn):
-    """Read every transcript again and give each its own row."""
-    old_rows = conn.execute(f"SELECT {OLD_ROW_COLUMNS} FROM sessions").fetchall()
-    last_old = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM messages").fetchone()[0]
+def _clear_old_index(conn):
+    """Empty an index that mixed transcripts with one session ID, since its messages do not name their file."""
+    conn.execute("DELETE FROM messages")
     conn.execute("DELETE FROM sessions")
-    orphaned, existing, sources, unread = _prepare_index(conn, True)
-    indexed, skipped = _index_files(conn, True, existing, sources, unread)
-    _keep_unread_messages(conn, old_rows, last_old, unread)
     conn.execute(SET_ROW_PER_FILE)
-    return orphaned, indexed, skipped
 
 
-def _drop_explained_rows(conn, unread):
-    """Drop messages without a known transcript once every transcript of their source can be read."""
-    _delete_sessions(conn, [row_id for row_id, source in conn.execute("SELECT session_id, source FROM sessions").fetchall()
-                            if row_id.endswith(UNASSIGNED_SUFFIX) and not unread.get(source or "claude")])
+def _warn_unread(unread):
+    """Say which transcripts a rebuilt index lacks."""
+    if unread:
+        print(f"Warning: memex rebuilt its index but could not read {len(unread)} files or folders, such as "
+              f"{min(unread)}. Their sessions are missing from search until memex can read them.", file=sys.stderr)
 
 
 def index_sessions(conn, force=False):
@@ -1223,12 +1167,14 @@ def index_sessions(conn, force=False):
 
     Caller must wrap this in a transaction (e.g. BEGIN IMMEDIATE) for atomicity.
     """
-    if conn.execute("SELECT 1 FROM metadata WHERE key = '_row_per_file'").fetchone():
-        orphaned, existing, sources, unread = _prepare_index(conn, force)
-        indexed, skipped = _index_files(conn, force, existing, sources, unread)
-        _drop_explained_rows(conn, unread)
-    else:
-        orphaned, indexed, skipped = _split_old_index(conn)
+    rebuild = not conn.execute("SELECT 1 FROM metadata WHERE key = '_row_per_file'").fetchone()
+    if rebuild:
+        _clear_old_index(conn)
+        force = True
+    orphaned, existing, sources, unread = _prepare_index(conn, force)
+    indexed, skipped = _index_files(conn, force, existing, sources, unread)
+    if rebuild:
+        _warn_unread(unread)
 
     # Merge all FTS5 segments into one and restore automerge
     if indexed > 0:

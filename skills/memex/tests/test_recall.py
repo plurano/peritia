@@ -11,7 +11,6 @@ import io
 import json
 import os
 import re
-import runpy
 import sqlite3
 import tempfile
 import time
@@ -785,7 +784,6 @@ class TestDatabaseFiles(unittest.TestCase):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.old = home / "recall.db"
         self.db = home / "memex.db"
-        self.downgrade_db = home / ".memex.db"
         self.stderr = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
         self.enterContext(patch("sys.argv", ["recall.py", "--list"]))
         self.enterContext(patch.object(Path, "home", return_value=home))
@@ -845,10 +843,9 @@ class TestDatabaseFiles(unittest.TestCase):
             self._blocked()
         self.assertIn("checkpoint control", self.stderr.getvalue())
 
-    def _legacy_wal(self, target=None):
+    def _legacy_wal(self):
         """Snapshot a DB with a committed row present only in its WAL."""
-        if target is None:
-            target = self.old
+        target = self.old
         source = self.old.with_name("source.db")
         with closing(sqlite3.connect(source)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
@@ -858,46 +855,6 @@ class TestDatabaseFiles(unittest.TestCase):
             writer.commit()
             target.write_bytes(source.read_bytes())
             Path(str(target) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
-
-    def _run_downgrade(self):
-        """Run the documented script in the patched home and return its exit message, or None on success."""
-        skill = (Path(SCRIPTS_DIR).parent / "SKILL.md").read_text(encoding="utf-8")
-        notes = skill.partition("## Notes\n")[2]
-        command = re.search(r"^```bash\npython3 - <<'PY'\n(.*?)^PY\n```$", notes, re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(command, "Missing downgrade command in SKILL.md")
-        script = self.downgrade_db.with_name("downgrade.py")
-        script.write_text(command.group(1), encoding="utf-8")
-        try:
-            runpy.run_path(str(script), run_name="__main__")
-        except SystemExit as stop:
-            return stop.code
-        return None
-
-    def test_downgrade_folds_wal_into_main_file(self):
-        """Only the main file will move, so it must contain the last committed row."""
-        self._legacy_wal(self.downgrade_db)
-        self.old.write_bytes(self.downgrade_db.read_bytes())
-        with closing(sqlite3.connect(self.old)) as before:
-            self.assertEqual(before.execute("SELECT * FROM data").fetchall(), [])
-        self.assertIsNone(self._run_downgrade())
-        self.assertFalse(Path(str(self.downgrade_db) + "-wal").exists())
-        self.old.write_bytes(self.downgrade_db.read_bytes())
-        with closing(sqlite3.connect(self.old)) as after:
-            self.assertEqual(after.execute("PRAGMA journal_mode").fetchone(), ("delete",))
-            self.assertEqual(after.execute("SELECT * FROM data").fetchall(), [(42,)])
-
-    def test_downgrade_refuses_missing_database(self):
-        """A missing file must stop the downgrade without creating an empty index."""
-        self.assertIn("Do not move", self._run_downgrade() or "")
-        self.assertFalse(self.downgrade_db.exists())
-
-    def test_downgrade_refuses_active_reader(self):
-        """A held read transaction must block the journal mode change."""
-        self._legacy_wal(self.downgrade_db)
-        with closing(sqlite3.connect(self.downgrade_db)) as reader:
-            reader.execute("BEGIN")
-            self.assertEqual(reader.execute("SELECT * FROM data").fetchall(), [(42,)])
-            self.assertIn("Do not move", self._run_downgrade() or "")
 
     def test_failed_checkpoint_does_not_checkpoint_on_close(self):
         """An SQLite error must leave the original WAL available for recovery."""
@@ -1432,48 +1389,41 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
     def test_unreadable_file_keeps_its_shared_session(self):
         """Neither kind of reindexing drops messages of a file that cannot be read, whichever file it is."""
         paths = self._shared_session()
-        for legacy in (False, True):
-            for unreadable in paths:
-                for force in (True, False):
-                    with self.subTest(legacy=legacy, unreadable=unreadable.parent.name, force=force):
-                        if legacy:
-                            self._merge_as_older_version()
-                        before = self._shared_words()
-                        self._append(paths[unreadable == paths[0]], f"laterword{len(before)}")
-                        expected = sorted([*before, f"laterword{len(before)}"])
-                        for _ in range(2):  # The second run must not drop or repeat anything.
-                            self._index_without(unreadable, force)
-                            self.assertEqual(self._shared_words(), expected)
-                        recall.index_sessions(self.conn)
+        for unreadable in paths:
+            for force in (True, False):
+                with self.subTest(unreadable=unreadable.parent.name, force=force):
+                    before = self._shared_words()
+                    self._append(paths[unreadable == paths[0]], f"laterword{len(before)}")
+                    expected = sorted([*before, f"laterword{len(before)}"])
+                    for _ in range(2):  # The second run must not drop or repeat anything.
+                        self._index_without(unreadable, force)
                         self.assertEqual(self._shared_words(), expected)
-                        paths_in_index = self.conn.execute("SELECT file_path FROM sessions ORDER BY file_path").fetchall()
-                        self.assertEqual(paths_in_index, [(str(path),) for path in paths])
+                    recall.index_sessions(self.conn)
+                    self.assertEqual(self._shared_words(), expected)
+                    paths_in_index = self.conn.execute("SELECT file_path FROM sessions ORDER BY file_path").fetchall()
+                    self.assertEqual(paths_in_index, [(str(path),) for path in paths])
 
-    def test_old_codex_index_keeps_an_unreadable_file(self):
-        """The ID inside a Codex transcript can differ from its file name, so the name cannot rule it out."""
-        root = self._session_file().parent
-        paths = [root / "rollout-a.jsonl", root / "rollout-b.jsonl"]
-        with patch.object(recall, "CLAUDE_PROJECTS_DIR", root / "none"), patch.object(recall, "CODEX_SESSIONS_DIR", root):
-            for path, word in zip(paths, ("alphaword", "bravoword"), strict=True):
-                rows = [{"type": "session_meta", "payload": {"id": "shared", "cwd": f"/srv/{word}"}},
-                        {"type": "response_item", "payload": {
-                            "role": "user", "content": [{"type": "input_text", "text": word}]}}]
-                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
-            for unreadable in paths:
-                for force in (True, False):
-                    with self.subTest(unreadable=unreadable.name, force=force):
-                        recall.index_sessions(self.conn, force=True)
-                        self._merge_as_older_version()
-                        for _ in range(2):
-                            self._index_without(unreadable, force)
-                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
-                        # Until the file can be read, its project may be unknown but must not be another file's.
-                        other = "bravoword" if unreadable == paths[0] else "alphaword"
-                        word = "alphaword" if unreadable == paths[0] else "bravoword"
-                        self.assertEqual(recall.search(self.conn, word, project=f"/srv/{other}"), [])
-                        recall.index_sessions(self.conn)
-                        self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
-                        self.assertEqual(len(recall.search(self.conn, word, project=f"/srv/{word}")), 1)
+    def test_old_index_is_rebuilt_from_readable_files(self):
+        """An old index cannot say which file wrote a message, so only files that can be read may fill the new one."""
+        paths = self._shared_session()
+        contents = [path.read_text() for path in paths]
+        words = ["alphaword", "bravoword"]
+        for unread, deleted in ((0, None), (1, None), (0, 1), (1, 0)):
+            with self.subTest(unread=unread, deleted=deleted), patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                recall.index_sessions(self.conn, force=True)
+                self._merge_as_older_version()
+                if deleted is not None:
+                    paths[deleted].unlink()
+                kept = [words[1 - unread]] if deleted is None else []
+                for _ in range(2):  # The second run is an ordinary one and must not repeat the warning.
+                    self._index_without(paths[unread])
+                    self.assertEqual(self._shared_words(), kept)
+                self.assertEqual(stderr.getvalue().count("could not read 1 files or folders"), 1)
+                self.assertIn(str(paths[unread]), stderr.getvalue())
+                recall.index_sessions(self.conn)
+                self.assertEqual(self._shared_words(), words if deleted is None else [words[unread]])
+                for path, content in zip(paths, contents, strict=True):
+                    path.write_text(content)
 
     def test_project_search_stays_in_the_project_of_each_file(self):
         """A shared session ID must not show one project's text in a search of another project."""
@@ -1520,20 +1470,20 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
                 raise PermissionError(13, "Permission denied", str(path))
             return real(path)
 
+        words = ["alphaword", "bravoword"]
         for legacy in (False, True):
-            for folder in (paths[0].parent, paths[1].parent, paths[0].parent.parent):
+            for folder, readable in ((paths[0].parent, words[1:]), (paths[1].parent, words[:1]), (paths[0].parent.parent, [])):
                 with self.subTest(legacy=legacy, folder=folder.name):
-                    if legacy:
+                    if legacy:  # A rebuilt index lacks the folder until it can be listed.
                         self._merge_as_older_version()
                     listed[:] = [str(folder)]
-                    with patch.object(os, "scandir", scandir):
+                    with patch.object(os, "scandir", scandir), patch("sys.stderr", new_callable=io.StringIO) as stderr:
                         for force in (True, False):
                             recall.index_sessions(self.conn, force=force)
-                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
+                            self.assertEqual(self._shared_words(), readable if legacy else words)
+                    self.assertEqual(str(folder) in stderr.getvalue(), legacy)
                     recall.index_sessions(self.conn)
-                    self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
-                    self.assertEqual(self.conn.execute(
-                        "SELECT COUNT(*) FROM sessions WHERE file_path = ''").fetchone(), (0,))
+                    self.assertEqual(self._shared_words(), words)
 
     def test_only_a_missing_file_counts_as_deleted(self):
         """A closed folder hides nothing, whereas a missing file or parent does."""
