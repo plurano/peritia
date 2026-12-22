@@ -693,7 +693,7 @@ def names_file(document: Path, rel: str) -> bool:
     named: list[str] = []
     scanned = component_start = 0
     # Match on the full text so the lookahead sees beyond the current component.
-    for found in re.finditer(rf'{re.escape(name)}(?![\w/-]|\.\w)', text):
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/+-]|\.\w)', text):
         pos = found.start()
         # Skip tokens without a match. Only resolve folders since the last delimiter.
         for delimiter in delimiters.finditer(text, scanned, pos):

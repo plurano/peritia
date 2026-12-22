@@ -1121,6 +1121,8 @@ def _run_cli(args: argparse.Namespace) -> None:
     if provider_id(args.embed_base_url) != provider_id(args.base_url):
         # The bearer token belongs to the judge endpoint, so another endpoint never receives it.
         embedder = OverlapJudge(LLMClient(args.embed_base_url, args.timeout), args.embed_model, args.judge_model)
+        print(f"overlap: warning: embeddings come from {provider_id(args.embed_base_url)}, not the judge endpoint; "
+              "they decide which pairs are judged and which same-name skills count as copies", file=sys.stderr)
     run(
         candidates_tsv=args.candidates,
         checkouts=args.checkouts,

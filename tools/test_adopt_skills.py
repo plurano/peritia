@@ -77,7 +77,7 @@ def reference_names_file(text, rel):
     name_end = r'[\w.+-]$'
     *wanted, name = Path(rel).parts
     text = text.replace('\\', '/')
-    for found in re.finditer(rf'{re.escape(name)}(?![\w/-]|\.\w)', text):
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/+-]|\.\w)', text):
         prefix = re.split(rf'[{delimiters}]', text[:found.start()])[-1]
         *folders, joined = prefix.split('/')
         if re.search(name_end, joined):
@@ -2067,6 +2067,15 @@ class AdoptionTests(unittest.TestCase):
         document.write_text('See other-scripts/a/run.py or rerun.py.', encoding='utf-8')
         self.assertFalse(adopt.names_file(document, first))
 
+    def test_names_file_rejects_a_longer_file_name(self):
+        """A name that goes on after the suffix is another file; punctuation ends the reference."""
+        document = self.root / 'SKILL.md'
+        for ending, expected in (('+backup.py', False), ('-old', False), ('_old', False), ('.bak', False),
+                                 ('/next', False), ('.', True), (',', True), ('', True)):
+            with self.subTest(ending=ending):
+                document.write_text(f'Run scripts/run.py{ending}', encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, 'scripts/run.py'), expected)
+
     def test_names_file_requires_a_folder_boundary(self):
         """Only a reference delimiter can hide the start of a real folder name."""
         document = self.root / 'SKILL.md'
@@ -2087,7 +2096,7 @@ class AdoptionTests(unittest.TestCase):
         parts = ('scripts', 'target', 'run.py', 'rerun.py', '..', '.', '', 'path=scripts', 'x@tail', 'wrong')
         separators = ('/', '!', ',', ' ', '"')
         endings = ('run.py', 'run.py!', 'run.py/next', 'target/run.py')
-        cases = ['run.py/next', 'run.py.bak', 'run.py-', 'wrong/run.py!run.py', 'x@tail/run.py',
+        cases = ['run.py/next', 'run.py.bak', 'run.py-', 'run.py+backup.py', 'wrong/run.py!run.py', 'x@tail/run.py',
                  'path=scripts/target/run.py', 'wrong/../target/run.py', 'scripts\\target\\run.py']
         for index in range(500):
             # A fixed seed and case number give reproducible choices across Python versions.

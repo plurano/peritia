@@ -225,6 +225,16 @@ with `--embed-model` or `PERITIA_LLM_EMBED_MODEL` and
 the embedding endpoint with `--embed-base-url`, which defaults to `--base-url`
 or `PERITIA_LLM_BASE_URL`. Overlap sends `PERITIA_LLM_API_KEY` to the judge
 endpoint only, unless both endpoints are the same.
+
+Use only an embedding endpoint you trust as much as the judge. Its vectors
+choose which pairs with different names reach the judge, and a pair left out
+looks like no overlap. They also decide whether skills with the same name from
+different ranked sources are copies when neither names its source, and a copy
+gets no trials and is not adopted. The generation manifest proves that the
+files belong together, not that the vectors are right. Overlap prints a warning
+when the two endpoints differ. Review `groups.tsv.pairs.tsv` and the `copies`
+column before you adopt.
+
 Base URLs require a scheme and host and reject queries and fragments.
 Use `--embed-dims` to assert vector length or select between cached lengths.
 Invalid namespace keys or dimensions are skipped with a warning. Malformed

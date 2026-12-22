@@ -1154,7 +1154,10 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
 
     def test_overlap_cli_separate_embedding_endpoint(self):
         """Embed at the separate endpoint without the judge's key and key the cache by that endpoint."""
-        seen = self.run_cli_recording_requests("--embed-base-url", "https://embed.test/v1")
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            seen = self.run_cli_recording_requests("--embed-base-url", "https://embed.test/v1")
+        self.assertIn("embeddings come from https://embed.test/v1, not the judge endpoint", stderr.getvalue())
         self.assertEqual({row for row in seen if row[1].endswith("/embeddings")},
                          {("embed.test", "/v1/embeddings", None)})
         self.assertEqual({row for row in seen if not row[1].endswith("/embeddings")},
@@ -1163,7 +1166,10 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
 
     def test_overlap_cli_embedding_endpoint_defaults_to_base_url(self):
         """Without the option both request kinds use the one endpoint and its key."""
-        seen = self.run_cli_recording_requests()
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            seen = self.run_cli_recording_requests()
+        self.assertNotIn("not the judge endpoint", stderr.getvalue())
         self.assertEqual({(host, key) for host, _, key in seen}, {("chat.test", "Bearer fixture-key")})
         self.assertEqual(self.cached_providers(), {"https://chat.test/v1"})
 
