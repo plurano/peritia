@@ -120,12 +120,19 @@
              continue
      return "unknown"
  
-@@ -202,8 +205,76 @@
+@@ -202,8 +205,83 @@
      print(f"db: {payload['db_path']}")
  
  
 +class StartupError(Exception):
 +    """The database cannot be migrated or secured, so nothing may be indexed."""
++
++
++def _require_private_files():
++    """Refuse Windows, where chmod sets only the read-only flag and cannot limit who reads the index."""
++    if sys.platform == "win32":
++        raise StartupError("Error: memex does not run on native Windows because it cannot restrict its transcript "
++                           "index to your account there. Run it in WSL and keep the index on the Linux file system.")
 +
 +
 +def _publish_private_copy(conn):
@@ -198,7 +205,7 @@
      legacy_paths = [
          CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
          Path.home() / ".recall.db",     # v0.3-v0.4 location
-@@ -211,37 +282,46 @@
+@@ -211,37 +289,46 @@
      for old_path in legacy_paths:
          if not old_path.exists() or old_path == DB_PATH:
              continue
@@ -273,7 +280,7 @@
  
  
  CJK_CHAR_CLASS = (
-@@ -533,22 +613,44 @@
+@@ -533,22 +620,44 @@
      return " ".join(safe_tokens)
  
  
@@ -330,7 +337,7 @@
      project = None
      slug = None
      earliest_ts = None
-@@ -584,29 +686,10 @@
+@@ -584,29 +693,10 @@
                  if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                      earliest_ts = ts_ms
  
@@ -363,7 +370,7 @@
                  messages.append((role, text))
  
                  # Capture first meaningful user message as summary
-@@ -616,6 +699,16 @@
+@@ -616,6 +706,16 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -380,12 +387,19 @@
  
      if not slug:
          slug = session_id[:12]
-@@ -645,31 +738,64 @@
+@@ -645,31 +745,64 @@
  
  # — Codex session parser ———————————————————————————————————————————————————
  
 -def parse_codex_session(path):
 -    """Parse a Codex JSONL session file, returning (metadata, messages).
+-
+-    Codex sessions live in ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl.
+-    Supports two formats:
+-      - Legacy: flat entries with {role, content, record_type, id, ...}
+-      - Current: wrapped entries with {timestamp, type, payload: {role, content, ...}}
+-    """
+-    session_id = Path(path).stem
 +def _codex_entry(entry, session_id, project):
 +    """Return the updated session ID and project plus any message role and content."""
 +    etype = entry.get("type", "")
@@ -435,13 +449,7 @@
 +                if cwd_match:
 +                    project = normalize_project_path(cwd_match.group(1).strip())
 +    return project
- 
--    Codex sessions live in ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl.
--    Supports two formats:
--      - Legacy: flat entries with {role, content, record_type, id, ...}
--      - Current: wrapped entries with {timestamp, type, payload: {role, content, ...}}
--    """
--    session_id = Path(path).stem
++
 +
 +def _read_codex_messages(path, session_id):
 +    """Collect Codex messages and metadata, allowing entries to override the filename ID."""
@@ -464,7 +472,7 @@
      try:
          with open(path, "r", encoding="utf-8", errors="replace") as f:
              for line in f:
-@@ -692,48 +818,7 @@
+@@ -692,48 +825,7 @@
                      if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                          earliest_ts = ts_ms
  
@@ -514,7 +522,7 @@
  
                  # Only index user and assistant messages (skip developer/system)
                  if role not in ("user", "assistant"):
-@@ -756,6 +841,34 @@
+@@ -756,6 +848,34 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -549,7 +557,7 @@
  
      if not slug:
          short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
-@@ -775,24 +888,11 @@
+@@ -775,24 +895,11 @@
      return metadata, messages
  
  
@@ -579,7 +587,7 @@
  
  
  _PRUNE_INTERVAL_SECONDS = 3600  # rate-limit orphan pruning to once per hour
-@@ -893,17 +993,10 @@
+@@ -893,17 +1000,10 @@
      return files
  
  
@@ -600,7 +608,7 @@
          conn.execute("DELETE FROM dir_checkpoints")
  
      orphaned = 0
-@@ -923,9 +1016,13 @@
+@@ -923,9 +1023,13 @@
      sources.extend(_collect_files_with_dir_checkpoint(conn, CLAUDE_PROJECTS_DIR, "claude", force))
      sources.extend(_collect_files_with_dir_checkpoint(conn, CODEX_SESSIONS_DIR, "codex", force))
  
@@ -617,7 +625,7 @@
          collected_paths = {fpath for fpath, _ in sources}
          for file_path, (sid, stored_mtime, ts, src) in existing.items():
              if file_path not in collected_paths:
-@@ -935,15 +1032,36 @@
+@@ -935,15 +1039,36 @@
                      continue
                  if current_mtime != stored_mtime:
                      sources.append((file_path, src))
@@ -637,8 +645,8 @@
 +    for session_id in session_ids:
 +        conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
 +        conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-+
  
++
 +def _index_files(conn, force, existing, sources):
 +    """Index nonempty sessions and return the counts of files indexed and skipped."""
      indexed = 0
@@ -654,7 +662,7 @@
              continue
  
          if (
-@@ -955,24 +1073,20 @@
+@@ -955,24 +1080,20 @@
              skipped += 1
              continue
  
@@ -687,7 +695,7 @@
          # Disable FTS5 automerge only when we know we'll write new rows.
          if not wrote_messages:
              conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
-@@ -994,6 +1108,16 @@
+@@ -994,6 +1115,16 @@
          )
  
          indexed += 1
@@ -704,7 +712,7 @@
  
      # Merge all FTS5 segments into one and restore automerge
      if indexed > 0:
-@@ -1009,47 +1133,46 @@
+@@ -1009,47 +1140,46 @@
  
  # — Search —————————————————————————————————————————————————————————————————
  
@@ -731,6 +739,12 @@
 -
 -        def fetch_rows(batch_limit, batch_offset):
 -            return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
+-
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
+-        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +        def fetch_sessions(batch_limit, batch_offset):
 +            """Return sessions in recency order without filtering message text."""
 +            return conn.execute("""
@@ -741,14 +755,9 @@
 +                  AND (? IS NULL OR s.source = ?)
 +                ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
 +            """, params + [batch_limit, batch_offset]).fetchall()
- 
--        def build_result(row):
--            sid, src, fpath, proj, slug, ts, summ = row
--            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
++
 +        return _collect_visible_rows(fetch_sessions, _list_result, limit, offset)
  
--        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
--
 -    # Query-filtered list mode: match text, then sort by recency.
      safe_query = sanitize_fts_query(query)
 -    query_sql = "SELECT s.session_id, s.source, s.file_path, s.project, s.slug, s.timestamp, s.summary FROM sessions s WHERE "
@@ -756,7 +765,7 @@
 -        query_sql += " AND ".join(conds) + " AND "
 -    query_sql += "s.session_id IN (SELECT session_id FROM messages WHERE messages MATCH ?) "
 -    query_sql += "ORDER BY s.timestamp DESC, s.session_id DESC LIMIT ? OFFSET ?"
--
+ 
 -    try:
 -        def fetch_rows(batch_limit, batch_offset):
 -            query_params = params + [safe_query, batch_limit, batch_offset]
@@ -765,8 +774,6 @@
 -        def build_result(row):
 -            sid, src, fpath, proj, slug, ts, summ = row
 -            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
- 
--        results = _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +    def fetch_matches(batch_limit, batch_offset):
 +        """Return sessions matching the full-text query, newest first."""
 +        return conn.execute("""
@@ -778,13 +785,14 @@
 +              AND (? IS NULL OR s.source = ?)
 +            ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
 +        """, [safe_query] + params + [batch_limit, batch_offset]).fetchall()
-+
+ 
+-        results = _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +    try:
 +        results = _collect_visible_rows(fetch_matches, _list_result, limit, offset)
      except sqlite3.OperationalError as e:
          print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
          return search_like_fallback(
-@@ -1069,55 +1192,57 @@
+@@ -1069,55 +1199,57 @@
              source=source,
              limit=limit,
              include_subagents=include_subagents,
@@ -871,7 +879,7 @@
  
      results = []
      now_ms = time.time() * 1000
-@@ -1136,50 +1261,22 @@
+@@ -1136,50 +1268,22 @@
          blended_rank = -RECENCY_WEIGHT * recency_boost
          results.append(SearchResult(session_id, src, file_path, project_value, slug, timestamp, excerpt, blended_rank, summary or ""))
  
@@ -926,7 +934,7 @@
      results = []
      now_ms = time.time() * 1000
      for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
-@@ -1196,25 +1293,13 @@
+@@ -1196,25 +1300,13 @@
      return _filter_deleted(results)[offset:offset + limit]
  
  
@@ -955,7 +963,7 @@
  
      # Over-fetch candidates so recency re-ranking can surface recent results
      # that pure BM25 might have ranked just outside the cutoff.
-@@ -1223,41 +1308,30 @@
+@@ -1223,41 +1315,30 @@
  
      # First find best-ranking session_ids.
      # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
@@ -1013,7 +1021,7 @@
      ).fetchall()
      meta_map = {row[0]: row[1:] for row in meta_rows}
  
-@@ -1288,6 +1362,35 @@
+@@ -1288,6 +1369,35 @@
      # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
      candidates.sort(key=lambda c: c[2])
      page = candidates[offset:offset + limit]
@@ -1049,7 +1057,7 @@
  
      # Second pass: fetch snippets only for the final result page.
      results = []
-@@ -1356,35 +1459,16 @@
+@@ -1356,35 +1466,16 @@
      return suggestions
  
  
@@ -1092,7 +1100,7 @@
      db_exists = DB_PATH.exists()
      db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
      wal_path = Path(str(DB_PATH) + "-wal")
-@@ -1412,6 +1496,35 @@
+@@ -1412,6 +1503,35 @@
          warnings.append("Neither Claude nor Codex session directory exists.")
      if total_sessions == 0:
          warnings.append("Index is empty. Run a search/list once to trigger indexing.")
@@ -1128,7 +1136,7 @@
  
      payload = {
          "name": SKILL_NAME,
-@@ -1523,7 +1636,8 @@
+@@ -1523,7 +1643,8 @@
              print(f"  - {suggestion}")
  
  
@@ -1138,7 +1146,7 @@
      parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
      parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
      parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
-@@ -1551,43 +1665,162 @@
+@@ -1551,43 +1672,163 @@
      if args.fix and not args.doctor:
          parser.error("--fix requires --doctor")
      if args.version:
@@ -1294,6 +1302,7 @@
      inc_sub = args.include_subagents
      show_summary = not args.no_summary
  
++    _require_private_files()
      migrate_db_location()
 -    new_db = not DB_PATH.exists()
 -    conn = None
@@ -1322,7 +1331,7 @@
          if args.doctor:
              payload = build_doctor_payload(conn)
              if args.fix:
-@@ -1612,123 +1845,18 @@
+@@ -1612,123 +1853,18 @@
          if orphaned > 0:
              print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
  

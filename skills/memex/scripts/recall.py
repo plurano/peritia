@@ -209,6 +209,13 @@ class StartupError(Exception):
     """The database cannot be migrated or secured, so nothing may be indexed."""
 
 
+def _require_private_files():
+    """Refuse Windows, where chmod sets only the read-only flag and cannot limit who reads the index."""
+    if sys.platform == "win32":
+        raise StartupError("Error: memex does not run on native Windows because it cannot restrict its transcript "
+                           "index to your account there. Run it in WSL and keep the index on the Linux file system.")
+
+
 def _publish_private_copy(conn):
     """Upgrade a private 0600 copy before publishing it, returning False if another database won the race.
 
@@ -1814,6 +1821,7 @@ def main():
     inc_sub = args.include_subagents
     show_summary = not args.no_summary
 
+    _require_private_files()
     migrate_db_location()
     try:
         conn = _open_db()

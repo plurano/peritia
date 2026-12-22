@@ -65,6 +65,8 @@ from licence_text import (
     MAX_LICENCE_BYTES,
     unreviewed_licence_notices,
 )
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 MAX_FILES = 200
 MAX_BYTES = 2 * 1024 * 1024
@@ -681,15 +683,53 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
 
 NAME_END = r'[\w.+-]'  # a character that continues a file or folder name
 REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
-# A Markdown link to the web, label included, or a bare web address.
-WEB_REFERENCE = re.compile(rf'\[[^\[\]]*\]\(\s*<?https?://[^()]*\)|https?://[^{REFERENCE_DELIMITERS}]*')
+WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*', re.IGNORECASE)
+# Without text_join, an escaped character keeps its backslash, which can be a Windows path separator.
+MARKDOWN = MarkdownIt('commonmark', {'maxNesting': 100}).disable('text_join')
+
+
+def inline_source(tokens: list[Token]) -> str:
+    """Rebuild inline Markdown without its web links and images, labels included."""
+    parts: list[str] = []
+    in_web_link = False
+    for token in tokens:
+        if token.type == 'link_close':
+            in_web_link = False
+        if in_web_link:
+            continue
+        if token.type in ('link_open', 'image'):
+            target = str(token.attrGet('href') or token.attrGet('src') or '')
+            is_web = WEB_ADDRESS.match(target) is not None
+            in_web_link = is_web and token.type == 'link_open'
+            parts.append(' ' if is_web else f' ({urllib.parse.unquote(target)} "{token.attrGet("title") or ""}") ')
+            parts.append('' if is_web else token.content)
+        elif token.type in ('softbreak', 'hardbreak'):
+            parts.append('\n')
+        elif token.type == 'code_inline':
+            parts.append(f'`{token.content}`')
+        elif token.type == 'text_special' and token.info == 'escape':
+            parts.append(token.markup)
+        else:  # Emphasis marks can be part of a name such as __init__.py.
+            parts.append(token.content or token.markup)
+    return ''.join(parts)
+
+
+def without_web_links(text: str) -> str:
+    """Keep the text, code and local links of a Markdown document, but no link to the web."""
+    env: dict = {}
+    parts: list[str] = []
+    for token in MARKDOWN.parse(text, env):
+        parts.append(inline_source(token.children or []) if token.type == 'inline' else f'{token.info} {token.content}')
+    parts.extend(urllib.parse.unquote(link['href']) for link in env.get('references', {}).values())
+    return WEB_ADDRESS.sub(' ', '\n'.join(parts))
 
 
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names its own copy of the file, which a link to the web does not."""
-    text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
+    text = document.read_text(encoding='utf-8', errors='replace')
     if '://' in text:
-        text = WEB_REFERENCE.sub(' ', text)
+        text = without_web_links(text)
+    text = text.replace('\\', '/')
     parts = Path(rel).parts
     wanted, name = parts[:-1], parts[-1]
     delimiters = re.compile(rf'[{REFERENCE_DELIMITERS}]')

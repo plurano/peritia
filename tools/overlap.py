@@ -680,7 +680,7 @@ def build_groups(
     overlap_rows: list[dict[str, str]],
     all_items: list[Item],
 ) -> list[dict[str, Any]]:
-    """Computes connected components over same_use=true pairs."""
+    """Compute connected components over same_use=true pairs, refusing more than MAX_GROUPS."""
     items_by_id = {item.item_id: item for item in all_items}
     graph: dict[str, set[str]] = defaultdict(set)
     edges: set[tuple[str, str]] = set()
@@ -697,10 +697,11 @@ def build_groups(
                 edges.add((min(a, b), max(a, b)))
 
     components = _connected_components(graph)
+    if len(components) > MAX_GROUPS:
+        raise ValueError(f"{len(components)} overlap groups exceed the limit of {MAX_GROUPS}. "
+                         "No groups were published; use --limit to process fewer candidates.")
     groups: list[dict[str, Any]] = []
     for i, comp in enumerate(components, 1):
-        if i > MAX_GROUPS:
-            break
         members_sorted = sorted(comp)
         comp_set = set(comp)
         comp_edges = sorted(f"{u}|{v}" for u, v in edges if u in comp_set and v in comp_set)

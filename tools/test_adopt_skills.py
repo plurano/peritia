@@ -2202,10 +2202,35 @@ class AdoptionTests(unittest.TestCase):
                                (link.replace('Guide', 'guide.md') + ' and guide.md', True),
                                ('[reference/guide.md](<https://github.com/owner/repo> "guide.md")', False),
                                ('[reference/guide.md] (https://github.com/owner/repo)', True),
+                               ('[see [reference/guide.md]](https://example.org/x)', False),
+                               ('[reference/guide.md](https://example.org/x (title))', False),
+                               ('[reference/guide.md](https://example.org/x_(y))', False),
+                               ('[`reference/guide.md`](HTTPS://example.org/x)', False),
+                               ('[reference/guide.md][up]\n\n[up]: https://example.org/x', False),
+                               ('![reference/guide.md](https://example.org/x.png)', False),
+                               ('Link `[label](https://example.org`, read `reference/guide.md`, append `)`.', True),
+                               ('`[reference/guide.md](https://example.org/x)`', True),
+                               ('```sh\ncat reference/guide.md # https://example.org/x\n```', True),
+                               ('    cat reference/guide.md\n\nhttps://example.org/x', True),
+                               ('<https://example.org/x> and <b>reference/guide.md</b>', True),
+                               ('https://example.org/x\n\n[Guide][g]\n\n[g]: reference/guide.md', True),
+                               ('https://example.org/x\n\n[unused]: reference/guide.md', True),
+                               ('https://example.org/x ![Guide](reference/guide.md)', True),
+                               ('https://example.org/x and reference\\guide.md', True),
                                ('[Guide](reference/guide.md)', True), ('file://reference/guide.md', True)):
             with self.subTest(text=text):
                 document.write_text(text, encoding='utf-8')
                 self.assertEqual(adopt.names_file(document, 'reference/guide.md'), expected)
+
+    def test_names_file_keeps_names_beside_a_web_link(self):
+        """Markdown parsing must not alter names that contain markup characters or spaces."""
+        document = self.root / 'SKILL.md'
+        for text, rel in (('Run scripts/__init__.py', 'scripts/__init__.py'), ('Run scripts\\_x.py', 'scripts/_x.py'),
+                          ('[x](<scripts/a b.py>)', 'scripts/a b.py'), ('**scripts/run.py**', 'scripts/run.py'),
+                          ('> - scripts/run.py', 'scripts/run.py'), ('| a | scripts/run.py |', 'scripts/run.py')):
+            with self.subTest(text=text):
+                document.write_text(f'{text}\n\n[upstream](https://example.org/x)\n', encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, rel))
 
     def test_names_file_at_start_of_text(self):
         """A bare file name needs no preceding delimiter."""

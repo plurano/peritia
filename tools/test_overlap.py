@@ -1494,6 +1494,15 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         self.assertEqual(groups[1]["group_id"], "2")
         self.assertEqual(groups[1]["members"], "y,z")
 
+    def test_group_overflow_is_refused(self):
+        """A dropped group would look reviewed downstream, so refuse to build a partial list."""
+        items = [overlap.Item(name, name, name, name) for name in "abcd"]
+        rows = [{"a": "a", "b": "b", "same_use": "true"}, {"a": "c", "b": "d", "same_use": "true"}]
+        with patch.object(overlap, "MAX_GROUPS", 2):
+            self.assertEqual(len(overlap.build_groups(rows, items)), 2)
+        with patch.object(overlap, "MAX_GROUPS", 1), self.assertRaisesRegex(ValueError, "2 overlap groups"):
+            overlap.build_groups(rows, items)
+
 
 class OverlapEmbeddingAndCacheTests(unittest.TestCase):
     def test_git_blob_id_matches_git_at_chunk_boundaries(self):

@@ -1183,6 +1183,17 @@ class TestDatabaseFiles(unittest.TestCase):
             recall.main()
             index.assert_called_once()
 
+    def test_windows_stops_before_touching_a_database(self):
+        """Refuse native Windows without creating, moving or indexing a database."""
+        with patch.object(recall.sys, "platform", "win32"), \
+             patch.object(recall, "migrate_db_location") as migrate, \
+             patch.object(recall, "index_sessions") as index:
+            self.assertEqual(recall.cli(), 1)
+        self.assertIn("native Windows", self.stderr.getvalue())
+        self.assertFalse(self.db.exists())
+        migrate.assert_not_called()
+        index.assert_not_called()
+
     def test_chmod_failure_stops_indexing(self):
         """Report permission failures and never pass transcripts to SQLite."""
         with patch.object(os, "chmod", side_effect=OSError("denied")), \
