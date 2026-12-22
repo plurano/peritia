@@ -246,8 +246,12 @@ class AdoptionTests(unittest.TestCase):
                 cand_fields.append(key)
         tsv(self.base / 'candidates.tsv', cand_fields, self.candidates)
         tsv(self.base / 'census.tsv', ['source', 'path', 'pin'], self.census)
-        group_fields = ['group_id', 'members'] if any('group_id' in g for g in self.groups) else ['members']
-        tsv(self.base / 'groups.tsv', group_fields, self.groups)
+        if include_grouped:
+            endpoints = overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER)
+            overlap._write_overlap_generation(self.base / 'groups.tsv', self.groups, [], endpoints)
+        else:
+            group_fields = ['group_id', 'members'] if any('group_id' in g for g in self.groups) else ['members']
+            tsv(self.base / 'groups.tsv', group_fields, self.groups)
         return adopt.run(self.base / 'candidates.tsv', self.base / 'groups.tsv', self.base / 'census.tsv',
                          self.checkouts, self.root, apply=apply,
                          reader=self.reader if reader is None else reader, gate=gate,
@@ -317,7 +321,7 @@ class AdoptionTests(unittest.TestCase):
         groups = self.base / 'groups.tsv'
         tsv(candidates, CANDIDATE_FIELDS, [])
         tsv(census_path, ['source', 'path', 'pin'], [])
-        overlap._write_overlap_generation(groups, [], [])
+        overlap._write_overlap_generation(groups, [], [], overlap.OverlapEndpoints())
         self.assertEqual(adopt.inputs(candidates, groups, census_path)[4], [])
         pairs = overlap._current_pairs_path(groups)
         pairs.write_bytes(pairs.read_bytes() + b'\n')
@@ -1617,11 +1621,13 @@ class AdoptionTests(unittest.TestCase):
                 path = self.checkouts / source.replace('/', '__') / 'SKILL.md'
                 path.write_text(f'---\nname: {name}\ndescription: {desc}\n---\n', encoding='utf-8')
             cache = self.embedding_cache({'one/repo': [1, 0], 'two/repo': vector})
-            for judge, expected in ((None, local_copy), ('https://judge.test', local_copy),
-                                    (EMBED_PROVIDER + '/', not local_copy)):
+            for judge, expected in (('', local_copy), ('https://judge.test', local_copy),
+                                    (EMBED_PROVIDER, not local_copy)):
                 with self.subTest(judge=judge, descriptions=descriptions):
-                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, judge, EMBED_PROVIDER, None, True)
-                    result = adopt.resolve_copies(groups, self.checkouts, self.root, {}, self.candidates, ranks, inputs)
+                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+                    endpoints = overlap.OverlapEndpoints(judge, EMBED_PROVIDER)
+                    result = adopt.resolve_copies(groups, self.checkouts, self.root, {}, self.candidates, ranks,
+                                                  inputs, endpoints=endpoints)
                     self.assertEqual(result, {copy: f'copy-of:{original}'} if expected else {})
 
     def test_group_adopts_original_and_refuses_composio_copy(self):

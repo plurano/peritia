@@ -621,13 +621,53 @@ class OverlapResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"python3 tools/overlap\.py run"):
             overlap.summary(self.out, self.groups)
 
+    def test_manifest_records_only_provider_ids(self):
+        """Publish both canonical endpoint IDs without URL user information."""
+        self.run_overlap(provider="https://user@judge.test/v1/", embed_provider="https://user@embed.test/")
+        manifest = json.loads(overlap._generation_path(self.groups).read_text())
+        self.assertEqual(set(manifest), {"version", "groups_sha256", "pairs_sha256",
+                                         "judge_endpoint", "embed_endpoint"})
+        self.assertEqual(manifest["version"], 2)
+        self.assertEqual(manifest["judge_endpoint"], "https://judge.test/v1")
+        self.assertEqual(manifest["embed_endpoint"], "https://embed.test")
+
+    def test_manifest_rejects_endpoint_edits(self):
+        """Reject a changed endpoint even when the new value is a valid provider ID."""
+        self.run_overlap(provider="https://judge.test", embed_provider="https://embed.test")
+        path = overlap._generation_path(self.groups)
+        valid = json.loads(path.read_text())
+        for field in ("judge_endpoint", "embed_endpoint"):
+            for record in (valid | {field: "https://other.test"}, valid | {field: 1},
+                           {k: v for k, v in valid.items() if k != field}, valid | {field + "_extra": ""}):
+                with self.subTest(field=field, record=record):
+                    path.write_text(json.dumps(record))
+                    with self.assertRaisesRegex(ValueError, "overlap generation"):
+                        overlap.summary(self.out, self.groups)
+
+    def test_manifest_rejects_duplicate_keys_and_oversize(self):
+        """A last-key-wins parser or unbounded read must not accept ambiguous input."""
+        self.run_overlap()
+        path = overlap._generation_path(self.groups)
+        valid = path.read_text()
+        for invalid in ('{"version": 0,' + valid[1:], valid + " " * overlap.MAX_MANIFEST_BYTES):
+            with self.subTest(length=len(invalid)), self.assertRaisesRegex(ValueError, "overlap generation"):
+                path.write_text(invalid)
+                overlap.summary(self.out, self.groups)
+
+    def test_oversize_endpoints_cannot_publish_an_unreadable_manifest(self):
+        """Leave the previous generation readable when endpoint IDs exceed the size limit."""
+        self.run_overlap()
+        with self.assertRaisesRegex(ValueError, "manifest exceeds size limit"):
+            self.run_overlap(provider="https://judge.test/" + "x" * overlap.MAX_MANIFEST_BYTES, same_use=False)
+        self.assertIn("groups: 1", overlap.summary(self.out, self.groups))
+
     def test_generation_manifest_version_rejects_bool_and_non_int(self):
         """Accept integer manifest version and reject Boolean, float and string values."""
         self.run_overlap()
         manifest = overlap._generation_path(self.groups)
         valid = json.loads(manifest.read_text(encoding="utf-8"))
         self.assertIn("groups: 1", overlap.summary(self.out, self.groups))
-        for bad_version in (True, False, "1", 1.0, None):
+        for bad_version in (True, False, "1", 1.0, "2", 2.0, None):
             with self.subTest(version=bad_version):
                 manifest.write_text(json.dumps(valid | {"version": bad_version}) + "\n", encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, r"python3 tools/overlap\.py run"):
@@ -756,7 +796,7 @@ class OverlapResumeTests(unittest.TestCase):
         self.assertIn("groups: 1", overlap.summary(self.out, self.groups, self.candidates))
         self.assertIn("groups: 0", overlap.summary(self.folder / "overlap-csv.tsv", groups_csv, self.candidates))
         self.assertEqual(len(judge_groups.load_groups(self.groups)), 1)
-        self.assertEqual(len(adopt_skills._read_group_rows(groups_csv)), 0)
+        self.assertEqual(len(adopt_skills._read_group_rows(groups_csv)[0]), 0)
 
         legacy_manifest = self.folder / "groups.generation.json"
         tsv_manifest.replace(legacy_manifest)
@@ -814,6 +854,97 @@ class OverlapResumeTests(unittest.TestCase):
         legacy_manifest.unlink()
         self.groups.write_bytes(saved_groups)
         self.assertIn("groups: 1", overlap.summary(legacy_overlap, self.groups, self.candidates))
+
+
+class GenerationCopyTests(unittest.TestCase):
+    """Compare both public consumers on the same pair with conflicting copy evidence."""
+
+    endpoint = "https://embed.test/v1"
+    other = "https://other.test/v1"
+
+    def setUp(self):
+        """Give two ranked, same-name skills different descriptions and identical vectors."""
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.groups = self.root / "groups.tsv"
+        self.cache = self.root / "cache.json"
+        self.checkouts = self.root / "checkouts"
+        self.tasks = write_skill_file(self.root, "tasks.json", '{"version": 1, "classes": {}}')
+        # Stop surviving candidates before staging a Git checkout.
+        self.census = write_skill_file(self.root, "census.tsv", "source\tpath\tpin\n")
+        write_skill_file(self.root, "REUSE.toml", "")
+        write_skill_file(self.root, "CREDITS.md", "")
+        rows = []
+        for source in ("anthropics/skills", "ComposioHQ/awesome-claude-skills"):
+            write_skill_file(self.checkouts, source.replace("/", "__") + "/SKILL.md",
+                             f"---\nname: demo\ndescription: Read {source}\n---\n")
+            rows.append(dict(source=source, path="SKILL.md", skill_name="demo", blob_id=source, verdict="candidate"))
+        self.candidates = write_candidates(self.root, rows)
+        self.original, self.copy = [adopt_skills.candidate_id(row) for row in rows]
+
+    def generate(self, judge):
+        """Publish a group and its matching cache using offline model responses."""
+        overlap.run(self.candidates, self.checkouts, self.root / "skills", self.root / "overlap.tsv",
+                    self.groups, lambda texts: [[1, 0] for _ in texts], lambda _: {"same_use": True, "reason": "demo"},
+                    "judge", cache_path=self.cache, embed_model="embed", provider=judge, embed_provider=self.endpoint)
+
+    def check_consumers(self, judge, inherited, selected, *, expect_copy):
+        """Check exact copy mappings and ensure remaining candidates reach the census check."""
+        row, = judge_groups.run(
+            self.groups, self.tasks, self.checkouts, self.root / "skills", self.root / "verdicts.tsv",
+            self.root / "trials.jsonl", self.candidates, chat_fn=self.fail, judge_fn=self.fail,
+            cache_path=self.cache, embed_model="embed", base_url=judge, embed_base_url=selected,
+        )
+        with patch.dict(os.environ, {"PERITIA_LLM_BASE_URL": inherited}):
+            reports, _ = adopt_skills.run(self.candidates, self.groups, self.census, self.checkouts, self.root,
+                                          include_grouped=True, cache=self.cache, embed_model="embed",
+                                          embed_base_url=selected)
+        expected = {self.copy: f"copy-of:{self.original}"} if expect_copy else {}
+        self.assertEqual(json.loads(row["copies"]), expected)
+        self.assertEqual({r["candidate"]: r["reason"] for r in reports},
+                         {m: expected.get(m, "candidate-not-in-census") for m in (self.original, self.copy)})
+
+    def test_split_generation_ignores_inherited_shared_judge(self):
+        """An inherited judge matching the embedder cannot enable vector copies."""
+        self.generate(self.other)
+        self.check_consumers(self.other, self.endpoint, self.endpoint, expect_copy=False)
+        self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
+
+    def test_shared_generation_needs_no_adoption_judge(self):
+        """The producer's shared endpoint survives absent or different consumer judges."""
+        self.generate(self.endpoint)
+        self.check_consumers(self.endpoint, "", self.endpoint + "/", expect_copy=True)
+        self.check_consumers(self.other, self.other, self.endpoint, expect_copy=True)
+
+    def test_other_selected_embedding_endpoint_uses_descriptions(self):
+        """A different cache namespace cannot inherit the recorded copy policy."""
+        self.generate(self.endpoint)
+        overlap.get_embeddings(overlap.load_candidates(self.candidates, self.checkouts),
+                               lambda texts: [[1, 0] for _ in texts], self.cache, model="embed", provider=self.other)
+        self.check_consumers(self.other, self.other, self.other, expect_copy=False)
+
+    def test_unknown_producer_judge_uses_descriptions(self):
+        """A known embedding endpoint alone cannot authorize vector copies."""
+        self.generate("")
+        self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
+
+    def test_version_one_uses_descriptions_under_either_name(self):
+        """A verified v1 generation has no evidence of shared endpoints."""
+        self.generate(self.endpoint)
+        path = overlap._generation_path(self.groups)
+        with self.groups.open(newline="") as handle:
+            row, = csv.DictReader(handle, delimiter="\t")
+        row[overlap.GENERATION_FIELD] = "1"
+        with self.groups.open("wb") as handle:
+            input_identity.write_tsv(handle.write, list(row), [row])
+        path.write_text(json.dumps({"version": 1, "groups_sha256": input_identity.file_sha256(self.groups),
+                                    "pairs_sha256": input_identity.file_sha256(overlap._current_pairs_path(self.groups))}))
+        for name in (path, overlap._legacy_generation_path(self.groups)):
+            with self.subTest(name=name):
+                if name != path:
+                    path.rename(name)
+                self.check_consumers(self.endpoint, self.endpoint, self.endpoint, expect_copy=False)
 
 
 class OverlapEmbeddingIdentityTests(unittest.TestCase):
@@ -943,7 +1074,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         self.assertEqual(vectors, {items[0].item_id: [1.0, 0.0], items[1].item_id: [0.0, 1.0]})
         self.assertEqual([pair.cosine for pair in overlap.find_candidate_pairs(items, items, vectors)], [0.0])
         by_id = {item.item_id: item for item in items}
-        self.assertEqual(judge_groups.collapse_copies(list(by_id), by_id, {}, vectors, {a: 1, b: 2}),
+        self.assertEqual(judge_groups.collapse_copies(list(by_id), by_id, {}, vectors, {a: 1, b: 2}, use_vectors=True),
                          (list(by_id), {}))
 
     def test_blob_keyed_version_two_cache_reuses_exact_text(self):
@@ -1240,6 +1371,11 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         next(iter(data["namespaces"].values()))["vectors"][key]["vector"] = {"bad": True}
         self.cache.write_text(json.dumps(data))
 
+    def empty_adoption_inputs(self):
+        """Isolate cache lookup from the adoption tables."""
+        empty = ([], {}, {}, {}, [], {}, [], overlap.OverlapEndpoints())
+        return patch.object(adopt_skills, "inputs", return_value=empty)
+
     def test_adoption_cli_reports_malformed_cached_vector(self):
         """Use the separate embedding endpoint and report malformed data without a traceback."""
         self.write_damaged_cache()
@@ -1248,8 +1384,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
                 "--include-grouped", "--cache", str(self.cache), "--base-url", "https://chat.test/v1",
                 "--embed-base-url", "https://embed.test/v1", "--embed-model", "embed"]
         stderr = io.StringIO()
-        with (patch.object(adopt_skills, "inputs", return_value=([], {}, {}, {}, [], {}, [])),
-              redirect_stderr(stderr)):
+        with self.empty_adoption_inputs(), redirect_stderr(stderr):
             self.assertEqual(adopt_skills.main(args), 1)
         self.assertIn(str(self.cache), stderr.getvalue())
         self.assertIn(text_sha256(overlap.make_embed_text(self.item)), stderr.getvalue())
@@ -1262,7 +1397,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         for cache in (self.cache, None, self.cache.with_name("missing.json")):
             with (self.subTest(cache=cache),
                   self.assertRaisesRegex(ValueError, r"python3 tools/overlap\.py run --cache .* --embed-model embed"),
-                  patch.object(adopt_skills, "inputs", return_value=([], {}, {}, {}, [], {}, []))):
+                  self.empty_adoption_inputs()):
                 adopt_skills.run(None, None, None, self.cache.parent, self.cache.parent, include_grouped=True,
                                  cache=cache, embed_model="embed", embed_base_url="https://embed.test/v1")
 
@@ -1272,7 +1407,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         (root / "REUSE.toml").write_text("")
         (root / "CREDITS.md").write_text("")
         overlap.get_embeddings([self.item], self.embed, self.cache, model="embed", provider="https://embed.test/v1")
-        with (patch.object(adopt_skills, "inputs", return_value=([], {}, {}, {}, [], {}, [])),
+        with (self.empty_adoption_inputs(),
               patch.dict(os.environ, {"PERITIA_LLM_BASE_URL": "https://embed.test/v1",
                                       "PERITIA_LLM_EMBED_MODEL": ""})):
             self.assertEqual(adopt_skills.run(None, None, None, root, root, cache=self.cache)[0], [])
@@ -1290,7 +1425,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         (root / "CREDITS.md").write_text("")
         args = ["--candidates", "unused", "--groups", "unused", "--census", "unused",
                 "--checkouts", str(root), "--root", str(root)]
-        with (patch.object(adopt_skills, "inputs", return_value=([], {}, {}, {}, [], {}, [])),
+        with (self.empty_adoption_inputs(),
               patch.dict(os.environ, {"PERITIA_LLM_BASE_URL": "invalid"}),
               patch("sys.stdout", new_callable=io.StringIO)):
             self.assertEqual(adopt_skills.run(None, None, None, root, root)[0], [])
@@ -1504,7 +1639,7 @@ class OverlapSummaryTests(unittest.TestCase):
             ]
             out_overlap = tmp / "overlap.tsv"
             out_groups = tmp / "groups.tsv"
-            overlap._write_overlap_generation(out_groups, groups, pairs)
+            overlap._write_overlap_generation(out_groups, groups, pairs, overlap.OverlapEndpoints())
 
             with chdir(tmp):
                 implicit = overlap.summary(out_overlap, out_groups, cand_tsv, skills_dir=None)

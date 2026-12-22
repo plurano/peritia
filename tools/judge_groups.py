@@ -50,6 +50,7 @@ from input_identity import (
 from llm_client import LLMClient, structured_request_parameters
 from overlap import (
     Item,
+    OverlapEndpoints,
     cosine_similarity,
     load_candidates,
     load_embeddings,
@@ -115,12 +116,6 @@ def primary_class(members: list[str], member_funcs: dict[str, set[str]]) -> str:
     return max(eligible, key=lambda fn: counts[fn]) if eligible else ""
 
 
-def copy_vectors_allowed(judge_endpoint: str, embed_endpoint: str) -> bool:
-    """Only a known judge endpoint can supply vector evidence for copies."""
-    judge = provider_id(judge_endpoint)
-    return bool(judge) and judge == provider_id(embed_endpoint)
-
-
 def _copy_description(item: Item) -> str:
     """Compare the parsed description before truncation for model input."""
     text = unicodedata.normalize("NFKC", item.full_description or item.description)
@@ -166,7 +161,7 @@ def _copy_original(
 
 def collapse_copies(
     members: list[str], items: dict[str, Item], metadata: dict[str, dict[str, str]],
-    embeddings: dict[str, list[float]], ranks: dict[str, int], *, use_vectors: bool = True,
+    embeddings: dict[str, list[float]], ranks: dict[str, int], *, use_vectors: bool,
 ) -> tuple[list[str], dict[str, str]]:
     """Resolve copy chains to one upstream; leave conflicts and cycles for evaluation."""
     targets: dict[str, set[str]] = {m: set() for m in members}
@@ -325,11 +320,16 @@ def grade_answer(
 
 def load_groups(groups_tsv: Path) -> list[dict[str, Any]]:
     """Load groups and reject duplicate group/member trial input IDs."""
+    return _load_groups_with_endpoints(groups_tsv)[0]
+
+
+def _load_groups_with_endpoints(groups_tsv: Path) -> tuple[list[dict[str, Any]], OverlapEndpoints]:
+    """Keep the groups and their verified endpoint IDs from one read."""
     groups: list[dict[str, Any]] = []
     seen_members: set[tuple[str, str]] = set()
-    with open_overlap_generation(groups_tsv) as (handle, _):
+    with open_overlap_generation(groups_tsv) as (handle, _, endpoints):
         if handle is None:
-            return groups
+            return groups, endpoints
         for row in csv.DictReader(handle, delimiter="\t"):
             group_id = row.get("group_id", "")
             members = [m.strip() for m in row.get("members", "").split(",") if m.strip()]
@@ -344,7 +344,7 @@ def load_groups(groups_tsv: Path) -> list[dict[str, Any]]:
                 "edges": row.get("edges", ""),
                 "has_existing": row.get("has_existing", "false") == "true",
             })
-    return groups
+    return groups, endpoints
 
 
 TrialSlot = tuple[str, str, str, int]
@@ -736,7 +736,7 @@ def run(
         if k < 1:
             raise ValueError("k must be positive")
         base_url, embed_base_url = resolve_base_urls(base_url, embed_base_url)
-        groups = load_groups(groups_tsv)
+        groups, endpoints = _load_groups_with_endpoints(groups_tsv)
         if limit is not None:
             groups = groups[:limit]
 
@@ -751,7 +751,7 @@ def run(
         items = {item.item_id: item for item in candidates + load_existing_skills(skills_dir)}
 
         provider = provider_id(base_url)
-        use_vectors = copy_vectors_allowed(base_url, embed_base_url)
+        use_vectors = endpoints.copy_vectors_allowed(embed_base_url)
         embeddings = load_embeddings(cache_path, list(items.values()),
                                      embed_model or os.environ.get("PERITIA_LLM_EMBED_MODEL", ""),
                                      embed_base_url, embed_dims)

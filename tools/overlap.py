@@ -37,6 +37,7 @@ from git_blob import _hash_git_blob, git_blob_id
 from input_identity import (
     TSV_DELIMITER,
     bounded_history,
+    canonical_json,
     digest_file,
     file_sha256,
     fingerprint,
@@ -75,7 +76,7 @@ DEFAULT_BASE_URL = os.environ.get("PERITIA_LLM_BASE_URL")
 OVERLAP_FIELDS = ["a", "b", "cosine", "rank", "name_match", "same_use", "reason", "model",
                   "blob_a", "blob_b", "judge_fp"]
 GROUPS_FIELDS = ["group_id", "members", "edges", "has_existing"]
-GENERATION_VERSION = 1
+GENERATION_VERSION = 2
 GENERATION_FIELD = "generation_version"
 MAX_MANIFEST_BYTES = 4096
 
@@ -816,7 +817,7 @@ def summary(
     effective_skills_dir = skills_dir or Path("skills")
     num_candidates, candidate_ids = _load_summary_candidates(candidates_path, limit)
     valid_ids = _build_valid_ids(candidate_ids, effective_skills_dir)
-    with open_overlap_generation(groups_path, overlap_path) as (groups, pairs):
+    with open_overlap_generation(groups_path, overlap_path) as (groups, pairs, _):
         num_groups, num_existing, grouped_members = _count_groups(groups, valid_ids, effective_skills_dir)
         pair_path = Path(pairs.name) if pairs is not None else overlap_path
         judgments = _read_done_pairs(pair_path, pairs) if pairs is not None else {}
@@ -903,9 +904,23 @@ def _select_manifest(manifest: Path, groups_path: Path) -> Path:
     return legacy if legacy.exists() else manifest
 
 
-def _generation(groups_sha: str, pairs_sha: str) -> dict:
-    """Bind published groups and pairs to the same versioned manifest."""
-    return {"version": GENERATION_VERSION, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}
+@dataclass(frozen=True)
+class OverlapEndpoints:
+    """Provider IDs recorded by overlap, empty for an unknown generation."""
+
+    judge_endpoint: str = ""
+    embed_endpoint: str = ""
+
+    def copy_vectors_allowed(self, selected_embed: str) -> bool:
+        """Use vectors only from the shared endpoint that produced this generation."""
+        return bool(self.embed_endpoint) and self.judge_endpoint == self.embed_endpoint == provider_id(selected_embed)
+
+
+def _generation(groups_sha: str, pairs_sha: str, endpoints: OverlapEndpoints) -> dict:
+    """Bind both provider IDs to the groups digest so a manifest-only edit fails verification."""
+    ids = {"judge_endpoint": endpoints.judge_endpoint, "embed_endpoint": endpoints.embed_endpoint}
+    bound_sha = text_sha256(canonical_json({"groups_sha256": groups_sha, **ids}))
+    return {"version": GENERATION_VERSION, "groups_sha256": bound_sha, "pairs_sha256": pairs_sha, **ids}
 
 
 def _open_optional(path: Path, stack: ExitStack) -> BinaryIO | None:
@@ -925,12 +940,30 @@ def _has_header_field(handle: BinaryIO | None, field: str) -> bool:
     return field in next(csv.reader([header.decode("utf-8")], delimiter=TSV_DELIMITER), [])
 
 
-def _is_version_int(value: Any) -> bool:
-    """Accept plain integer manifest versions and reject Booleans."""
-    return not isinstance(value, bool) and isinstance(value, int)
+def _manifest_object(fields: list[tuple[str, Any]]) -> dict:
+    """Reject duplicate keys before a JSON decoder can discard an endpoint."""
+    record = dict(fields)
+    if len(record) != len(fields):
+        raise ValueError("duplicate generation field")
+    return record
 
 
-def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO | None) -> None:
+def _verified_endpoints(record: Any, groups_sha: str, pairs_sha: str) -> OverlapEndpoints:
+    """Match the exact schema and digests for either supported generation."""
+    if not isinstance(record, dict) or type(record.get("version")) is not int:
+        raise ValueError("invalid generation version")
+    if record == {"version": 1, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}:
+        return OverlapEndpoints()
+    judge, embed = record.get("judge_endpoint"), record.get("embed_endpoint")
+    if not isinstance(judge, str) or not isinstance(embed, str):
+        raise ValueError("invalid generation endpoints")
+    endpoints = OverlapEndpoints(provider_id(judge), provider_id(embed))
+    if record != _generation(groups_sha, pairs_sha, endpoints):
+        raise ValueError("mismatched generation")
+    return endpoints
+
+
+def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO | None) -> OverlapEndpoints:
     """Require both open file snapshots to match their committed manifest."""
     message = f"{manifest}: overlap generation missing or mismatched; rerun with python3 tools/overlap.py run ..."
     if groups is None or pairs is None:
@@ -940,25 +973,25 @@ def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO 
             payload = handle.read(MAX_MANIFEST_BYTES + 1)
         if len(payload) > MAX_MANIFEST_BYTES:
             raise ValueError("generation manifest exceeds size limit")
-        record = json.loads(payload)
+        record = json.loads(payload, object_pairs_hook=_manifest_object)
+        return _verified_endpoints(record, digest_file(groups), digest_file(pairs))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(message) from error
-    if record != _generation(digest_file(groups), digest_file(pairs)) or not _is_version_int(record["version"]):
-        raise ValueError(message)
 
 
 @contextmanager
 def open_overlap_generation(
     groups_path: Path, legacy_overlap: Path | None = None,
-) -> Iterator[tuple[TextIO | None, TextIO | None]]:
-    """Open verified groups and current pairs, allowing pre-fingerprint input."""
+) -> Iterator[tuple[TextIO | None, TextIO | None, OverlapEndpoints]]:
+    """Open verified groups, current pairs and their endpoint IDs, allowing pre-fingerprint input."""
     manifest = _generation_path(groups_path)
     selected = _select_manifest(manifest, groups_path)
+    endpoints = OverlapEndpoints()
     with ExitStack() as stack:
         groups = _open_optional(groups_path, stack)
         pairs = _open_optional(_current_pairs_path(groups_path), stack)
         if pairs is not None or selected.exists() or _has_header_field(groups, GENERATION_FIELD):
-            _verify_generation(selected, groups, pairs)
+            endpoints = _verify_generation(selected, groups, pairs)
         elif legacy_overlap is not None:
             pairs = _open_optional(legacy_overlap, stack)
             if _has_header_field(pairs, "judge_fp"):
@@ -967,10 +1000,13 @@ def open_overlap_generation(
         yield (
             stack.enter_context(io.TextIOWrapper(groups, newline="", encoding="utf-8")) if groups else None,
             stack.enter_context(io.TextIOWrapper(pairs, newline="", encoding="utf-8")) if pairs else None,
+            endpoints,
         )
 
 
-def _write_overlap_generation(groups_path: Path, groups: list[dict], pairs: list[dict]) -> None:
+def _write_overlap_generation(
+    groups_path: Path, groups: list[dict], pairs: list[dict], endpoints: OverlapEndpoints,
+) -> None:
     """Publish both snapshots under a shared lock, committing the manifest last."""
     groups_path.parent.mkdir(parents=True, exist_ok=True)
     pairs_path = _current_pairs_path(groups_path)
@@ -979,7 +1015,9 @@ def _write_overlap_generation(groups_path: Path, groups: list[dict], pairs: list
     groups = [row | {GENERATION_FIELD: GENERATION_VERSION} for row in groups]
     groups_sha = tsv_sha256(fields, groups)
     pairs_sha = tsv_sha256(OVERLAP_FIELDS, pairs)
-    payload = (json.dumps(_generation(groups_sha, pairs_sha), sort_keys=True) + "\n").encode()
+    payload = (json.dumps(_generation(groups_sha, pairs_sha, endpoints), sort_keys=True) + "\n").encode()
+    if len(payload) > MAX_MANIFEST_BYTES:
+        raise ValueError("generation manifest exceeds size limit")
     with output_lock(manifest), ExitStack() as stack:
         groups_changed = groups_sha != file_sha256(groups_path)
         pairs_changed = pairs_sha != file_sha256(pairs_path)
@@ -1063,25 +1101,25 @@ def run(
     which defaults to the judge's provider."""
     overlap_out.parent.mkdir(parents=True, exist_ok=True)
     with output_lock(overlap_out):
-        endpoint = provider_id(provider)
+        embed_endpoint = provider if embed_provider is None else embed_provider
+        endpoints = OverlapEndpoints(provider_id(provider), provider_id(embed_endpoint))
         candidates = load_candidates(candidates_tsv, checkouts)
         if limit is not None:
             candidates = candidates[:limit]
         existing = load_existing_skills(skills_dir)
         all_items = candidates + existing
 
-        embed_endpoint = provider if embed_provider is None else embed_provider
         embeddings = get_embeddings(all_items, embed_fn, cache_path, model=embed_model or "",
-                                    provider=embed_endpoint, embed_dims=embed_dims)
+                                    provider=endpoints.embed_endpoint, embed_dims=embed_dims)
         pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k,
-                                     include_local=provider_id(embed_endpoint) != endpoint)
+                                     include_local=endpoints.embed_endpoint != endpoints.judge_endpoint)
 
-        identity = PairJudgeIdentity(judge_model, endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
+        identity = PairJudgeIdentity(judge_model, endpoints.judge_endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
                                      structured_request_parameters(judge_schema(), PAIR_SCHEMA_NAME))
         current = _judge_pairs(pairs, overlap_out, judge_fn, identity)
 
         groups = build_groups(current, all_items)
-        _write_overlap_generation(groups_out, groups, current)
+        _write_overlap_generation(groups_out, groups, current, endpoints)
         return len(current), len(groups)
 
 

@@ -205,11 +205,12 @@ Overlap resume checks the current skill blobs, judge model, serving endpoint,
 prompts, and effective structured request settings. It appends judgments for
 changed inputs and records failed judgments as unjudged. Each run builds
 `groups.tsv`, writes the current candidate pairs with their current cosine and
-rank to `groups.tsv.pairs.tsv`, and commits both hashes to
-`groups.tsv.generation.json` (readers still accept legacy
-`<stem>.generation.json` for compatibility when `<groups>.generation.json` is
-absent and the hashes match). Consumers copying `groups.tsv` must copy
-`groups.tsv`, `groups.tsv.pairs.tsv`, and `groups.tsv.generation.json` together.
+rank to `groups.tsv.pairs.tsv`, then publishes `groups.tsv.generation.json`.
+This version 2 manifest records `judge_endpoint` and `embed_endpoint` without
+credentials. `groups_sha256` binds both IDs to the groups file digest, and
+`pairs_sha256` covers the pair snapshot. Copy all three files together.
+Readers check the hashes and accept the older `<stem>.generation.json` name
+only when `<groups>.generation.json` is absent.
 A change to k or to the embedding space can drop an edge while its judgment
 stays in `overlap.tsv`.
 `python3 tools/overlap.py summary --overlap overlap.tsv --groups groups.tsv
@@ -232,7 +233,9 @@ also selects each candidate's top k neighbours locally by IDF-weighted token
 cosine on the same text. Ties follow item ID. The reported rank is the best
 from either list, and the cosine always comes from the embeddings. A separate
 endpoint can add pairs and influence the order of semantic-only neighbours.
-It cannot remove local matches or decide copies. If the combined shortlist
+It cannot remove local matches or decide copies. A pair that is alike only in
+meaning, with different wording, still depends on that endpoint to reach the
+judge. If the combined shortlist
 exceeds the pair limit, the run stops before judging. The generation manifest
 checks that the files belong together. It cannot verify the vectors. Review
 `groups.tsv.pairs.tsv` and the `copies` column before you adopt.
@@ -249,11 +252,15 @@ vectors in a selected namespace fail with the cache path and entry key.
 --model <name> --judge-model <name>`
 collapses cross-source near-copies before any model call. A front-matter source
 field naming the other repository takes precedence. Otherwise, both sources
-must be ranked and the normalised names must match. With a shared endpoint,
-cached embedding cosine >= 0.97 identifies a copy. With separate endpoints
-or an unknown judge endpoint in grouped adoption, the full parsed descriptions
-must be nonempty and equal after Unicode NFKC normalisation, case folding and
-whitespace collapse. The lower `rank` in `tools/census-sources.json` wins,
+must be ranked and the normalised names must match. Group judging and grouped
+adoption use cached cosine >= 0.97 only when overlap recorded the same
+nonempty endpoint for judging and embedding and the selected embedding
+endpoint matches it. Changing the current judge alone leaves this rule unchanged.
+Otherwise, the full parsed descriptions must be nonempty and equal after
+Unicode NFKC normalisation, case folding and whitespace collapse.
+Version 1 manifests still verify but lack endpoint IDs, so both tools use
+descriptions. Rerun overlap to record the endpoints.
+The lower `rank` in `tools/census-sources.json` wins,
 with lexical source order breaking ties. The remaining members vote for one
 primary function class. Ties follow `classify.FUNCTIONS` order. Only the three
 tasks for that class run. Deterministic
@@ -289,7 +296,9 @@ preserves older lines. In Python, use `load_embeddings` in place of
 `load_cache` and `latest_classifications` in place of `done_blobs`.
 `get_embeddings` and `load_embeddings` return vectors keyed by item ID.
 `get_embeddings` takes a cache path and embedding identity.
-`resolve_copies` takes a `CopyEmbeddingInputs` object for cache identity.
+`resolve_copies` takes `CopyEmbeddingInputs` for cache identity and the
+verified `endpoints` from `open_overlap_generation` for vector matching.
+`collapse_copies` requires an explicit `use_vectors` keyword.
 `load_done_trials` returns a `TrialHistory` with separate reuse and slot indexes.
 
 `python3 -B tools/adopt_skills.py --candidates candidates.tsv --groups groups.tsv --census census.tsv --checkouts <folder> --root .` previews adoption in census order. Add `--apply` to write accepted skills, upstream attribution in `REUSE.toml` and `CREDITS.md`, and rebuild `skills/INDEX.tsv`, downloading missing licence texts into `LICENSES/` with `reuse`.

@@ -52,7 +52,6 @@ from input_identity import (
 )
 from judge_groups import (
     collapse_copies,
-    copy_vectors_allowed,
     get_skill_text,
     is_existing_skill,
     load_sources,
@@ -148,10 +147,10 @@ def read_rows(path, required):
 
 def _read_group_rows(path):
     """Use the verified groups snapshot for adoption."""
-    with overlap.open_overlap_generation(path) as (handle, _):
+    with overlap.open_overlap_generation(path) as (handle, _, endpoints):
         if handle is None:
             raise FileNotFoundError(path)
-        return _read_rows(path, handle, {'members'})
+        return _read_rows(path, handle, {'members'}), endpoints
 
 
 def candidate_id(row):
@@ -163,7 +162,7 @@ def inputs(candidates, groups, census):
     candidate_rows = read_rows(candidates, {'source', 'path', 'skill_name', 'verdict',
                                             'licence', 'licence_evidence', 'functions'})
     census = read_rows(census, {'source', 'path', 'pin'})
-    groups = _read_group_rows(groups)
+    groups, endpoints = _read_group_rows(groups)
     order, pins = {}, {}
     for index, row in enumerate(census):
         source, pin = row['source'], row['pin']
@@ -183,7 +182,7 @@ def inputs(candidates, groups, census):
             m = member.strip()
             if m:
                 group_map[m] = gid
-    return selected, grouped, order, pins, groups, group_map, candidate_rows
+    return selected, grouped, order, pins, groups, group_map, candidate_rows, endpoints
 
 
 def safe_path(raw):
@@ -1196,11 +1195,10 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
     return embedding
 
 
-def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs):
+def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs, *, use_vectors):
     """Keep provenance and local copy decisions even when the cache is incomplete."""
     members = [m.strip() for m in group['members'].split(',') if m.strip()]
     missing = [m for m in members if m not in embeddings]
-    use_vectors = copy_vectors_allowed(embedding.judge_endpoint, embedding.endpoint)
     _, copies = collapse_copies(members, items, metadata, {} if missing else embeddings, ranks,
                                 use_vectors=use_vectors)
     if not missing:
@@ -1219,7 +1217,8 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
     return {**dict.fromkeys((m for m in members if m not in originals), 'missing-embedding-vector'), **copies}
 
 
-def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs):
+def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs,
+                   *, endpoints: overlap.OverlapEndpoints | None = None):
     """Resolve grouped copies using provenance, then vectors or local descriptions."""
     cache_path = embedding.require_cache()
     if not cache_path.is_file():
@@ -1242,8 +1241,10 @@ def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, e
         raise ValueError(f'{error}; run {embedding.refill_command()}') from error
 
     copies_map = {}
+    use_vectors = endpoints is not None and endpoints.copy_vectors_allowed(embedding.endpoint)
     for grow in group_rows:
-        copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding))
+        copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding,
+                                                use_vectors=use_vectors))
     return copies_map
 
 
@@ -2107,8 +2108,9 @@ def _check_output_symlinks(
 
 def _evaluate_and_publish(root: Path, checkouts: Path, parsed: tuple, opts: _RunOptions) -> list[dict]:
     """Read current root state, stage selected skills, and publish when applying."""
-    selected, grouped, order, pins, group_rows, group_map, all_candidates = parsed
-    copies_map = (resolve_copies(group_rows, checkouts, root, pins, all_candidates, opts.sources, opts.embedding)
+    selected, grouped, order, pins, group_rows, group_map, all_candidates, endpoints = parsed
+    copies_map = (resolve_copies(group_rows, checkouts, root, pins, all_candidates, opts.sources, opts.embedding,
+                                 endpoints=endpoints)
                   if opts.include_grouped else {})
     metadata = initial_metadata(root)
     skills_dir = root / SKILLS_DIR

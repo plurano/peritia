@@ -1055,7 +1055,10 @@ class TestDatabaseFiles(unittest.TestCase):
                 conn.execute("SELECT 1")
         self.assertEqual(self.old.read_bytes(), before)
         self.assertTrue(self.db.is_file())
-        for text in (str(self.old), str(self.db), "old index is unchanged", cause):
+        for text in (str(self.old), str(self.db), "The old index is unchanged", cause,
+                     "Fix the reported cause", f"run memex again to use {self.db}",
+                     "Delete neither file while another memex may be running",
+                     "still works with the older version"):
             self.assertIn(text, self.stderr.getvalue())
         with patch.object(recall, "_move_legacy_db") as move:
             self.assertEqual(recall.cli(), 0)

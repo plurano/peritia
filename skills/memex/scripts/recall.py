@@ -266,7 +266,9 @@ def _move_legacy_db(old_path):
             except (StartupError, sqlite3.Error, OSError) as exc:
                 # Another process may already be using the published file and its WAL.
                 raise StartupError(f"Error: cannot finish migration from {old_path} to {DB_PATH}: {exc}. "
-                                   "The old index is unchanged. Both files were kept.") from exc
+                                   f"Fix the reported cause, then run memex again to use {DB_PATH}. "
+                                   "Delete neither file while another memex may be running. "
+                                   "The old index is unchanged and still works with the older version.") from exc
 
 
 def migrate_db_location():
