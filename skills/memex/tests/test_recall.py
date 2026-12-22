@@ -1496,12 +1496,13 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
 
     def test_deleted_file_is_dropped_while_its_sibling_is_unreadable(self):
         """An unreadable transcript protects its own messages only."""
+        paths = self._shared_session()
+        content = paths[1].read_text()
         for force in (True, False):
             with self.subTest(force=force):
-                paths = self._shared_session() if force else paths
-                if not force:
-                    paths[1].write_text(json.dumps({"type": "user", "message": {"content": "bravoword"}}) + "\n")
-                    recall.index_sessions(self.conn, force=True)
+                paths[1].write_text(content)
+                recall.index_sessions(self.conn, force=True)
+                self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
                 paths[1].unlink()
                 self.assertEqual(recall.search(self.conn, "bravoword"), [])
                 self.conn.execute("DELETE FROM metadata WHERE key LIKE '%prune%'")
