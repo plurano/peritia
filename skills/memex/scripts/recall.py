@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from collections import namedtuple
 from contextlib import closing
@@ -208,8 +209,30 @@ class StartupError(Exception):
     """The database cannot be migrated or secured, so nothing may be indexed."""
 
 
+def _publish_private_copy(conn):
+    """Copy the database into a new 0600 file and publish it, returning False if a database already exists.
+
+    A new file keeps later transcripts from any process that already had the old one open, and an
+    interruption cannot leave two names for one database.
+    """
+    fd, name = tempfile.mkstemp(prefix=f"{DB_PATH.name}.", dir=DB_PATH.parent)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(name)) as copy:
+            conn.backup(copy)
+        try:
+            os.link(name, DB_PATH)
+        except OSError:
+            if DB_PATH.exists():
+                return False
+            os.rename(name, DB_PATH)
+        return True
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def _move_legacy_db(old_path):
-    """Checkpoint under a retained exclusive lock and move only the main file."""
+    """Checkpoint and copy under a retained exclusive lock, then remove the old main file."""
     # Without this option, closing after a failed checkpoint can delete the WAL.
     no_checkpoint = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
     if no_checkpoint is None:
@@ -217,7 +240,7 @@ def _move_legacy_db(old_path):
     with closing(sqlite3.connect(old_path.as_uri() + "?mode=rw", uri=True)) as conn:
         conn.execute("PRAGMA busy_timeout = 1000")
         conn.setconfig(no_checkpoint, True)
-        # Retain the lock across COMMIT since checkpointing needs no active transaction.
+        # Retain the lock across COMMIT since checkpoint and backup need no active transaction.
         conn.execute("PRAGMA locking_mode=EXCLUSIVE")
         conn.execute("BEGIN EXCLUSIVE")
         if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
@@ -226,16 +249,7 @@ def _move_legacy_db(old_path):
         busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if busy:
             raise sqlite3.OperationalError("WAL checkpoint busy")
-        conn.execute("BEGIN EXCLUSIVE")
-        try:
-            os.link(old_path, DB_PATH)
-        except FileExistsError:
-            return
-        except OSError:
-            if DB_PATH.exists():
-                return
-            old_path.rename(DB_PATH)
-        else:
+        if _publish_private_copy(conn):
             old_path.unlink()
 
 

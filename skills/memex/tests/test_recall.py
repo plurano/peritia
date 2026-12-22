@@ -879,8 +879,8 @@ class TestDatabaseFiles(unittest.TestCase):
         link = os.link
 
         def check_lock(src, dst):
-            """A second writer cannot commit between the checkpoint and the link."""
-            with closing(sqlite3.connect(src, timeout=0)) as other:
+            """A second writer cannot commit between the checkpoint and the publication."""
+            with closing(sqlite3.connect(self.old, timeout=0)) as other:
                 with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
                     other.execute("BEGIN IMMEDIATE")
             link(src, dst)
@@ -888,6 +888,68 @@ class TestDatabaseFiles(unittest.TestCase):
         with patch.object(os, "link", side_effect=check_lock) as move:
             recall.migrate_db_location()
             move.assert_called_once()
+        self.assertFalse(self.old.exists())
+        with closing(sqlite3.connect(self.db)) as migrated:
+            self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_open_legacy_handle_cannot_read_new_data(self):
+        """The migrated database is a new private file, not the inode an earlier reader holds."""
+        self._legacy_wal()
+        self.old.chmod(0o644)
+        with open(self.old, "rb") as reader:
+            recall.migrate_db_location()
+            with closing(sqlite3.connect(self.db)) as migrated:
+                migrated.execute("INSERT INTO data VALUES ('new-transcript')")
+                migrated.commit()
+                migrated.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.assertNotEqual(os.fstat(reader.fileno()).st_ino, self.db.stat().st_ino)
+            self.assertNotIn(b"new-transcript", reader.read())
+        self.assertIn(b"new-transcript", self.db.read_bytes())
+        if os.name != "nt":
+            self.assertEqual(self.db.stat().st_mode & 0o777, 0o600)
+
+    def test_interrupted_removal_leaves_separate_files(self):
+        """Stopping between publication and removal must not leave two names for one database."""
+        self._legacy_wal()
+        with patch.object(recall, "_publish_private_copy", wraps=recall._publish_private_copy) as publish, \
+             patch.object(Path, "unlink", autospec=True, side_effect=self._interrupt_on_old(Path.unlink)):
+            self.assertRaises(KeyboardInterrupt, recall.migrate_db_location)
+            publish.assert_called_once()
+        self.assertTrue(self.old.exists())
+        self.assertFalse(self.old.samefile(self.db))
+        self.assertEqual(self.db.stat().st_nlink, 1)
+        with closing(sqlite3.connect(self.db)) as migrated:
+            self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def _interrupt_on_old(self, unlink):
+        """Return an unlink that stops the process when the old database would be removed."""
+        def interrupt(path, missing_ok=False):
+            """Remove any other file normally."""
+            if path == self.old:
+                raise KeyboardInterrupt
+            unlink(path, missing_ok=missing_ok)
+        return interrupt
+
+    def test_existing_database_is_not_replaced(self):
+        """A database that appears during the copy wins, and the old one and no temporary file stay."""
+        self._legacy_wal()
+
+        def appear(src, dst):
+            """Simulate another process publishing first."""
+            Path(dst).write_bytes(b"other")
+            raise FileExistsError(dst)
+
+        with patch.object(os, "link", side_effect=appear):
+            recall.migrate_db_location()
+        self.assertEqual(self.db.read_bytes(), b"other")
+        self.assertTrue(self.old.exists())
+        self.assertEqual(list(self.db.parent.glob("memex.db.*")), [])
+
+    def test_filesystem_without_hard_links(self):
+        """Fall back to a rename where hard links are not supported."""
+        self._legacy_wal()
+        with patch.object(os, "link", side_effect=PermissionError("no hard links")):
+            recall.migrate_db_location()
         self.assertFalse(self.old.exists())
         with closing(sqlite3.connect(self.db)) as migrated:
             self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])

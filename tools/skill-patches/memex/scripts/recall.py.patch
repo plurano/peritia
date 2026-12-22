@@ -3,7 +3,7 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/scripts/recall.py
 +++ b/scripts/recall.py
-@@ -3,17 +3,19 @@
+@@ -3,17 +3,20 @@
  
  import argparse
  import json
@@ -16,6 +16,7 @@
  import subprocess
  import sys
 -import math
++import tempfile
  import time
 +from collections import namedtuple
 +from contextlib import closing
@@ -26,7 +27,7 @@
  
  SCRIPT_DIR = Path(__file__).resolve().parent
  if str(SCRIPT_DIR) not in sys.path:
-@@ -25,6 +27,7 @@
+@@ -25,6 +28,7 @@
  SKILL_OWNER = "awesome-skills"
  SKILL_VERSION = "0.4.0"
  SCHEMA_VERSION = 1
@@ -34,7 +35,7 @@
  
  CLAUDE_DIR = Path.home() / ".claude"
  CODEX_DIR = Path.home() / ".codex"
-@@ -46,6 +49,7 @@
+@@ -46,6 +50,7 @@
  
  
  def create_schema(conn):
@@ -42,7 +43,7 @@
      # Use individual execute() calls (not executescript) so the caller's
      # transaction context is preserved if one exists.
      conn.execute("""
-@@ -88,41 +92,35 @@
+@@ -88,41 +93,35 @@
              value TEXT
          )
      """)
@@ -95,7 +96,7 @@
      # Ensure metadata table exists for databases created before it was added
      try:
          conn.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
-@@ -143,17 +141,21 @@
+@@ -143,17 +142,21 @@
  
  def detect_commit_sha():
      """Best-effort git commit detection for local/source installs."""
@@ -119,7 +120,7 @@
              continue
      return "unknown"
  
-@@ -202,8 +204,45 @@
+@@ -202,8 +205,58 @@
      print(f"db: {payload['db_path']}")
  
  
@@ -127,8 +128,30 @@
 +    """The database cannot be migrated or secured, so nothing may be indexed."""
 +
 +
++def _publish_private_copy(conn):
++    """Copy the database into a new 0600 file and publish it, returning False if a database already exists.
++
++    A new file keeps later transcripts from any process that already had the old one open, and an
++    interruption cannot leave two names for one database.
++    """
++    fd, name = tempfile.mkstemp(prefix=f"{DB_PATH.name}.", dir=DB_PATH.parent)
++    os.close(fd)
++    try:
++        with closing(sqlite3.connect(name)) as copy:
++            conn.backup(copy)
++        try:
++            os.link(name, DB_PATH)
++        except OSError:
++            if DB_PATH.exists():
++                return False
++            os.rename(name, DB_PATH)
++        return True
++    finally:
++        Path(name).unlink(missing_ok=True)
++
++
 +def _move_legacy_db(old_path):
-+    """Checkpoint under a retained exclusive lock and move only the main file."""
++    """Checkpoint and copy under a retained exclusive lock, then remove the old main file."""
 +    # Without this option, closing after a failed checkpoint can delete the WAL.
 +    no_checkpoint = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
 +    if no_checkpoint is None:
@@ -136,7 +159,7 @@
 +    with closing(sqlite3.connect(old_path.as_uri() + "?mode=rw", uri=True)) as conn:
 +        conn.execute("PRAGMA busy_timeout = 1000")
 +        conn.setconfig(no_checkpoint, True)
-+        # Retain the lock across COMMIT since checkpointing needs no active transaction.
++        # Retain the lock across COMMIT since checkpoint and backup need no active transaction.
 +        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
 +        conn.execute("BEGIN EXCLUSIVE")
 +        if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
@@ -145,16 +168,7 @@
 +        busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 +        if busy:
 +            raise sqlite3.OperationalError("WAL checkpoint busy")
-+        conn.execute("BEGIN EXCLUSIVE")
-+        try:
-+            os.link(old_path, DB_PATH)
-+        except FileExistsError:
-+            return
-+        except OSError:
-+            if DB_PATH.exists():
-+                return
-+            old_path.rename(DB_PATH)
-+        else:
++        if _publish_private_copy(conn):
 +            old_path.unlink()
 +
 +
@@ -166,7 +180,7 @@
      legacy_paths = [
          CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
          Path.home() / ".recall.db",     # v0.3-v0.4 location
-@@ -211,37 +250,25 @@
+@@ -211,37 +264,25 @@
      for old_path in legacy_paths:
          if not old_path.exists() or old_path == DB_PATH:
              continue
@@ -220,7 +234,7 @@
  
  
  CJK_CHAR_CLASS = (
-@@ -533,22 +560,44 @@
+@@ -533,22 +574,44 @@
      return " ".join(safe_tokens)
  
  
@@ -277,7 +291,7 @@
      project = None
      slug = None
      earliest_ts = None
-@@ -584,29 +633,10 @@
+@@ -584,29 +647,10 @@
                  if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                      earliest_ts = ts_ms
  
@@ -310,7 +324,7 @@
                  messages.append((role, text))
  
                  # Capture first meaningful user message as summary
-@@ -616,6 +646,16 @@
+@@ -616,6 +660,16 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -327,7 +341,7 @@
  
      if not slug:
          slug = session_id[:12]
-@@ -645,31 +685,64 @@
+@@ -645,31 +699,64 @@
  
  # — Codex session parser ———————————————————————————————————————————————————
  
@@ -411,7 +425,7 @@
      try:
          with open(path, "r", encoding="utf-8", errors="replace") as f:
              for line in f:
-@@ -692,48 +765,7 @@
+@@ -692,48 +779,7 @@
                      if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                          earliest_ts = ts_ms
  
@@ -461,7 +475,7 @@
  
                  # Only index user and assistant messages (skip developer/system)
                  if role not in ("user", "assistant"):
-@@ -756,6 +788,34 @@
+@@ -756,6 +802,34 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -496,7 +510,7 @@
  
      if not slug:
          short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
-@@ -775,24 +835,11 @@
+@@ -775,24 +849,11 @@
      return metadata, messages
  
  
@@ -526,7 +540,7 @@
  
  
  _PRUNE_INTERVAL_SECONDS = 3600  # rate-limit orphan pruning to once per hour
-@@ -893,17 +940,10 @@
+@@ -893,17 +954,10 @@
      return files
  
  
@@ -547,7 +561,7 @@
          conn.execute("DELETE FROM dir_checkpoints")
  
      orphaned = 0
-@@ -923,9 +963,13 @@
+@@ -923,9 +977,13 @@
      sources.extend(_collect_files_with_dir_checkpoint(conn, CLAUDE_PROJECTS_DIR, "claude", force))
      sources.extend(_collect_files_with_dir_checkpoint(conn, CODEX_SESSIONS_DIR, "codex", force))
  
@@ -564,7 +578,7 @@
          collected_paths = {fpath for fpath, _ in sources}
          for file_path, (sid, stored_mtime, ts, src) in existing.items():
              if file_path not in collected_paths:
-@@ -935,15 +979,36 @@
+@@ -935,15 +993,36 @@
                      continue
                  if current_mtime != stored_mtime:
                      sources.append((file_path, src))
@@ -584,8 +598,8 @@
 +    for session_id in session_ids:
 +        conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
 +        conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
-+
  
++
 +def _index_files(conn, force, existing, sources):
 +    """Index nonempty sessions and return the counts of files indexed and skipped."""
      indexed = 0
@@ -601,7 +615,7 @@
              continue
  
          if (
-@@ -955,24 +1020,20 @@
+@@ -955,24 +1034,20 @@
              skipped += 1
              continue
  
@@ -634,7 +648,7 @@
          # Disable FTS5 automerge only when we know we'll write new rows.
          if not wrote_messages:
              conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
-@@ -994,6 +1055,16 @@
+@@ -994,6 +1069,16 @@
          )
  
          indexed += 1
@@ -651,7 +665,7 @@
  
      # Merge all FTS5 segments into one and restore automerge
      if indexed > 0:
-@@ -1009,47 +1080,46 @@
+@@ -1009,47 +1094,46 @@
  
  # — Search —————————————————————————————————————————————————————————————————
  
@@ -678,10 +692,6 @@
 -
 -        def fetch_rows(batch_limit, batch_offset):
 -            return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
--
--        def build_result(row):
--            sid, src, fpath, proj, slug, ts, summ = row
--            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
 +        def fetch_sessions(batch_limit, batch_offset):
 +            """Return sessions in recency order without filtering message text."""
 +            return conn.execute("""
@@ -693,9 +703,13 @@
 +                ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
 +            """, params + [batch_limit, batch_offset]).fetchall()
  
--        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
 +        return _collect_visible_rows(fetch_sessions, _list_result, limit, offset)
  
+-        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
+-
 -    # Query-filtered list mode: match text, then sort by recency.
      safe_query = sanitize_fts_query(query)
 -    query_sql = "SELECT s.session_id, s.source, s.file_path, s.project, s.slug, s.timestamp, s.summary FROM sessions s WHERE "
@@ -731,7 +745,7 @@
      except sqlite3.OperationalError as e:
          print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
          return search_like_fallback(
-@@ -1069,55 +1139,57 @@
+@@ -1069,55 +1153,57 @@
              source=source,
              limit=limit,
              include_subagents=include_subagents,
@@ -789,8 +803,8 @@
 -    """
 -    params = like_params + session_params + [candidate_limit]
 +    """, [json.dumps(patterns)] + params + [candidate_limit]).fetchall()
- 
 +
+ 
 +def search_cjk_fallback(conn, query, project=None, days=None, source=None, limit=10,
 +                        include_subagents=False, offset=0):
 +    """Fallback search for simple CJK queries using escaped substring matching."""
@@ -818,7 +832,7 @@
  
      results = []
      now_ms = time.time() * 1000
-@@ -1136,50 +1208,22 @@
+@@ -1136,50 +1222,22 @@
          blended_rank = -RECENCY_WEIGHT * recency_boost
          results.append(SearchResult(session_id, src, file_path, project_value, slug, timestamp, excerpt, blended_rank, summary or ""))
  
@@ -873,7 +887,7 @@
      results = []
      now_ms = time.time() * 1000
      for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
-@@ -1196,25 +1240,13 @@
+@@ -1196,25 +1254,13 @@
      return _filter_deleted(results)[offset:offset + limit]
  
  
@@ -902,7 +916,7 @@
  
      # Over-fetch candidates so recency re-ranking can surface recent results
      # that pure BM25 might have ranked just outside the cutoff.
-@@ -1223,41 +1255,30 @@
+@@ -1223,41 +1269,30 @@
  
      # First find best-ranking session_ids.
      # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
@@ -960,7 +974,7 @@
      ).fetchall()
      meta_map = {row[0]: row[1:] for row in meta_rows}
  
-@@ -1288,6 +1309,35 @@
+@@ -1288,6 +1323,35 @@
      # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
      candidates.sort(key=lambda c: c[2])
      page = candidates[offset:offset + limit]
@@ -996,7 +1010,7 @@
  
      # Second pass: fetch snippets only for the final result page.
      results = []
-@@ -1356,35 +1406,16 @@
+@@ -1356,35 +1420,16 @@
      return suggestions
  
  
@@ -1012,10 +1026,7 @@
 -    except sqlite3.Error as e:
 -        can_write = False
 -        write_error = str(e)
-+        return p.stat().st_size
-+    except OSError:
-+        return 0
- 
+-
 -    total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
 -    total_messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
 -    subagent_sessions = conn.execute(
@@ -1027,7 +1038,10 @@
 -    by_source = {source: count for source, count in source_rows}
 -    latest_session_ts = conn.execute("SELECT MAX(timestamp) FROM sessions").fetchone()[0]
 -    latest_mtime = conn.execute("SELECT MAX(mtime) FROM sessions").fetchone()[0]
--
++        return p.stat().st_size
++    except OSError:
++        return 0
+ 
 -    def _safe_size(p):
 -        try:
 -            return p.stat().st_size
@@ -1039,7 +1053,7 @@
      db_exists = DB_PATH.exists()
      db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
      wal_path = Path(str(DB_PATH) + "-wal")
-@@ -1412,6 +1443,35 @@
+@@ -1412,6 +1457,35 @@
          warnings.append("Neither Claude nor Codex session directory exists.")
      if total_sessions == 0:
          warnings.append("Index is empty. Run a search/list once to trigger indexing.")
@@ -1075,7 +1089,7 @@
  
      payload = {
          "name": SKILL_NAME,
-@@ -1523,7 +1583,8 @@
+@@ -1523,7 +1597,8 @@
              print(f"  - {suggestion}")
  
  
@@ -1085,7 +1099,7 @@
      parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
      parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
      parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
-@@ -1551,22 +1612,156 @@
+@@ -1551,22 +1626,156 @@
      if args.fix and not args.doctor:
          parser.error("--fix requires --doctor")
      if args.version:
@@ -1246,7 +1260,7 @@
      conn = None
      old_umask = os.umask(0o077)
      try:
-@@ -1576,17 +1771,14 @@
+@@ -1576,17 +1785,14 @@
          sys.exit(1)
      finally:
          os.umask(old_umask)
@@ -1266,7 +1280,7 @@
  
          if args.doctor:
              payload = build_doctor_payload(conn)
-@@ -1612,123 +1804,21 @@
+@@ -1612,123 +1818,21 @@
          if orphaned > 0:
              print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
  

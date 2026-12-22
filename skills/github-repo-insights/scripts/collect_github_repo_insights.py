@@ -417,7 +417,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def write_snapshot(path: Path, content: str) -> None:
-    """Replace the output with a new private file, so earlier readers keep only the old one."""
+    """Replace the output with a new private file, so earlier readers keep only the old one.
+
+    A symlink is refused only as the output file itself; linked parent folders are followed.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise OSError(f"refusing symlink output: {path}")

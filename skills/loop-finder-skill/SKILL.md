@@ -17,7 +17,7 @@ Search for chat history files in these common locations, in priority order:
 | pi | `~/.pi/agent/sessions/` — `*.jsonl` files |
 | Codex | `~/.codex/sessions/` — `*.jsonl` files |
 | Claude Code | `~/.claude/sessions/` or `~/.claude/projects/` — `*.jsonl` files |
-| opencode | `~/.local/share/opencode/opencode.db` — a SQLite database (`opencode debug paths db` prints its path); export each session as JSON with `opencode export <sessionID>` |
+| opencode | `~/.local/share/opencode/opencode.db` — a SQLite database (print its path with `opencode debug paths db` in version 2, `opencode db path` in version 1); export each session as JSON with `opencode session export <sessionID>` in version 2, `opencode export <sessionID>` in version 1 |
 | Hermes | `~/.hermes/` — session files |
 
 If the user specifies an agent, search only that one.

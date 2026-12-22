@@ -364,12 +364,15 @@
      parser = argparse.ArgumentParser(
          description="Collect a GitHub repository traffic and growth snapshot."
      )
-@@ -367,14 +416,32 @@
+@@ -367,14 +416,35 @@
      return parser.parse_args()
  
  
 +def write_snapshot(path: Path, content: str) -> None:
-+    """Replace the output with a new private file, so earlier readers keep only the old one."""
++    """Replace the output with a new private file, so earlier readers keep only the old one.
++
++    A symlink is refused only as the output file itself; linked parent folders are followed.
++    """
 +    path.parent.mkdir(parents=True, exist_ok=True)
 +    if path.is_symlink():
 +        raise OSError(f"refusing symlink output: {path}")
@@ -402,7 +405,7 @@
          snapshot = build_snapshot(repository)
      except FileNotFoundError:
          print("error: GitHub CLI 'gh' is required", file=sys.stderr)
-@@ -386,8 +453,11 @@
+@@ -386,8 +456,11 @@
      indent = None if args.compact else 2
      content = json.dumps(snapshot, ensure_ascii=False, indent=indent) + "\n"
      if args.output:
