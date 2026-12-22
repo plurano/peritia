@@ -96,7 +96,13 @@ Once the user selects a loop, enter the **grilling** — a **relentless** interv
 
 ## Phase 6: Write Artifacts
 
-When the spec is complete, write these files relative to the current workspace:
+When the spec is complete, prepare the workflow and notes for the current workspace. Leave out credentials, personal data, and names or paths of other projects unless the user asks to keep them.
+
+Before writing either workspace file, show the user its exact destination path. Show the full workflow text and the exact lines to append to `NOTES.md`. Point out which lines come from sessions in other workspaces. Tell the user that anyone who can read this workspace can read those lines.
+
+Write each file only after the user approves its path and text. Without approval, leave the file unchanged and give the user the text in chat.
+
+The outputs are:
 
 1. `workflows/[workflow-name].md` — the full workflow spec (source of truth)
 2. `NOTES.md` — append new terms and patterns surfaced during this session

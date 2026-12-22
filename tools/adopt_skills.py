@@ -21,7 +21,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
@@ -680,35 +679,44 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     return normalized, patched
 
 
-NAME_END = r'[\w.+-]$'  # a character that continues a file or folder name
+NAME_END = r'[\w.+-]'  # a character that continues a file or folder name
 REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
 
 
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names the file: a skill that runs a script is broken without it."""
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
-    wanted = Path(rel).parts
-    starts = [0]
-    starts.extend(match.end() for match in re.finditer(rf'[{REFERENCE_DELIMITERS}]', text))
-    for found in re.finditer(rf'{re.escape(wanted[-1])}(?![\w/-]|\.\w)', text):
-        start = starts[bisect_right(starts, found.start()) - 1]
-        *folders, joined = text[start:found.start()].split('/')
-        if re.search(NAME_END, joined):  # the tail of a longer file name, such as rerun.py
-            continue
-        if same_folders([] if joined else resolved_folders(folders), wanted[:-1]):
+    parts = Path(rel).parts
+    wanted, name = parts[:-1], parts[-1]
+    delimiters = re.compile(rf'[{REFERENCE_DELIMITERS}]')
+    slashes = re.compile('/')
+    named: list[str] = []
+    scanned = component_start = 0
+    # Match on the full text so the lookahead sees beyond the current component.
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/-]|\.\w)', text):
+        pos = found.start()
+        # Skip tokens without a match. Only resolve folders since the last delimiter.
+        for delimiter in delimiters.finditer(text, scanned, pos):
+            named.clear()
+            component_start = delimiter.end()
+        for slash in slashes.finditer(text, max(scanned, component_start), pos):
+            resolve_folder(named, text[component_start:slash.start()])
+            component_start = slash.end()
+        scanned = pos
+        if pos != component_start:  # A joined name ignores folders unless it continues a longer name.
+            if not re.fullmatch(NAME_END, text[pos - 1]):
+                return True
+        elif same_folders(named, wanted):
             return True
     return False
 
 
-def resolved_folders(folders: list[str]) -> list[str]:
-    """Drop empty and '.' parts, and let each '..' cancel the folder before it."""
-    named: list[str] = []
-    for part in folders:
-        if part == '..':
-            del named[-1:]
-        elif part not in ('', '.'):
-            named.append(part)
-    return named
+def resolve_folder(named: list[str], part: str) -> None:
+    """Apply one completed path component to the current token's folder stack."""
+    if part == '..':
+        del named[-1:]
+    elif part not in ('', '.'):
+        named.append(part)
 
 
 def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
@@ -720,14 +728,14 @@ def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
     if tuple(rest) != wanted[len(wanted) - shared + 1:]:
         return False
     target = wanted[-shared]
-    if first == target:
-        return True
+    if len(first) == len(target):
+        return first == target
     if len(named) > shared:
         return False
     if len(first) < len(target):
         boundary = target[-len(first) - 1]
         return target.endswith(first) and re.fullmatch(rf'[{REFERENCE_DELIMITERS}]', boundary) is not None
-    return first.endswith(target) and not re.search(NAME_END, first[:-len(target)])
+    return first.endswith(target) and not re.fullmatch(NAME_END, first[-len(target) - 1])
 
 
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:

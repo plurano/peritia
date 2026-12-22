@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -49,6 +50,47 @@ EMBED_MODEL = 'fixture-embed'
 EMBED_PROVIDER = 'https://models.example.test/v1'
 REAL_RUN = subprocess.run
 LONG_SCRIPT = 'scripts/x@tail/' + 'b' * 150 + '/' + 'c' * 143 + '/run.py'
+
+
+def reference_same_folders(named, wanted, delimiters, name_end):
+    """Keep the original suffix and prefix checks independent of the optimized matcher."""
+    shared = min(len(named), len(wanted))
+    if not shared:
+        return True
+    first, *rest = named[-shared:]
+    target, *tail = wanted[-shared:]
+    if rest != tail:
+        return False
+    if first == target:
+        return True
+    if len(named) > shared:
+        return False
+    if len(first) < len(target):
+        boundary = target[-len(first) - 1]
+        return target.endswith(first) and re.fullmatch(rf'[{delimiters}]', boundary) is not None
+    return first.endswith(target) and not re.search(name_end, first[:-len(target)])
+
+
+def reference_names_file(text, rel):
+    """Rebuild the prefix at each match as the original matcher did, for short inputs only."""
+    delimiters = r'\s`"\'()<>\[\]'
+    name_end = r'[\w.+-]$'
+    *wanted, name = Path(rel).parts
+    text = text.replace('\\', '/')
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/-]|\.\w)', text):
+        prefix = re.split(rf'[{delimiters}]', text[:found.start()])[-1]
+        *folders, joined = prefix.split('/')
+        if re.search(name_end, joined):
+            continue
+        named = []
+        for part in folders:
+            if part == '..':
+                del named[-1:]
+            elif part not in ('', '.'):
+                named.append(part)
+        if joined or reference_same_folders(named, wanted, delimiters, name_end):
+            return True
+    return False
 
 
 def run_fixture_command(args, **kwargs):
@@ -2039,6 +2081,60 @@ class AdoptionTests(unittest.TestCase):
         document.write_text(f'Run `python3 {LONG_SCRIPT}`.', encoding='utf-8')
         self.assertFalse(adopt.names_file(document, LONG_SCRIPT.replace('x@tail', 'y@tail')))
         self.assertTrue(adopt.names_file(document, LONG_SCRIPT))
+
+    def test_names_file_matches_reference(self):
+        """Compare generated short references with the original prefix algorithm."""
+        parts = ('scripts', 'target', 'run.py', 'rerun.py', '..', '.', '', 'path=scripts', 'x@tail', 'wrong')
+        separators = ('/', '!', ',', ' ', '"')
+        endings = ('run.py', 'run.py!', 'run.py/next', 'target/run.py')
+        cases = ['run.py/next', 'run.py.bak', 'run.py-', 'wrong/run.py!run.py', 'x@tail/run.py',
+                 'path=scripts/target/run.py', 'wrong/../target/run.py', 'scripts\\target\\run.py']
+        for index in range(500):
+            # A fixed seed and case number give reproducible choices across Python versions.
+            choices = hashlib.sha256(f'names-file-20261222-{index}'.encode()).digest()
+            prefix = ''.join(parts[choices[i] % len(parts)] + separators[choices[i + 1] % len(separators)]
+                             for i in range(0, 12, 2))
+            cases.append(prefix + endings[choices[12] % len(endings)])
+        document = self.root / 'SKILL.md'
+        for text in cases:
+            with patch.object(Path, 'read_text', return_value=text):
+                for rel in ('scripts/target/run.py', 'scripts/old target/run.py', 'x@tail/run.py'):
+                    self.assertEqual(adopt.names_file(document, rel), reference_names_file(text, rel), (text, rel))
+
+    def test_names_file_linear_work(self):
+        """Doubling a token must not quadruple the characters read by indexing and slicing."""
+        def work(text):
+            """Count document characters copied or inspected outside the regex engine."""
+            reads = 0
+
+            class CountedText(str):
+                def replace(self, *args, **kwargs):
+                    """Preserve counting across path normalization."""
+                    return CountedText(super().replace(*args, **kwargs))
+
+                def __getitem__(self, key):
+                    """Charge for every character of a slice, including repeated prefixes."""
+                    nonlocal reads
+                    result = super().__getitem__(key)
+                    reads += len(result)
+                    return result
+
+            with patch.object(Path, 'read_text', return_value=CountedText(text)):
+                self.assertFalse(adopt.names_file(self.root / 'SKILL.md', 'scripts/target/run.py'))
+            return reads
+
+        for chunk in ('wrong/run.py!/', 'xrun.py,'):
+            with self.subTest(chunk=chunk):
+                small = work(chunk * 128)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(work(chunk * 256), 2 * small + len(chunk))
+
+    def test_names_file_last_match_in_long_token(self):
+        """A valid final path still counts after thousands of unrelated matches."""
+        document = self.root / 'SKILL.md'
+        rel = 'scripts/target/run.py'
+        document.write_text('wrong/run.py!/' * 8000 + rel, encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, rel))
 
     def test_names_file_at_start_of_text(self):
         """A bare file name needs no preceding delimiter."""
