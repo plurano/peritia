@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+"""Offline self-tests for the closing-scope check; gh is stubbed, no test makes a network call."""
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+
+import check_closing
+
+REPO = "octo/repo"
+ISSUE = "## Done when\n\n- The parser reads tabs.\n- The docs name the flag; and\n\n## Notes\n\n- not a requirement\n"
+ONE = "## Covers #33\n\n- The parser reads tabs -> `test_tabs`\n"
+BOTH = ONE + "- the docs name the flag → https://example.test/docs\n"
+
+
+class FakeGh:
+    """Stands in for subprocess.run: answers `gh api` from a table and records each call."""
+
+    def __init__(self, issues=None, error=None, returncode=0, stdout=None):
+        """Keep the table of issues, or the failure to produce."""
+        self.issues = issues or {}
+        self.error, self.returncode, self.stdout = error, returncode, stdout
+        self.calls = []
+
+    def __call__(self, args, **options):
+        """Record the call and answer it."""
+        self.calls.append((args, options))
+        if self.error:
+            raise self.error
+        number = int(args[-1].rsplit("/", 1)[1])
+        out = self.stdout if self.stdout is not None else json.dumps(self.issues.get(number, {"body": ISSUE}))
+        return subprocess.CompletedProcess(args, self.returncode, out, "HTTP 404: Not Found")
+
+
+class ClosingTests(unittest.TestCase):
+    """Run the check on planted pull request texts."""
+
+    def setUp(self):
+        """Give each test its own folder."""
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.folder = Path(holder.name)
+
+    def write(self, name, text):
+        """Write one input file and return its path."""
+        path = self.folder / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def run_tool(self, body, gh=None, commits=None, extra=()):
+        """Run the command line and return its exit status and stderr."""
+        arguments = ["--repo", REPO, "--body", self.write("body.md", body), *extra]
+        if commits is not None:
+            arguments += ["--commits", self.write("commits.txt", commits)]
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            status = check_closing.main(arguments, run=gh or FakeGh())
+        return status, stderr.getvalue()
+
+    def test_partly_covered_issue_is_refused_and_names_the_rest(self):
+        """The planted case: a closed issue with one of two requirements covered."""
+        status, errors = self.run_tool("Closes #33\n\n" + ONE)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(errors.splitlines()), 1)
+        self.assertIn('"The docs name the flag; and"', errors)
+        self.assertNotIn("reads tabs", errors)
+
+    def test_refs_instead_of_closes_passes(self):
+        """The same text passes once it only refers to the issue."""
+        gh = FakeGh()
+        self.assertEqual(self.run_tool("Refs #33\n\n" + ONE, gh), (0, ""))
+        self.assertEqual(gh.calls, [])
+
+    def test_fully_covered_issue_passes(self):
+        """Case, spacing and a trailing separator do not matter."""
+        self.assertEqual(self.run_tool("Closes #33\n\n" + BOTH), (0, ""))
+
+    def test_issue_without_requirements_is_refused(self):
+        """A list outside the known sections is no requirement."""
+        status, errors = self.run_tool("Closes #4", FakeGh({4: {"body": "- just a list\n"}}))
+        self.assertEqual(status, 1)
+        self.assertIn("issue #4 lists no requirements", errors)
+
+    def test_issue_with_null_body_is_refused(self):
+        """GitHub returns null for an empty issue body."""
+        self.assertEqual(self.run_tool("Closes #4", FakeGh({4: {"body": None}}))[0], 1)
+
+    def test_evidence_without_code_or_url_is_refused(self):
+        """A bare "done" is no evidence."""
+        body = "Closes #33\n## Covers #33\n- The parser reads tabs -> done\n- The docs name the flag -> `x`\n"
+        status, errors = self.run_tool(body)
+        self.assertEqual((status, len(errors.splitlines())), (1, 1))
+        self.assertIn("reads tabs", errors)
+
+    def test_other_repository_is_refused(self):
+        """An issue elsewhere is neither fetched nor accepted."""
+        gh = FakeGh()
+        status, errors = self.run_tool("Fixes other/thing#7", gh)
+        self.assertEqual(status, 1)
+        self.assertIn("cannot check other/thing#7 from here; write Refs", errors)
+        self.assertEqual(gh.calls, [])
+
+    def test_pull_request_number_is_refused(self):
+        """The issues endpoint also answers for pull requests."""
+        status, errors = self.run_tool("Closes #9", FakeGh({9: {"body": ISSUE, "pull_request": {}}}))
+        self.assertEqual(status, 1)
+        self.assertIn("#9 is a pull request", errors)
+
+    def test_keyword_only_in_html_comment_does_not_count(self):
+        """Template hints in comments close nothing."""
+        gh = FakeGh()
+        self.assertEqual(self.run_tool("<!-- Closes #33 -->\n<!--\nfixes #33\n-->", gh), (0, ""))
+        self.assertEqual(gh.calls, [])
+
+    def test_keyword_in_code_counts(self):
+        """Code is read on the safe side."""
+        for body in ("`Closes #33`", "```\nCloses #33\n```", "`<!--` Closes #33 `-->`"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_coverage_hidden_in_comment_or_fence_does_not_count(self):
+        """Coverage must be visible to a reviewer."""
+        for hidden in (f"<!--\n{BOTH}-->", f"```\n{BOTH}```", f"<!--\n{BOTH}"):
+            with self.subTest(hidden=hidden):
+                self.assertEqual(self.run_tool("Closes #33\n\n" + hidden)[0], 1)
+
+    def test_commit_message_reference_needs_coverage(self):
+        """A commit message closes issues too."""
+        self.assertEqual(self.run_tool("No reference.", commits="feat: x\n\nCloses #33\n")[0], 1)
+        self.assertEqual(self.run_tool(BOTH, commits="feat: x\n\nCloses #33\n"), (0, ""))
+
+    def test_coverage_in_commit_message_does_not_count(self):
+        """Coverage belongs in the pull request body."""
+        self.assertEqual(self.run_tool("Closes #33", commits=BOTH)[0], 1)
+
+    def test_coverage_of_another_issue_does_not_count(self):
+        """The section number must match."""
+        self.assertEqual(self.run_tool("Closes #34\n\n" + BOTH)[0], 1)
+
+    def test_covers_section_ends_at_the_next_heading(self):
+        """Items below another heading cover nothing."""
+        body = "Closes #33\n\n" + ONE + "\n## Other\n\n- The docs name the flag -> `x`\n"
+        self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_null_event_body_passes(self):
+        """An empty pull request body closes nothing."""
+        event = self.write("event.json", json.dumps({"pull_request": {"body": None}}))
+        self.assertEqual(check_closing.main(["--repo", REPO, "--event", event], run=FakeGh()), 0)
+
+    def test_event_body_is_read(self):
+        """The workflow path judges the body in the event file."""
+        event = self.write("event.json", json.dumps({"pull_request": {"body": "Closes #33"}}))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(check_closing.main(["--repo", REPO, "--event", event], run=FakeGh()), 1)
+
+    def test_unreadable_input_fails_closed(self):
+        """Exit 2, never 0, when nothing was judged."""
+        for arguments in (["--body", str(self.folder / "absent")], ["--event", self.write("bad.json", "{")],
+                          ["--event", self.write("none.json", "{}")]):
+            with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()):
+                self.assertEqual(check_closing.main(["--repo", REPO, *arguments], run=FakeGh()), 2)
+
+    def test_lookalike_words_do_not_match(self):
+        """Words that only contain a keyword are ignored."""
+        for text in ("discloses #5", "Closes#5x", "prefix #5", "Closes issue 5", "Refs #5"):
+            with self.subTest(text=text):
+                self.assertEqual(check_closing.closing_references(text, REPO), [])
+
+    def test_accepted_reference_forms(self):
+        """Every reference form names the same issue."""
+        forms = ("Closes #5", "closes: #5", "CLOSED #5", "Fix GH-5", "fixed:#5", "Resolves octo/repo#5",
+                 "resolve https://github.com/octo/repo/issues/5", "RESOLVED:\n#5", "Closes#5")
+        for text in forms:
+            with self.subTest(text=text):
+                self.assertEqual(check_closing.closing_references(text, REPO), [(REPO, 5)])
+
+    def test_done_when_section_ends_at_the_next_heading(self):
+        """Later lists are not requirements."""
+        self.assertEqual(check_closing.requirements(ISSUE), ["The parser reads tabs.", "The docs name the flag; and"])
+
+    def test_label_lines_and_numbered_items_count(self):
+        """A label line works like a heading, with any list marker."""
+        for label in ("Done when", "**Acceptance criteria:**", "Acceptance:", "### DONE WHEN"):
+            with self.subTest(label=label):
+                self.assertEqual(check_closing.requirements(f"{label}\n\n1. one\n+ two\n* three\n"),
+                                 ["one", "two", "three"])
+
+    def test_task_list_items_count_anywhere(self):
+        """Task items count unless they are fenced or commented out."""
+        issue = "## Notes\n- [ ] open task\n- [x] done task\n- plain\n```\n- [ ] fenced\n```\n<!-- - [ ] hidden -->\n"
+        self.assertEqual(check_closing.requirements(issue), ["open task", "done task"])
+
+    def test_continuation_lines_belong_to_the_item(self):
+        """Wrapped text is part of its requirement."""
+        issue = "Done when\n- a long\n  requirement\n\n  second paragraph\n\nOutside.\n"
+        self.assertEqual(check_closing.requirements(issue), ["a long requirement second paragraph"])
+
+    def test_requirement_with_an_arrow_and_offline_issue_file(self):
+        """The split may fall on a later arrow."""
+        issue = self.write("issue.md", "Done when\n- `a -> b` is read.\n")
+        gh = FakeGh()
+        body = "Closes #2\n## Covers #2\n- `a -> b` is read -> `test_arrow`\n"
+        self.assertEqual(self.run_tool(body, gh, extra=("--issue", f"2={issue}")), (0, ""))
+        self.assertEqual(gh.calls, [])
+
+    def test_long_requirement_is_cut_in_the_finding(self):
+        """Findings quote at most 120 characters."""
+        status, errors = self.run_tool("Closes #4", FakeGh({4: {"body": "Done when\n- " + "y" * 300}}))
+        self.assertEqual(status, 1)
+        self.assertIn('"' + "y" * 120 + '"', errors)
+
+    def test_fetch_is_an_argument_list_with_a_timeout(self):
+        """No shell line and no unbounded wait."""
+        gh = FakeGh()
+        self.run_tool("Closes #33", gh)
+        self.assertEqual(gh.calls[0][0], ["gh", "api", "repos/octo/repo/issues/33"])
+        self.assertEqual(gh.calls[0][1]["timeout"], 30)
+
+    def test_fetch_failure_fails_closed(self):
+        """A failed or malformed answer is exit 2."""
+        for gh in (FakeGh(returncode=1), FakeGh(stdout="not json"), FakeGh(stdout="{}"),
+                   FakeGh(error=FileNotFoundError("gh"))):
+            status, errors = self.run_tool("Closes #33", gh)
+            self.assertEqual(status, 2)
+            self.assertIn("octo/repo#33", errors)
+
+    def test_fetch_timeout_fails_closed(self):
+        """A timeout is exit 2."""
+        status, errors = self.run_tool("Closes #33", FakeGh(error=subprocess.TimeoutExpired("gh", 30)))
+        self.assertEqual(status, 2)
+        self.assertIn("timed out", errors)
+
+    def test_issue_limit_is_never_checked_in_part(self):
+        """Above the limit nothing is fetched."""
+        gh = FakeGh()
+        status, _ = self.run_tool(" ".join(f"Closes #{n}" for n in range(1, 22)), gh)
+        self.assertEqual((status, gh.calls), (2, []))
+        self.run_tool(" ".join(f"Closes #{n}" for n in range(1, 21)), gh)
+        self.assertEqual(len(gh.calls), 20)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

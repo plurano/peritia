@@ -52,6 +52,9 @@
       "parameters": {
         "required_status_checks": [
           {
+            "context": "Closing scope"
+          },
+          {
             "context": "Documentation Governance"
           },
           {

@@ -291,6 +291,30 @@ not promote its copy.
 
 `--report <path>` writes `adopt-report.tsv` there; without it no report file is written, and the repository root and tool-owned root outputs (`.adopt-publish.journal.json`, `.adopt-skills.lock`, `REUSE.toml`, `CREDITS.md`, and `skills/INDEX.tsv`) are refused as report locations. Each skill comes from its census pin, with its licence text and an `ORIGIN.md`; collisions receive an owner suffix. Opening code fences without an info string in Markdown files get language `text` and record that in `ORIGIN.md`. Folders exceeding 200 files or 2 MiB, symlinks, unsafe paths, missing licence text, and failures of the skill checker, repository markdown gate, or HISS gate (staging the skill alone in a temporary root with `.standards.yaml` and `.standards-baseline.json` under `praetorctl baseline --verify --all-violations`) are refused individually; markdown and HISS refusals report the failing rule IDs and file. A missing `praetorctl` binary fails the run. `skills/INDEX.tsv` lists every directory under `skills/` with columns `skill`, `source` (`owner/repo` from `ORIGIN.md` or `peritia`), `functions`, `domains` (from `--candidates` for census skills, `;`-separated, empty otherwise), and `overlap_group` (the group ID from `--groups`, empty otherwise), keeping values for existing skills not named by census inputs. Both modes print the same report and counts per primary function class; previews leave the repository and supplied checkout sparse patterns unchanged, fetching missing candidate blobs at their pin to evaluate every candidate. `--apply` stages every output under the repository root before moving files into place, rolls back completed moves on failure, and keeps the publish journal and staging folder while naming each backup path if rollback or journal removal fails. Two `--apply` runs in one repository wait for each other through `.adopt-skills.lock` for up to 30 s, then stop with an error. A crash mid-publish leaves `.adopt-publish.journal.json`, which refuses previews and causes the next `--apply` to roll the interrupted publication back before proceeding, undoing only completed renames whose staged source is gone and leaving the rest alone while keeping the journal and staged backups if any recovery step fails (tested in [tools/test_adopt_skills.py](tools/test_adopt_skills.py)).
 
+## Closing an issue from a pull request
+
+A pull request may say `Closes #N` (or `Fixes`, `Resolves`) only when it covers
+every requirement the issue lists: the list items under "Done when",
+"Acceptance criteria" or "Acceptance", and every task-list item. Otherwise write
+`Refs #N`. The body covers them under a heading `Covers #N`, one item per
+requirement, with a code span or a URL as evidence:
+
+```markdown
+## Covers #12
+
+- The parser reads tabs -> `tools/test_parser.py`
+```
+
+The workflow "Closing scope" runs
+[`tools/check_closing.py`](tools/check_closing.py), which also reads closing
+keywords in commit messages. Run it before opening a pull request, with the body
+saved as `body.md` (it reads the issues with `gh`):
+
+```bash
+git log --format=%B origin/main..HEAD > commits.txt
+python3 tools/check_closing.py --repo plurano/peritia --body body.md --commits commits.txt
+```
+
 ## Credits
 
 Every skill credits its upstream author and repository in its own `ORIGIN.md`.
