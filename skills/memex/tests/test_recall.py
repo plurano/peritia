@@ -11,8 +11,8 @@ import io
 import json
 import os
 import re
+import runpy
 import sqlite3
-import subprocess
 import tempfile
 import time
 import unittest
@@ -858,16 +858,18 @@ class TestDatabaseFiles(unittest.TestCase):
             Path(str(target) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
 
     def _run_downgrade(self):
-        """Feed the documented here-document to Python with an isolated home."""
+        """Run the documented script in the patched home and return its exit message, or None on success."""
         skill = (Path(SCRIPTS_DIR).parent / "SKILL.md").read_text(encoding="utf-8")
         notes = skill.partition("## Notes\n")[2]
         command = re.search(r"^```bash\npython3 - <<'PY'\n(.*?)^PY\n```$", notes, re.MULTILINE | re.DOTALL)
         self.assertIsNotNone(command, "Missing downgrade command in SKILL.md")
-        home = str(self.downgrade_db.parent)
-        return subprocess.run(
-            [sys.executable, "-"], input=command.group(1), text=True, capture_output=True,
-            env={**os.environ, "HOME": home, "USERPROFILE": home}, timeout=10,
-        )
+        script = self.downgrade_db.with_name("downgrade.py")
+        script.write_text(command.group(1), encoding="utf-8")
+        try:
+            runpy.run_path(str(script), run_name="__main__")
+        except SystemExit as stop:
+            return stop.code
+        return None
 
     def test_downgrade_folds_wal_into_main_file(self):
         """Only the main file will move, so it must contain the last committed row."""
@@ -875,8 +877,7 @@ class TestDatabaseFiles(unittest.TestCase):
         self.old.write_bytes(self.downgrade_db.read_bytes())
         with closing(sqlite3.connect(self.old)) as before:
             self.assertEqual(before.execute("SELECT * FROM data").fetchall(), [])
-        result = self._run_downgrade()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self._run_downgrade())
         self.assertFalse(Path(str(self.downgrade_db) + "-wal").exists())
         self.old.write_bytes(self.downgrade_db.read_bytes())
         with closing(sqlite3.connect(self.old)) as after:
@@ -885,9 +886,7 @@ class TestDatabaseFiles(unittest.TestCase):
 
     def test_downgrade_refuses_missing_database(self):
         """A missing file must stop the downgrade without creating an empty index."""
-        result = self._run_downgrade()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Do not move", result.stderr)
+        self.assertIn("Do not move", self._run_downgrade() or "")
         self.assertFalse(self.downgrade_db.exists())
 
     def test_downgrade_refuses_active_reader(self):
@@ -896,9 +895,7 @@ class TestDatabaseFiles(unittest.TestCase):
         with closing(sqlite3.connect(self.downgrade_db)) as reader:
             reader.execute("BEGIN")
             self.assertEqual(reader.execute("SELECT * FROM data").fetchall(), [(42,)])
-            result = self._run_downgrade()
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Do not move", result.stderr)
+            self.assertIn("Do not move", self._run_downgrade() or "")
 
     def test_failed_checkpoint_does_not_checkpoint_on_close(self):
         """An SQLite error must leave the original WAL available for recovery."""
