@@ -4,11 +4,12 @@
 """Offline self-tests for the closing-scope check; gh is stubbed, no test makes a network call."""
 import io
 import json
-import subprocess
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from types import SimpleNamespace
 
 import check_closing
 
@@ -34,7 +35,7 @@ class FakeGh:
             raise self.error
         number = int(args[-1].rsplit("/", 1)[1])
         out = self.stdout if self.stdout is not None else json.dumps(self.issues.get(number, {"body": ISSUE}))
-        return subprocess.CompletedProcess(args, self.returncode, out, "HTTP 404: Not Found")
+        return SimpleNamespace(returncode=self.returncode, stdout=out, stderr="HTTP 404: Not Found")
 
 
 class ClosingTests(unittest.TestCase):
@@ -214,6 +215,20 @@ class ClosingTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('"' + "y" * 120 + '"', errors)
 
+    def test_end_punctuation_does_not_change_a_requirement(self):
+        """List punctuation at the end is dropped, the same characters inside stay."""
+        for text in ("Reads tabs", "reads  tabs.", "reads tabs; and", "reads tabs;or", "reads tabs; and ; .", "reads tabs ;"):
+            self.assertEqual(check_closing.normalise(text), "reads tabs")
+        for text in ("this and", "a; b", "; band"):
+            self.assertEqual(check_closing.normalise(text), text)
+        self.assertEqual(check_closing.normalise(" ;. ; and"), "")
+
+    def test_long_punctuation_run_is_judged_in_linear_time(self):
+        """A pull request text cannot stall the check with a run of semicolons."""
+        started = time.monotonic()
+        self.assertEqual(check_closing.normalise(";" * 60_000 + "x"), ";" * 60_000 + "x")
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_fetch_is_an_argument_list_with_a_timeout(self):
         """No shell line and no unbounded wait."""
         gh = FakeGh()
@@ -231,7 +246,7 @@ class ClosingTests(unittest.TestCase):
 
     def test_fetch_timeout_fails_closed(self):
         """A timeout is exit 2."""
-        status, errors = self.run_tool("Closes #33", FakeGh(error=subprocess.TimeoutExpired("gh", 30)))
+        status, errors = self.run_tool("Closes #33", FakeGh(error=check_closing.subprocess.TimeoutExpired("gh", 30)))
         self.assertEqual(status, 2)
         self.assertIn("timed out", errors)
 

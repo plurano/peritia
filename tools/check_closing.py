@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
+import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell, deadline (category D, expires 2027-04-22)
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -39,7 +39,10 @@ CLOSING = re.compile(
     re.IGNORECASE,
 )
 # One scan, leftmost first: a comment opener inside code is text, a fence inside a comment is hidden.
-BLOCKS = re.compile(
+# The rule flags the blank-line guard in the code span. On 65,000 characters, about GitHub's limit for a body, the slowest
+# text tried (nothing but unclosed "<!--") took 5 s and long runs of backticks 0.4 s; a stalled job ends at its 5-minute
+# deadline and fails (category D, expires 2027-04-22).
+BLOCKS = re.compile(  # nosemgrep: python.lang.security.audit.regex-dos.regex_dos
     r"(?P<fence>^ {0,3}(?P<mark>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*$(?s:.*?)(?:^ {0,3}(?P=mark)[`~]*[ \t]*$|\Z))"
     r"|(?P<comment><!--(?:>|->|(?s:.*?)-->))"
     r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n)(?s:.))+?(?<!`)(?P=ticks)(?!`))",
@@ -51,7 +54,6 @@ ITEM = re.compile(
     r"^(?P<indent>[ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<task>\[[ xX]\](?:[ \t]+|$))?(?P<text>.*)$"
 )
 RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
-TRAILER = re.compile(r"(?:[.;]|;\s*(?:or|and)|\s)+$")
 ARROW = re.compile(r"->|→")
 EVIDENCE = re.compile(r"`[^`]+`|https?://[^\s<>]+")
 
@@ -117,8 +119,21 @@ def list_items(text: str) -> list[Item]:
 
 
 def normalise(text: str) -> str:
-    """The form in which requirement texts are compared."""
-    return TRAILER.sub("", " ".join(text.split()).casefold())
+    """The form in which requirement texts are compared: one case, single spaces, no list punctuation at the end."""
+    text = " ".join(text.split()).casefold()
+    end = len(text)
+    # One pass from the end; a regular expression for this needs quadratic time on a long run of semicolons.
+    for _ in range(len(text)):
+        if text.endswith((" ", ".", ";"), 0, end):
+            end -= 1
+            continue
+        word = next((word for word in ("and", "or") if text.endswith(word, 0, end)), "")
+        before = end - len(word)
+        before -= text.endswith(" ", 0, before)
+        if not word or not text.endswith(";", 0, before):
+            break
+        end = before
+    return text[:end]
 
 
 def requirements(issue: str) -> list[str]:
