@@ -426,7 +426,7 @@ def write_snapshot(path: Path, content: str) -> None:
         raise OSError(f"refusing symlink output: {path}")
     if path.exists() and not path.is_file():
         raise OSError(f"refusing output that is not a regular file: {path}")
-    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)  # mode 0600
+    fd, name = tempfile.mkstemp(prefix=".snapshot.", dir=path.parent)  # mode 0600
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as output:
             output.write(content)

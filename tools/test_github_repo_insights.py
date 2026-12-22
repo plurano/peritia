@@ -121,6 +121,14 @@ class CollectorTests(unittest.TestCase):
                     if os.name == 'posix':
                         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
+    def test_long_output_name(self):
+        """A 250-character output name must leave room for an independent temporary name."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / ('x' * 245 + '.json')
+            self.assertEqual(self.collect_to(path), (0, ''))
+            self.assertEqual(path.read_text(encoding='utf-8'), '{\n  "views": 1\n}\n')
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_failed_replace_preserves_old_output(self):
         """Keep the old file and leave no temporary file when the replacement fails."""
         with tempfile.TemporaryDirectory() as folder:

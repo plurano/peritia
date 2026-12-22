@@ -2024,6 +2024,14 @@ class AdoptionTests(unittest.TestCase):
         document.write_text('See other-scripts/a/run.py or rerun.py.', encoding='utf-8')
         self.assertFalse(adopt.names_file(document, first))
 
+    def test_names_file_requires_a_folder_boundary(self):
+        """Only a reference delimiter can hide the start of a real folder name."""
+        document = self.root / 'SKILL.md'
+        document.write_text('cd scripts; python3 legacy/run.py', encoding='utf-8')
+        for folder, expected in (('@legacy', False), ('legacy', True), ('old legacy', True)):
+            with self.subTest(folder=folder):
+                self.assertEqual(adopt.names_file(document, f'scripts/{folder}/run.py'), expected)
+
     def test_refused_script_the_skill_names_refuses_the_skill(self):
         """Verify that a HISS refusal blocks adoption when the skill names the script."""
         row = self.refuse_long_script('\nRun `python3 scripts/tool.py`.\n')
@@ -2241,6 +2249,32 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('--base-url <judge-url>', command)
         self.assertIn(f'--embed-base-url {EMBED_PROVIDER}', command)
         self.assertNotIn(f'--base-url {EMBED_PROVIDER}', command)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_ignores_invalid_inherited_judge_with_explicit_embed_url(self):
+        """A cache lookup with its own embedding endpoint needs no usable judge."""
+        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        self.assertEqual(inputs.endpoint, EMBED_PROVIDER)
+        self.assertIn(f'--base-url <judge-url> --embed-base-url {EMBED_PROVIDER}', inputs.refill_command())
+
+    def test_cache_rejects_invalid_explicit_judge_url(self):
+        """An explicit judge URL must be valid even with a separate embedding endpoint."""
+        for base in ('invalid', ''):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, '--base-url'):
+                adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, base, EMBED_PROVIDER, None, True)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_rejects_invalid_explicit_embed_url(self):
+        """An unusable inherited judge must not hide an invalid embedding option."""
+        for embed in ('invalid', ''):
+            with self.subTest(embed=embed), self.assertRaisesRegex(ValueError, '--embed-base-url'):
+                adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, embed, None, True)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_rejects_invalid_inherited_embed_url(self):
+        """Validate the inherited URL when it identifies the embedding cache."""
+        with self.assertRaisesRegex(ValueError, 'PERITIA_LLM_BASE_URL'):
+            adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, None, None, True)
 
     def test_refill_command_includes_judge_model_placeholder_without_env(self):
         """Append --judge-model <model> when unset in env, and leave command unchanged when env sets it."""

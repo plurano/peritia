@@ -210,25 +210,33 @@ class StartupError(Exception):
 
 
 def _publish_private_copy(conn):
-    """Copy the database into a new 0600 file and publish it, returning False if a database already exists.
+    """Upgrade a private 0600 copy before publishing it, returning False if another database won the race.
 
-    A new file keeps later transcripts from any process that already had the old one open, and an
-    interruption cannot leave two names for one database.
+    A new file keeps later transcripts private from readers that still have the legacy file open.
     """
     fd, name = tempfile.mkstemp(prefix=f"{DB_PATH.name}.", dir=DB_PATH.parent)
-    os.close(fd)
     try:
+        os.close(fd)
         with closing(sqlite3.connect(name)) as copy:
             conn.backup(copy)
+            # Only the main file is published, so the upgrade must not land in a WAL sidecar.
+            copy.execute("PRAGMA journal_mode=DELETE")
+            create_schema(copy)
+            migrate_schema(copy)
+            copy.commit()
         try:
             os.link(name, DB_PATH)
-        except OSError:
-            if DB_PATH.exists():
-                return False
-            os.rename(name, DB_PATH)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            raise OSError(
+                f"cannot create a hard link in {DB_PATH.parent} ({exc}). If the folder does not support hard "
+                f"links, close all users of the database and move the legacy file to {DB_PATH} by hand"
+            ) from exc
         return True
     finally:
-        Path(name).unlink(missing_ok=True)
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(name + suffix).unlink(missing_ok=True)
 
 
 def _move_legacy_db(old_path):

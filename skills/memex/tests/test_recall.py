@@ -946,13 +946,53 @@ class TestDatabaseFiles(unittest.TestCase):
         self.assertEqual(list(self.db.parent.glob("memex.db.*")), [])
 
     def test_filesystem_without_hard_links(self):
-        """Fall back to a rename where hard links are not supported."""
+        """Block migration and explain how to move the database manually."""
         self._legacy_wal()
-        with patch.object(os, "link", side_effect=PermissionError("no hard links")):
-            recall.migrate_db_location()
+
+        def refuse_link(src, dst):
+            """Leave temporary sidecars behind when publication fails."""
+            for suffix in ("-wal", "-shm", "-journal"):
+                Path(src + suffix).touch()
+            raise PermissionError("link denied")
+
+        with patch.object(os, "link", side_effect=refuse_link):
+            self._blocked()
+        message = self.stderr.getvalue()
+        self.assertIn("link denied", message)
+        self.assertIn("does not support hard links", message)
+        self.assertIn("close all users", message.lower())
+        self.assertIn(f"to {self.db} by hand", message)
+        self.assertEqual(list(self.db.parent.glob("memex.db.*")), [])
+
+    def test_schema_failure_keeps_legacy_for_retry(self):
+        """A failed upgrade must leave the original usable and the destination free."""
+        self._legacy_wal()
+        with patch.object(recall, "migrate_schema", side_effect=sqlite3.OperationalError("upgrade failed")):
+            self._blocked()
+        self.assertIn("upgrade failed", self.stderr.getvalue())
+        self.assertEqual(list(self.db.parent.glob("memex.db.*")), [])
+        self.assertEqual(recall.cli(), 0)
         self.assertFalse(self.old.exists())
         with closing(sqlite3.connect(self.db)) as migrated:
             self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_legacy_schema_is_current_at_publication(self):
+        """Inspect the upgraded copy before the destination becomes visible."""
+        with closing(sqlite3.connect(self.old)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("CREATE TABLE sessions (session_id TEXT PRIMARY KEY, timestamp INTEGER)")
+        link = os.link
+
+        def publish(src, dst):
+            """Check the committed version before linking the file."""
+            self.assertFalse(Path(src + "-wal").exists())
+            self.assertEqual(Path(src).read_bytes()[18:20], b"\x01\x01", "the copy must not be in WAL mode")
+            self.assertEqual(recall.read_db_schema_version(Path(src)), recall.SCHEMA_VERSION)
+            link(src, dst)
+
+        with patch.object(os, "link", side_effect=publish):
+            recall.migrate_db_location()
+        self.assertEqual(recall.read_db_schema_version(self.db), recall.SCHEMA_VERSION)
 
     def test_nonempty_wal_after_move_is_kept(self):
         """Leave a nonempty sidecar at the legacy path for recovery."""

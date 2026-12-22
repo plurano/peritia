@@ -680,6 +680,7 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
 
 
 NAME_END = r'[\w.+-]$'  # a character that continues a file or folder name
+REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
 
 
 def names_file(document: Path, rel: str) -> bool:
@@ -687,7 +688,8 @@ def names_file(document: Path, rel: str) -> bool:
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
     wanted = Path(rel).parts
     for found in re.finditer(rf'{re.escape(wanted[-1])}(?![\w/-]|\.\w)', text):
-        before = re.search(r'[^\s`"\'()<>\[\]]*$', text[max(0, found.start() - 300):found.start()]).group()
+        prefix = text[max(0, found.start() - 300):found.start()]
+        before = re.search(rf'[^{REFERENCE_DELIMITERS}]*$', prefix).group()
         *folders, joined = before.split('/')
         if re.search(NAME_END, joined):  # the tail of a longer file name, such as rerun.py
             continue
@@ -708,7 +710,7 @@ def resolved_folders(folders: list[str]) -> list[str]:
 
 
 def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
-    """Compare from the file outwards; the outermost named part may carry text such as 'path='."""
+    """Allow a wrapper such as 'path=' or a folder cut short at a reference delimiter."""
     shared = min(len(named), len(wanted))
     if not shared:
         return True
@@ -720,8 +722,10 @@ def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
         return True
     if len(named) > shared:
         return False
-    long, short = (first, target) if len(first) > len(target) else (target, first)
-    return long.endswith(short) and not re.search(NAME_END, long[:-len(short)])
+    if len(first) < len(target):
+        boundary = target[-len(first) - 1]
+        return target.endswith(first) and re.fullmatch(rf'[{REFERENCE_DELIMITERS}]', boundary) is not None
+    return first.endswith(target) and not re.search(NAME_END, first[:-len(target)])
 
 
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
@@ -1161,13 +1165,21 @@ class CopyEmbeddingInputs:
 
 
 def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include_grouped, *, refill_paths=None):
-    """Resolve the embedding endpoint only for grouped adoption or explicit options."""
+    """Validate cache endpoints, treating an unused inherited judge as a refill hint."""
     if base_url == '':
         validate_base_url(base_url, '--base-url')
-    judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
+    if include_grouped and base_url is None and embed_base_url is not None:
+        endpoint = validate_base_url(embed_base_url, '--embed-base-url')
+        try:
+            judge = provider_id(os.environ.get('PERITIA_LLM_BASE_URL'))
+        except ValueError:
+            judge = ''
+    else:
+        judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
+        judge = provider_id(judge)
     embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
                                     model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
-                                    endpoint, dims, refill_paths, judge_endpoint=provider_id(judge))
+                                    endpoint, dims, refill_paths, judge_endpoint=judge)
     if include_grouped:
         embedding.require_cache()
     return embedding

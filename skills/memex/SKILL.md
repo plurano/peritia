@@ -119,6 +119,7 @@ If results are missing `File:` paths, run `--reindex` to backfill.
 ## Notes
 
 - Index is stored at `~/.memex.db` (SQLite FTS5, auto-migrated from legacy paths)
+- To downgrade, close all users of the database and move `~/.memex.db` back to `~/.claude/recall.db` for v0.1–v0.2 or `~/.recall.db` for v0.3–v0.4.
 - Indexes both `~/.claude/projects/` (Claude Code) and `~/.codex/sessions/` (Codex)
 - Each session shows a one-line summary (first meaningful user message)
 - Subagent sessions are hidden by default; use `--include-subagents` to show them
