@@ -207,8 +207,13 @@ changed inputs and records failed judgments as unjudged. Each run builds
 `groups.tsv`, writes the current candidate pairs with their current cosine and
 rank to `groups.tsv.pairs.tsv`, then publishes `groups.tsv.generation.json`.
 This version 2 manifest records `judge_endpoint` and `embed_endpoint` without
-credentials. `groups_sha256` binds both IDs to the groups file digest, and
+credentials, and `candidates_sha256` for the set of candidates it compared.
+`groups_sha256` binds these to the groups file digest, and
 `pairs_sha256` covers the pair snapshot. Copy all three files together.
+Adoption stops if its candidate table holds a different set, for example after
+an overlap run with `--limit` or with a checkout missing. Give both commands
+the same table. Version 1 manifests do not record the set, so adoption cannot
+check it. Rerun overlap to add it.
 Readers check the hashes and accept the older `<stem>.generation.json` name
 only when `<groups>.generation.json` is absent.
 A change to k or to the embedding space can drop an edge while its judgment

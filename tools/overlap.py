@@ -22,9 +22,9 @@ import re
 import sys
 import urllib.error
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
@@ -699,7 +699,7 @@ def build_groups(
     components = _connected_components(graph)
     if len(components) > MAX_GROUPS:
         raise ValueError(f"{len(components)} overlap groups exceed the limit of {MAX_GROUPS}. "
-                         "No groups were published; use --limit to process fewer candidates.")
+                         "No groups were published. Split the candidate table, and adopt each part with its own groups.")
     groups: list[dict[str, Any]] = []
     for i, comp in enumerate(components, 1):
         members_sorted = sorted(comp)
@@ -905,12 +905,22 @@ def _select_manifest(manifest: Path, groups_path: Path) -> Path:
     return legacy if legacy.exists() else manifest
 
 
+def candidates_sha256(candidate_ids: Iterable[str]) -> str:
+    """Identify a set of candidates, whatever their order."""
+    return text_sha256(canonical_json(sorted(candidate_ids)))
+
+
 @dataclass(frozen=True)
 class OverlapEndpoints:
-    """Provider IDs recorded by overlap, empty for an unknown generation."""
+    """Provider IDs and the screened candidates recorded by overlap, empty for an unknown generation."""
 
     judge_endpoint: str = ""
     embed_endpoint: str = ""
+    candidates_sha256: str = ""
+
+    def screened(self, candidate_ids: Iterable[str]) -> bool:
+        """Report whether overlap compared exactly these candidates, or left no record of them."""
+        return self.candidates_sha256 in ("", candidates_sha256(candidate_ids))
 
     def copy_vectors_allowed(self, selected_embed: str) -> bool:
         """Use vectors only from the shared endpoint that produced this generation."""
@@ -918,8 +928,8 @@ class OverlapEndpoints:
 
 
 def _generation(groups_sha: str, pairs_sha: str, endpoints: OverlapEndpoints) -> dict:
-    """Bind both provider IDs to the groups digest so a manifest-only edit fails verification."""
-    ids = {"judge_endpoint": endpoints.judge_endpoint, "embed_endpoint": endpoints.embed_endpoint}
+    """Bind the provider IDs and candidates to the groups digest so a manifest-only edit fails verification."""
+    ids = asdict(endpoints)
     bound_sha = text_sha256(canonical_json({"groups_sha256": groups_sha, **ids}))
     return {"version": GENERATION_VERSION, "groups_sha256": bound_sha, "pairs_sha256": pairs_sha, **ids}
 
@@ -956,10 +966,10 @@ def _verified_endpoints(record: Any, groups_sha: str, pairs_sha: str) -> Overlap
         raise ValueError("invalid generation version")
     if record == {"version": 1, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}:
         return OverlapEndpoints()
-    judge, embed = record.get("judge_endpoint"), record.get("embed_endpoint")
-    if not isinstance(judge, str) or not isinstance(embed, str):
-        raise ValueError("invalid generation endpoints")
-    endpoints = OverlapEndpoints(provider_id(judge), provider_id(embed))
+    judge, embed, screened = (record.get(name) for name in ("judge_endpoint", "embed_endpoint", "candidates_sha256"))
+    if not isinstance(judge, str) or not isinstance(embed, str) or not isinstance(screened, str):
+        raise ValueError("invalid generation endpoints or candidates")
+    endpoints = OverlapEndpoints(provider_id(judge), provider_id(embed), screened)
     if record != _generation(groups_sha, pairs_sha, endpoints):
         raise ValueError("mismatched generation")
     return endpoints
@@ -1108,6 +1118,7 @@ def run(
         candidates = load_candidates(candidates_tsv, checkouts)
         if limit is not None:
             candidates = candidates[:limit]
+        endpoints = replace(endpoints, candidates_sha256=candidates_sha256(item.item_id for item in candidates))
         existing = load_existing_skills(skills_dir)
         all_items = candidates + existing
 

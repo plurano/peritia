@@ -23,13 +23,14 @@
  from pathlib import Path
  from unittest.mock import patch
  
-@@ -29,23 +35,27 @@
+@@ -29,23 +35,28 @@
      """Base class that sets up an in-memory DB with the recall schema."""
  
      def setUp(self):
 +        """Create an in-memory database with the recall schema for each test."""
          self.conn = sqlite3.connect(":memory:")
          recall.create_schema(self.conn)
++        self.conn.commit()
  
      def tearDown(self):
 +        """Close the test's in-memory database connection."""
@@ -55,7 +56,7 @@
          self.conn.executemany(
              "INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)",
              [(session_id, role, text) for role, text in messages],
-@@ -57,58 +67,77 @@
+@@ -57,58 +68,77 @@
  class TestSanitizeFtsQuery(unittest.TestCase):
  
      def test_plain_words_unchanged(self):
@@ -141,7 +142,7 @@
          self._insert_session("s1", project="/Users/admin/work")
          self._insert_messages("s1", [("user", "hello")])
  
-@@ -116,6 +145,7 @@
+@@ -116,6 +146,7 @@
          self.assertEqual(len(results), 1)
  
      def test_child_project_found(self):
@@ -149,7 +150,7 @@
          self._insert_session("s1", project="/Users/admin/work/subdir")
          self._insert_messages("s1", [("user", "hello")])
  
-@@ -123,6 +153,7 @@
+@@ -123,6 +154,7 @@
          self.assertEqual(len(results), 1)
  
      def test_sibling_project_excluded(self):
@@ -157,7 +158,7 @@
          self._insert_session("s1", project="/Users/admin/work2")
          self._insert_messages("s1", [("user", "hello")])
  
-@@ -135,29 +166,35 @@
+@@ -135,29 +167,35 @@
  class TestInferProjectFromPath(unittest.TestCase):
  
      def test_standard_path(self):
@@ -194,7 +195,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              real_dir = Path(tmpdir) / "real"
              link_dir = Path(tmpdir) / "link"
-@@ -172,31 +209,36 @@
+@@ -172,31 +210,36 @@
  class TestResumeCommand(unittest.TestCase):
  
      def test_claude_resume_command(self):
@@ -239,7 +240,7 @@
              1709510400000, "", 0.0, "hello world",
          )
          result = recall.result_to_dict(row, summary_len=20, include_summary=False)
-@@ -208,33 +250,52 @@
+@@ -208,33 +251,52 @@
  class TestCJKHelpers(unittest.TestCase):
  
      def test_contains_cjk_chinese(self):
@@ -292,7 +293,7 @@
          self._insert_session("s1", project="/test")
          self._insert_messages("s1", [("user", "讨论WebSocket重连策略")])
  
-@@ -243,6 +304,7 @@
+@@ -243,6 +305,7 @@
          self.assertEqual(results[0][0], "s1")
  
      def test_cjk_no_match(self):
@@ -300,7 +301,7 @@
          self._insert_session("s1", project="/test")
          self._insert_messages("s1", [("user", "讨论WebSocket")])
  
-@@ -255,6 +317,7 @@
+@@ -255,6 +318,7 @@
  class TestLikeFallback(DBTestCase):
  
      def test_special_char_query(self):
@@ -308,7 +309,7 @@
          self._insert_session("s1", project="/test")
          self._insert_messages("s1", [("user", "check local-command-caveat handling")])
  
-@@ -264,6 +327,7 @@
+@@ -264,6 +328,7 @@
          self.assertEqual(len(results), 1)
  
      def test_percent_in_query_escaped(self):
@@ -316,7 +317,7 @@
          self._insert_session("s1", project="/test")
          self._insert_messages("s1", [("user", "100% done")])
  
-@@ -276,12 +340,15 @@
+@@ -276,12 +341,15 @@
  class TestEscapeLike(unittest.TestCase):
  
      def test_percent_escaped(self):
@@ -332,7 +333,7 @@
          self.assertEqual(recall.escape_like("hello"), "hello")
  
  
-@@ -290,9 +357,10 @@
+@@ -290,9 +358,10 @@
  class TestSubagentFiltering(DBTestCase):
  
      def test_subagents_hidden_by_default(self):
@@ -345,7 +346,7 @@
          self._insert_messages("sub1", [("user", "subtask")])
  
          results = recall.list_sessions(self.conn, include_subagents=False)
-@@ -301,9 +369,10 @@
+@@ -301,9 +370,10 @@
          self.assertNotIn("sub1", session_ids)
  
      def test_subagents_shown_with_flag(self):
@@ -358,7 +359,7 @@
          self._insert_messages("sub1", [("user", "subtask")])
  
          results = recall.list_sessions(self.conn, include_subagents=True)
-@@ -315,10 +384,12 @@
+@@ -315,10 +385,12 @@
  class TestSubagentDetection(unittest.TestCase):
  
      def test_subagent_path(self):
@@ -371,7 +372,7 @@
          path = "/Users/test/.claude/projects/-Users-test-work/session.jsonl"
          self.assertIsNone(recall.subagent_parent_session_id(path))
  
-@@ -328,6 +399,7 @@
+@@ -328,6 +400,7 @@
  class TestOrphanCleanup(DBTestCase):
  
      def test_removes_orphaned_sessions(self):
@@ -379,7 +380,7 @@
          # Insert a session pointing to a non-existent file
          self._insert_session("orphan1", file_path="/nonexistent/path.jsonl")
          self._insert_messages("orphan1", [("user", "old")])
-@@ -339,6 +411,7 @@
+@@ -339,6 +412,7 @@
          self.assertEqual(remaining, 0)
  
      def test_keeps_existing_files(self):
@@ -387,7 +388,7 @@
          # Use a file that exists
          with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as f:
              existing_path = f.name
-@@ -362,6 +435,7 @@
+@@ -362,6 +436,7 @@
  class TestSlugDeduplication(unittest.TestCase):
  
      def test_unique_slugs_unchanged(self):
@@ -395,7 +396,7 @@
          results = [
              recall.SearchResult("sess-aaa11111", "claude", "", "/test", "slug-a", 1000, "", 0.0, ""),
              recall.SearchResult("sess-bbb22222", "claude", "", "/test", "slug-b", 1000, "", 0.0, ""),
-@@ -371,6 +445,7 @@
+@@ -371,6 +446,7 @@
          self.assertEqual(slugs["sess-bbb22222"], "slug-b")
  
      def test_duplicate_slugs_get_suffix(self):
@@ -403,7 +404,7 @@
          results = [
              recall.SearchResult("sess-aaa11111", "claude", "", "/test", "same-slug", 1000, "", 0.0, ""),
              recall.SearchResult("sess-bbb22222", "claude", "", "/test", "same-slug", 1000, "", 0.0, ""),
-@@ -381,6 +456,7 @@
+@@ -381,6 +457,7 @@
          self.assertNotEqual(slugs["sess-aaa11111"], slugs["sess-bbb22222"])
  
      def test_mixed_unique_and_duplicate(self):
@@ -411,7 +412,7 @@
          results = [
              recall.SearchResult("sess-aaa11111", "claude", "", "/test", "dup", 1000, "", 0.0, ""),
              recall.SearchResult("sess-bbb22222", "claude", "", "/test", "dup", 1000, "", 0.0, ""),
-@@ -396,22 +472,28 @@
+@@ -396,22 +473,28 @@
  class TestNoiseFiltering(unittest.TestCase):
  
      def test_system_reminder_is_noise(self):
@@ -440,7 +441,7 @@
          self.assertTrue(is_noise("  <system-reminder>content"))
  
  
-@@ -420,20 +502,25 @@
+@@ -420,20 +503,25 @@
  class TestExtractText(unittest.TestCase):
  
      def test_string_passthrough(self):
@@ -466,7 +467,7 @@
          self.assertEqual(extract_text(None), "")
  
  
-@@ -442,17 +529,20 @@
+@@ -442,17 +530,20 @@
  class TestFormatTimestamp(unittest.TestCase):
  
      def test_date_only(self):
@@ -487,7 +488,7 @@
          self.assertEqual(recall.format_timestamp(0), "unknown")
          self.assertEqual(recall.format_timestamp(None), "unknown")
  
-@@ -462,15 +552,18 @@
+@@ -462,15 +553,18 @@
  class TestMakeExcerpt(unittest.TestCase):
  
      def test_short_text_unchanged(self):
@@ -506,7 +507,7 @@
          text = "x" * 200 + "NEEDLE" + "y" * 200
          result = recall.make_excerpt(text, "NEEDLE")
          self.assertIn("NEEDLE", result)
-@@ -481,6 +574,7 @@
+@@ -481,6 +575,7 @@
  class TestDirCheckpoint(DBTestCase):
  
      def test_checkpoint_table_created(self):
@@ -514,7 +515,7 @@
          # Verify the table exists
          row = self.conn.execute(
              "SELECT name FROM sqlite_master WHERE type='table' AND name='dir_checkpoints'"
-@@ -488,6 +582,7 @@
+@@ -488,6 +583,7 @@
          self.assertIsNotNone(row)
  
      def test_checkpoint_skips_unchanged_dirs(self):
@@ -522,7 +523,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              # Create a session file
              session_file = os.path.join(tmpdir, "test.jsonl")
-@@ -507,6 +602,7 @@
+@@ -507,6 +603,7 @@
              self.assertEqual(len(files2), 0)
  
      def test_force_ignores_checkpoints(self):
@@ -530,7 +531,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              session_file = os.path.join(tmpdir, "test.jsonl")
              with open(session_file, "w") as f:
-@@ -524,6 +620,7 @@
+@@ -524,6 +621,7 @@
              self.assertEqual(len(files), 1)
  
      def test_nonexistent_dir(self):
@@ -538,7 +539,7 @@
          files = recall._collect_files_with_dir_checkpoint(
              self.conn, Path("/nonexistent/dir"), "claude", force=False
          )
-@@ -535,6 +632,7 @@
+@@ -535,6 +633,7 @@
  class TestClaudeSessionParser(unittest.TestCase):
  
      def test_basic_parsing(self):
@@ -546,7 +547,7 @@
          with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
              entries = [
                  {"type": "user", "role": "user", "message": {"content": "hello world"}, "timestamp": "2026-03-04T10:00:00Z"},
-@@ -554,6 +652,7 @@
+@@ -554,6 +653,7 @@
              os.unlink(path)
  
      def test_noise_filtered(self):
@@ -554,7 +555,7 @@
          with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
              entries = [
                  {"type": "user", "role": "user", "message": {"content": "<system-reminder>noise</system-reminder>"}},
-@@ -573,6 +672,7 @@
+@@ -573,6 +673,7 @@
              os.unlink(path)
  
      def test_top_level_content_parsed(self):
@@ -562,7 +563,7 @@
          with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
              entries = [
                  {"type": "user", "role": "user", "content": "top level content"},
-@@ -609,17 +709,21 @@
+@@ -609,17 +710,21 @@
  class TestParseIsoTimestamp(unittest.TestCase):
  
      def test_z_suffix(self):
@@ -584,7 +585,7 @@
          self.assertIsNone(recall.parse_iso_timestamp("not a date"))
  
  
-@@ -627,6 +731,23 @@
+@@ -627,6 +732,23 @@
  
  class TestSchemaMigration(unittest.TestCase):
  
@@ -608,7 +609,7 @@
      def test_migrate_adds_missing_columns(self):
          """Simulate an old schema without summary/subagent columns."""
          conn = sqlite3.connect(":memory:")
-@@ -655,10 +776,456 @@
+@@ -655,10 +777,456 @@
          conn.close()
  
  
@@ -1066,7 +1067,7 @@
               patch.object(recall, "detect_commit_sha", return_value="abc1234"):
              payload = recall.build_version_payload()
          self.assertEqual(payload["name"], "memex")
-@@ -670,6 +1237,7 @@
+@@ -670,6 +1238,7 @@
          self.assertIsNone(payload["db_schema_version"])
  
      def test_read_db_schema_version(self):
@@ -1074,7 +1075,7 @@
          with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
              db_path = Path(f.name)
          try:
-@@ -686,6 +1254,7 @@
+@@ -686,6 +1255,7 @@
  class TestDoctorPayload(DBTestCase):
  
      def test_doctor_payload_contains_expected_fields(self):
@@ -1082,7 +1083,7 @@
          self._insert_session("s1", source="codex", summary="hello")
          self._insert_messages("s1", [("user", "hello")])
          payload = recall.build_doctor_payload(self.conn)
-@@ -702,6 +1271,7 @@
+@@ -702,6 +1272,7 @@
  class TestDoctorFixes(DBTestCase):
  
      def test_fix_indexes_when_empty(self):
@@ -1090,7 +1091,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              claude_dir = Path(tmpdir) / ".claude" / "projects"
              codex_dir = Path(tmpdir) / ".codex" / "sessions"
-@@ -714,7 +1284,7 @@
+@@ -714,7 +1285,7 @@
                      {
                          "type": "user",
                          "role": "user",
@@ -1099,7 +1100,7 @@
                          "message": {"content": "hello"},
                          "timestamp": "2026-03-05T10:00:00Z",
                      }
-@@ -739,6 +1309,7 @@
+@@ -739,6 +1310,7 @@
      """Recent sessions must rank higher than older ones at equal BM25 relevance."""
  
      def test_recent_session_ranks_higher(self):
@@ -1107,7 +1108,7 @@
          now_ms = int(time.time() * 1000)
          old_ts = now_ms - 90 * 86_400_000  # 90 days ago
          new_ts = now_ms - 1 * 86_400_000   # 1 day ago
-@@ -760,7 +1331,150 @@
+@@ -760,7 +1332,261 @@
  class TestIncrementalIndexFileUpdate(DBTestCase):
      """Appended file content must be re-indexed even if directory mtime is unchanged."""
  
@@ -1161,8 +1162,7 @@
 +            (root / folder / "shared.jsonl").write_text(json.dumps({"type": "user", "message": {"content": word}}) + "\n")
 +        for _ in range(3):
 +            recall.index_sessions(self.conn, force=True)
-+            rows = self.conn.execute("SELECT text FROM messages WHERE session_id = 'shared' ORDER BY text").fetchall()
-+            self.assertEqual(rows, [("alphaword",), ("bravoword",)])
++            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
 +
 +    def _shared_session(self):
 +        """Index two transcripts with the same session ID and return their paths."""
@@ -1177,8 +1177,29 @@
 +
 +    def _shared_words(self):
 +        """Return the indexed messages of the shared session."""
-+        return [text for text, in self.conn.execute(
-+            "SELECT text FROM messages WHERE session_id = 'shared' ORDER BY text")]
++        return [text for row_id, text in self.conn.execute("SELECT session_id, text FROM messages ORDER BY text")
++                if recall.public_session_id(row_id) == "shared"]
++
++    def _merge_as_older_version(self):
++        """Give transcripts with one session ID a single row that names the last file, as older versions did."""
++        rows = self.conn.execute("SELECT * FROM sessions ORDER BY file_path").fetchall()
++        self.conn.execute("DELETE FROM sessions")
++        for row_id, *rest in rows:
++            session_id = recall.public_session_id(row_id)
++            self.conn.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (session_id, *rest))
++            self.conn.execute("UPDATE messages SET session_id = ? WHERE session_id = ?", (session_id, row_id))
++        self.conn.execute("DELETE FROM metadata WHERE key = '_row_per_file'")
++
++    def _index_without(self, unreadable, force=False):
++        """Index while one transcript cannot be read."""
++        parsers = {name: getattr(recall, name) for name in ("parse_claude_session", "parse_codex_session")}
++
++        def parse(name, path):
++            """Fail for one transcript only."""
++            return None if path == str(unreadable) else parsers[name](path)
++
++        with patch.multiple(recall, **{name: partial(parse, name) for name in parsers}):
++            recall.index_sessions(self.conn, force=force)
 +
 +    @staticmethod
 +    def _append(path, word):
@@ -1191,27 +1212,116 @@
 +    def test_unreadable_file_keeps_its_shared_session(self):
 +        """Neither kind of reindexing drops messages of a file that cannot be read, whichever file it is."""
 +        paths = self._shared_session()
-+        read = recall._read_claude_messages
-+
-+        def read_except(unreadable, path):
-+            """Fail for one transcript only."""
-+            return None if path == str(unreadable) else read(path)
-+
 +        for legacy in (False, True):
 +            for unreadable in paths:
 +                for force in (True, False):
 +                    with self.subTest(legacy=legacy, unreadable=unreadable.parent.name, force=force):
-+                        if legacy:  # Indexes from before session_files name only one file.
-+                            self.conn.execute("DELETE FROM session_files")
++                        if legacy:
++                            self._merge_as_older_version()
 +                        before = self._shared_words()
-+                        other = paths[unreadable == paths[0]]
-+                        self._append(other, "laterword")
-+                        with patch.object(recall, "_read_claude_messages",
-+                                          side_effect=partial(read_except, unreadable)):
-+                            recall.index_sessions(self.conn, force=force)
-+                        self.assertEqual(self._shared_words(), before)
++                        self._append(paths[unreadable == paths[0]], f"laterword{len(before)}")
++                        expected = sorted([*before, f"laterword{len(before)}"])
++                        for _ in range(2):  # The second run must not drop or repeat anything.
++                            self._index_without(unreadable, force)
++                            self.assertEqual(self._shared_words(), expected)
++                        recall.index_sessions(self.conn)
++                        self.assertEqual(self._shared_words(), expected)
++                        paths_in_index = self.conn.execute("SELECT file_path FROM sessions ORDER BY file_path").fetchall()
++                        self.assertEqual(paths_in_index, [(str(path),) for path in paths])
++
++    def test_old_codex_index_keeps_an_unreadable_file(self):
++        """The ID inside a Codex transcript can differ from its file name, so the name cannot rule it out."""
++        root = self._session_file().parent
++        paths = [root / "rollout-a.jsonl", root / "rollout-b.jsonl"]
++        with patch.object(recall, "CLAUDE_PROJECTS_DIR", root / "none"), patch.object(recall, "CODEX_SESSIONS_DIR", root):
++            for path, word in zip(paths, ("alphaword", "bravoword"), strict=True):
++                rows = [{"type": "session_meta", "payload": {"id": "shared", "cwd": f"/srv/{word}"}},
++                        {"type": "response_item", "payload": {
++                            "role": "user", "content": [{"type": "input_text", "text": word}]}}]
++                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
++            for unreadable in paths:
++                for force in (True, False):
++                    with self.subTest(unreadable=unreadable.name, force=force):
 +                        recall.index_sessions(self.conn, force=True)
-+                        self.assertEqual(self._shared_words(), sorted([*before, "laterword"]))
++                        self._merge_as_older_version()
++                        for _ in range(2):
++                            self._index_without(unreadable, force)
++                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
++                        # Until the file can be read, its project may be unknown but must not be another file's.
++                        other = "bravoword" if unreadable == paths[0] else "alphaword"
++                        word = "alphaword" if unreadable == paths[0] else "bravoword"
++                        self.assertEqual(recall.search(self.conn, word, project=f"/srv/{other}"), [])
++                        recall.index_sessions(self.conn)
++                        self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
++                        self.assertEqual(len(recall.search(self.conn, word, project=f"/srv/{word}")), 1)
++
++    def test_project_search_stays_in_the_project_of_each_file(self):
++        """A shared session ID must not show one project's text in a search of another project."""
++        paths = self._shared_session()
++        for path in paths:
++            path.write_text(json.dumps({"type": "user", "cwd": f"/srv/{path.parent.name}", "message": {
++                "content": f"commonword {path.parent.name}word"}}) + "\n")
++        recall.index_sessions(self.conn, force=True)
++        for legacy in (False, True):
++            if legacy:
++                self._merge_as_older_version()
++                recall.index_sessions(self.conn)
++            for own, other in (("first", "second"), ("second", "first")):
++                with self.subTest(legacy=legacy, project=own):
++                    result, = recall.search(self.conn, "commonword", project=f"/srv/{own}")
++                    self.assertIn(f"{own}word", result.excerpt)
++                    self.assertEqual(result.file_path, str(paths[own == "second"]))
++                    self.assertEqual(recall.result_to_dict(result)["session_id"], "shared")
++                    self.assertEqual(recall.search(self.conn, f"{other}word", project=f"/srv/{own}"), [])
++
++    def test_deleted_file_is_dropped_while_its_sibling_is_unreadable(self):
++        """An unreadable transcript protects its own messages only."""
++        for force in (True, False):
++            with self.subTest(force=force):
++                paths = self._shared_session() if force else paths
++                if not force:
++                    paths[1].write_text(json.dumps({"type": "user", "message": {"content": "bravoword"}}) + "\n")
++                    recall.index_sessions(self.conn, force=True)
++                paths[1].unlink()
++                self.assertEqual(recall.search(self.conn, "bravoword"), [])
++                self.conn.execute("DELETE FROM metadata WHERE key LIKE '%prune%'")
++                self._index_without(paths[0], force)
++                self.assertEqual(self._shared_words(), ["alphaword"])
++
++    def test_unlistable_folder_keeps_its_sessions(self):
++        """A folder that cannot be listed says nothing about the transcripts inside it."""
++        paths = self._shared_session()
++        listed, real = [str(paths[0].parent)], os.scandir
++
++        def scandir(path):
++            """Refuse to list one folder."""
++            if str(path) in listed:
++                raise PermissionError(13, "Permission denied", str(path))
++            return real(path)
++
++        for legacy in (False, True):
++            for folder in (paths[0].parent, paths[1].parent, paths[0].parent.parent):
++                with self.subTest(legacy=legacy, folder=folder.name):
++                    if legacy:
++                        self._merge_as_older_version()
++                    listed[:] = [str(folder)]
++                    with patch.object(os, "scandir", scandir):
++                        for force in (True, False):
++                            recall.index_sessions(self.conn, force=force)
++                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
++                    recall.index_sessions(self.conn)
++                    self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
++                    self.assertEqual(self.conn.execute(
++                        "SELECT COUNT(*) FROM sessions WHERE file_path = ''").fetchone(), (0,))
++
++    def test_only_a_missing_file_counts_as_deleted(self):
++        """A closed folder hides nothing, whereas a missing file or parent does."""
++        path = self._session_file()
++        self.assertFalse(recall._file_missing(str(path)))
++        self.assertTrue(recall._file_missing(str(path / "child")))
++        self.assertTrue(recall._file_missing(str(path) + "x"))
++        with patch.object(os, "stat", side_effect=PermissionError):
++            self.assertFalse(recall._file_missing(str(path)))
 +
 +    def test_changed_file_keeps_the_rest_of_its_session(self):
 +        """An update to one transcript neither drops nor repeats the messages of the other."""
@@ -1224,17 +1334,14 @@
 +                             ["alphaword", "bravoword", *(f"laterword{n}" for n in range(number + 1))])
 +
 +    def test_removed_file_leaves_the_rest_of_its_session(self):
-+        """Pruning drops only the messages of the missing transcript, then the whole session."""
++        """Pruning drops only the missing transcript, then the whole session."""
 +        paths = self._shared_session()
 +        paths[1].unlink()
-+        self.assertEqual(recall.prune_orphan_sessions(self.conn), 0)
-+        recall.index_sessions(self.conn)
++        self.assertEqual(recall.prune_orphan_sessions(self.conn), 1)
 +        self.assertEqual(self._shared_words(), ["alphaword"])
 +        paths[0].unlink()
 +        self.assertEqual(recall.prune_orphan_sessions(self.conn), 1)
 +        self.assertEqual(self._shared_words(), [])
-+        self.assertEqual(self.conn.execute(
-+            "SELECT COUNT(*) FROM session_files WHERE session_id = 'shared'").fetchone(), (0,))
 +
 +    def test_changed_session_id_moves_the_messages(self):
 +        """A Codex transcript that gains an ID leaves its old session and joins the other file's."""
@@ -1246,19 +1353,24 @@
 +            paths[0].write_text("".join(json.dumps(row) + "\n" for row in rows))
 +            paths[1].write_text(json.dumps(rows[1]) + "\n")
 +            recall.index_sessions(self.conn, force=True)
-+            count = "SELECT session_id, COUNT(*) FROM messages GROUP BY session_id ORDER BY session_id"
-+            self.assertEqual(self.conn.execute(count).fetchall(), [("joined", 1), ("rollout-b", 1)])
++
++            def session_ids():
++                """Return the public session ID of each message."""
++                return sorted(recall.public_session_id(row_id)
++                              for row_id, in self.conn.execute("SELECT session_id FROM messages"))
++
++            self.assertEqual(session_ids(), ["joined", "rollout-b"])
 +            paths[1].write_text(paths[0].read_text())
 +            for force in (False, True, False):
 +                recall.index_sessions(self.conn, force=force)
-+                self.assertEqual(self.conn.execute(count).fetchall(), [("joined", 2)])
++                self.assertEqual(session_ids(), ["joined", "joined"])
 +
      def test_appended_file_reindexed(self):
 +        """Verify that appended messages are indexed even when the directory time is unchanged."""
          with tempfile.TemporaryDirectory() as tmpdir:
              session_file = os.path.join(tmpdir, "test-session.jsonl")
              with open(session_file, "w") as f:
-@@ -801,6 +1515,7 @@
+@@ -801,6 +1627,7 @@
  
      @patch("sys.stderr", new_callable=io.StringIO)
      def test_fts_error_falls_back_to_like(self, _mock_stderr):
@@ -1266,7 +1378,7 @@
          self._insert_session("s1", project="/test")
          self._insert_messages("s1", [("user", "deploy kubernetes cluster")])
  
-@@ -829,8 +1544,9 @@
+@@ -829,8 +1656,9 @@
              path = f.name
  
          try:
@@ -1277,7 +1389,7 @@
              importlib.reload(read_session)
              messages = list(read_session.iter_messages(path))
              self.assertEqual(len(messages), 1)
-@@ -838,6 +1554,7 @@
+@@ -838,6 +1666,7 @@
              os.unlink(path)
  
      def test_top_level_content_is_not_dropped(self):
@@ -1285,7 +1397,7 @@
          with tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False) as f:
              f.write(json.dumps({
                  "type": "user",
-@@ -847,8 +1564,9 @@
+@@ -847,8 +1676,9 @@
              path = f.name
  
          try:
@@ -1296,7 +1408,7 @@
              importlib.reload(read_session)
              messages = list(read_session.iter_messages(path))
              self.assertEqual(messages, [("user", "top level content survives")])
-@@ -894,7 +1612,7 @@
+@@ -894,7 +1724,7 @@
              with open(path, "w") as f:
                  entries = [
                      {"timestamp": "2026-03-04T10:00:00Z", "type": "session_meta",
@@ -1305,7 +1417,7 @@
                      {"timestamp": "2026-03-04T10:00:01Z", "type": "response_item",
                       "payload": {"role": "user", "content": "hello"}},
                      {"timestamp": "2026-03-04T10:00:02Z", "type": "response_item",
-@@ -908,7 +1626,7 @@
+@@ -908,7 +1738,7 @@
              metadata, messages = result
              self.assertEqual(metadata["source"], "codex")
              self.assertEqual(metadata["session_id"], "my-session")
@@ -1314,7 +1426,7 @@
              self.assertEqual(len(messages), 2)
              self.assertEqual(metadata["summary"], "hello")
          finally:
-@@ -1005,6 +1723,7 @@
+@@ -1005,6 +1835,7 @@
      """End-to-end tests for CLI output formats and behavior."""
  
      def test_search_returns_results(self):
@@ -1322,7 +1434,7 @@
          self._insert_session("s1", project="/test/proj", summary="hello world")
          self._insert_messages("s1", [("user", "hello world search term")])
  
-@@ -1013,6 +1732,7 @@
+@@ -1013,6 +1844,7 @@
          self.assertEqual(results[0][0], "s1")
  
      def test_json_result_has_all_fields(self):
@@ -1330,7 +1442,7 @@
          self._insert_session("s1", project="/test", source="claude", summary="test summary")
          self._insert_messages("s1", [("user", "hello search term")])
  
-@@ -1031,6 +1751,7 @@
+@@ -1031,6 +1863,7 @@
              self.assertIn(field, result_dict, f"Missing field: {field}")
  
      def test_list_with_offset_pagination(self):
@@ -1338,7 +1450,7 @@
          for i in range(5):
              ts = int(time.time() * 1000) - i * 86_400_000
              self._insert_session(f"s{i}", timestamp=ts)
-@@ -1046,24 +1767,28 @@
+@@ -1046,24 +1879,28 @@
          self.assertEqual(len(ids1 & ids2), 0)
  
      def test_doctor_payload_has_suggestions(self):
@@ -1373,7 +1485,7 @@
          now_ms = int(time.time() * 1000)
          for i in range(5):
              ts = now_ms - i * 86_400_000
-@@ -1089,7 +1814,30 @@
+@@ -1089,7 +1926,30 @@
  class TestVersionConsistency(unittest.TestCase):
      """Verify version strings are consistent across files."""
  
@@ -1404,7 +1516,7 @@
          skill_md = Path(__file__).resolve().parent.parent / "SKILL.md"
          content = skill_md.read_text(encoding="utf-8")
          import re
-@@ -1103,7 +1851,19 @@
+@@ -1103,7 +1963,19 @@
  class TestFallbackPagination(DBTestCase):
      """Verify offset is correctly applied through fallback search paths."""
  
@@ -1424,7 +1536,7 @@
          for i in range(5):
              ts = int(time.time() * 1000) - i * 86_400_000
              self._insert_session(f"s{i}", timestamp=ts)
-@@ -1122,6 +1882,7 @@
+@@ -1122,6 +1994,7 @@
          self.assertEqual(len(ids1 & ids2), 0, "Pages should not overlap")
  
      def test_cjk_fallback_with_offset(self):
@@ -1432,7 +1544,7 @@
          for i in range(5):
              ts = int(time.time() * 1000) - i * 86_400_000
              self._insert_session(f"s{i}", timestamp=ts)
-@@ -1265,6 +2026,7 @@
+@@ -1265,6 +2138,7 @@
      """doctor --fix should force-rebuild even when dir checkpoints exist."""
  
      def test_fix_clears_checkpoints_on_empty_index(self):
@@ -1440,7 +1552,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              claude_dir = Path(tmpdir)
              codex_dir = Path("/nonexistent")
-@@ -1273,7 +2035,7 @@
+@@ -1273,7 +2147,7 @@
              with open(session_path, "w") as f:
                  f.write(json.dumps({
                      "type": "user", "role": "user",
@@ -1449,7 +1561,7 @@
                      "message": {"content": "hello"},
                      "timestamp": "2026-03-05T10:00:00Z",
                  }) + "\n")
-@@ -1302,6 +2064,7 @@
+@@ -1302,6 +2176,7 @@
      """CJK fallback ranks should be negative so they interleave with FTS results."""
  
      def test_cjk_fallback_ranks_are_negative(self):
@@ -1457,7 +1569,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms - 1 * 86_400_000)
          self._insert_messages("s1", [("user", "数据库迁移问题")])
-@@ -1312,6 +2075,7 @@
+@@ -1312,6 +2187,7 @@
                          f"CJK fallback rank should be negative, got {results[0].rank}")
  
      def test_recent_session_ranks_higher(self):
@@ -1465,7 +1577,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("old", timestamp=now_ms - 90 * 86_400_000)
          self._insert_messages("old", [("user", "数据库迁移问题")])
-@@ -1330,6 +2094,7 @@
+@@ -1330,6 +2206,7 @@
      """search() should automatically try CJK fallback when FTS returns empty."""
  
      def test_search_returns_cjk_results_directly(self):
@@ -1473,7 +1585,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms)
          self._insert_messages("s1", [("user", "讨论数据库迁移方案")])
-@@ -1339,6 +2104,7 @@
+@@ -1339,6 +2216,7 @@
          self.assertEqual(results[0].session_id, "s1")
  
      def test_search_returns_japanese_results_via_fallback(self):
@@ -1481,7 +1593,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms)
          self._insert_messages("s1", [("user", "カタカナ検索の話")])
-@@ -1354,6 +2120,7 @@
+@@ -1354,6 +2232,7 @@
      """list_sessions() should exclude sessions whose source file no longer exists."""
  
      def test_list_excludes_deleted_file(self):
@@ -1489,7 +1601,7 @@
          import tempfile
          now_ms = int(time.time() * 1000)
  
-@@ -1377,6 +2144,7 @@
+@@ -1377,6 +2256,7 @@
          os.unlink(existing_path)
  
      def test_list_backfills_page_after_deleted_rows(self):
@@ -1497,7 +1609,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
          self._insert_messages("gone", [("user", "deleted session")])
-@@ -1389,6 +2157,7 @@
+@@ -1389,6 +2269,7 @@
          self.assertEqual([r.session_id for r in results], ["live1", "live2"])
  
      def test_search_backfills_page_after_deleted_rows(self):
@@ -1505,7 +1617,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
          self._insert_messages("gone", [("user", "hello world")])
-@@ -1405,6 +2174,7 @@
+@@ -1405,6 +2286,7 @@
      """Noise-only transcripts should not create empty sessions."""
  
      def test_noise_only_file_not_indexed(self):
@@ -1513,7 +1625,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              claude_dir = Path(tmpdir)
              session_path = claude_dir / "noise.jsonl"
-@@ -1412,7 +2182,7 @@
+@@ -1412,7 +2294,7 @@
                  json.dumps({
                      "type": "user",
                      "role": "user",
@@ -1522,7 +1634,7 @@
                      "message": {"content": "<system-reminder>noise"},
                      "timestamp": "2026-03-05T10:00:00Z",
                  }) + "\n",
-@@ -1438,22 +2208,27 @@
+@@ -1438,22 +2320,27 @@
      """sanitize_fts_query should handle unbalanced double quotes gracefully."""
  
      def test_unbalanced_opening_quote(self):
@@ -1550,7 +1662,7 @@
          # "hello world" foo" — the valid phrase should be preserved, trailing quote closed
          result = recall.sanitize_fts_query('"hello world" foo"')
          self.assertIn('"hello world"', result)
-@@ -1466,6 +2241,7 @@
+@@ -1466,6 +2353,7 @@
      """search_like_fallback should apply recency-based ranking."""
  
      def test_results_have_nonzero_rank(self):
@@ -1558,7 +1670,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms - 1 * 86_400_000)
          self._insert_messages("s1", [("user", "special-chars-query test")])
-@@ -1486,10 +2262,12 @@
+@@ -1486,10 +2374,12 @@
      """--doctor should include a db_integrity check."""
  
      def test_integrity_check_present(self):
@@ -1571,7 +1683,7 @@
          payload = recall.build_doctor_payload(self.conn)
          self.assertTrue(payload["checks"]["db_integrity"])
  
-@@ -1500,13 +2278,15 @@
+@@ -1500,13 +2390,15 @@
      """SearchResult should support both named and positional access."""
  
      def test_named_access(self):

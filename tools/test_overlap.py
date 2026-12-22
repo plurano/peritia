@@ -621,28 +621,47 @@ class OverlapResumeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"python3 tools/overlap\.py run"):
             overlap.summary(self.out, self.groups)
 
-    def test_manifest_records_only_provider_ids(self):
-        """Publish both canonical endpoint IDs without URL user information."""
+    def test_manifest_records_provider_ids_and_candidates(self):
+        """Publish both canonical endpoint IDs without URL user information, and a digest of the candidates."""
         self.run_overlap(provider="https://user@judge.test/v1/", embed_provider="https://user@embed.test/")
         manifest = json.loads(overlap._generation_path(self.groups).read_text())
         self.assertEqual(set(manifest), {"version", "groups_sha256", "pairs_sha256",
-                                         "judge_endpoint", "embed_endpoint"})
+                                         "judge_endpoint", "embed_endpoint", "candidates_sha256"})
         self.assertEqual(manifest["version"], 2)
         self.assertEqual(manifest["judge_endpoint"], "https://judge.test/v1")
         self.assertEqual(manifest["embed_endpoint"], "https://embed.test")
 
-    def test_manifest_rejects_endpoint_edits(self):
-        """Reject a changed endpoint even when the new value is a valid provider ID."""
+    def test_manifest_rejects_endpoint_and_candidate_edits(self):
+        """Reject a changed endpoint or candidate digest even when the new value is valid."""
         self.run_overlap(provider="https://judge.test", embed_provider="https://embed.test")
         path = overlap._generation_path(self.groups)
         valid = json.loads(path.read_text())
-        for field in ("judge_endpoint", "embed_endpoint"):
+        for field in ("judge_endpoint", "embed_endpoint", "candidates_sha256"):
             for record in (valid | {field: "https://other.test"}, valid | {field: 1},
                            {k: v for k, v in valid.items() if k != field}, valid | {field + "_extra": ""}):
                 with self.subTest(field=field, record=record):
                     path.write_text(json.dumps(record))
                     with self.assertRaisesRegex(ValueError, "overlap generation"):
                         overlap.summary(self.out, self.groups)
+
+    def test_generation_covers_only_the_compared_candidates(self):
+        """A limited run and a missing checkout both leave candidates out of the recorded set."""
+        ids = [f"{row['source']}:{row['path']}" for row in self.rows]
+
+        def compared(**options):
+            """Run overlap and return the verified record."""
+            self.run_overlap(**options)
+            with overlap.open_overlap_generation(self.groups) as (_, _, endpoints):
+                return endpoints
+
+        self.assertTrue(compared().screened(reversed(ids)))
+        limited = compared(limit=1)
+        self.assertFalse(limited.screened(ids))
+        self.assertTrue(limited.screened(ids[:1]))
+        (self.checkouts / "s/c3/SKILL.md").unlink()
+        partial = compared()
+        self.assertFalse(partial.screened(ids))
+        self.assertTrue(partial.screened(ids[:2]))
 
     def test_manifest_rejects_duplicate_keys_and_oversize(self):
         """A last-key-wins parser or unbounded read must not accept ambiguous input."""

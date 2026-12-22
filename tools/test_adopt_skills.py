@@ -329,6 +329,24 @@ class AdoptionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'python3 tools/overlap\.py run'):
             adopt.inputs(candidates, groups, census_path)
 
+    def test_adoption_refuses_candidates_overlap_did_not_compare(self):
+        """A reduced overlap run must not let the other candidates pass as free of overlap."""
+        paths = [self.base / name for name in ('candidates.tsv', 'groups.tsv', 'census.tsv')]
+        rows = [dict.fromkeys(CANDIDATE_FIELDS, '') | {'source': 'one/repo', 'path': f'{name}/SKILL.md',
+                                                       'verdict': 'candidate'} for name in 'ab']
+        ids = [adopt.candidate_id(row) for row in rows]
+        tsv(paths[0], CANDIDATE_FIELDS, rows)
+        tsv(paths[2], ['source', 'path', 'pin'], [])
+        for compared, accepted in ((ids[:1], False), ([*ids, 'x/y:c'], False), (ids[::-1], True)):
+            record = overlap.OverlapEndpoints(candidates_sha256=overlap.candidates_sha256(compared))
+            overlap._write_overlap_generation(paths[1], [], [], record)
+            with self.subTest(compared=compared):
+                if accepted:
+                    self.assertEqual(len(adopt.inputs(*paths)[0]), 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'different set of candidates; rerun overlap'):
+                        adopt.inputs(*paths)
+
     def test_grouped_candidate_is_skipped(self):
         row = self.fixture()
         self.groups = [{'members': f'skills/existing,{adopt.candidate_id(row)}'}]

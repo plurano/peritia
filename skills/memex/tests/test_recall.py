@@ -38,6 +38,7 @@ class DBTestCase(unittest.TestCase):
         """Create an in-memory database with the recall schema for each test."""
         self.conn = sqlite3.connect(":memory:")
         recall.create_schema(self.conn)
+        self.conn.commit()
 
     def tearDown(self):
         """Close the test's in-memory database connection."""
@@ -1381,8 +1382,7 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
             (root / folder / "shared.jsonl").write_text(json.dumps({"type": "user", "message": {"content": word}}) + "\n")
         for _ in range(3):
             recall.index_sessions(self.conn, force=True)
-            rows = self.conn.execute("SELECT text FROM messages WHERE session_id = 'shared' ORDER BY text").fetchall()
-            self.assertEqual(rows, [("alphaword",), ("bravoword",)])
+            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
 
     def _shared_session(self):
         """Index two transcripts with the same session ID and return their paths."""
@@ -1397,8 +1397,29 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
 
     def _shared_words(self):
         """Return the indexed messages of the shared session."""
-        return [text for text, in self.conn.execute(
-            "SELECT text FROM messages WHERE session_id = 'shared' ORDER BY text")]
+        return [text for row_id, text in self.conn.execute("SELECT session_id, text FROM messages ORDER BY text")
+                if recall.public_session_id(row_id) == "shared"]
+
+    def _merge_as_older_version(self):
+        """Give transcripts with one session ID a single row that names the last file, as older versions did."""
+        rows = self.conn.execute("SELECT * FROM sessions ORDER BY file_path").fetchall()
+        self.conn.execute("DELETE FROM sessions")
+        for row_id, *rest in rows:
+            session_id = recall.public_session_id(row_id)
+            self.conn.execute("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (session_id, *rest))
+            self.conn.execute("UPDATE messages SET session_id = ? WHERE session_id = ?", (session_id, row_id))
+        self.conn.execute("DELETE FROM metadata WHERE key = '_row_per_file'")
+
+    def _index_without(self, unreadable, force=False):
+        """Index while one transcript cannot be read."""
+        parsers = {name: getattr(recall, name) for name in ("parse_claude_session", "parse_codex_session")}
+
+        def parse(name, path):
+            """Fail for one transcript only."""
+            return None if path == str(unreadable) else parsers[name](path)
+
+        with patch.multiple(recall, **{name: partial(parse, name) for name in parsers}):
+            recall.index_sessions(self.conn, force=force)
 
     @staticmethod
     def _append(path, word):
@@ -1411,27 +1432,116 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
     def test_unreadable_file_keeps_its_shared_session(self):
         """Neither kind of reindexing drops messages of a file that cannot be read, whichever file it is."""
         paths = self._shared_session()
-        read = recall._read_claude_messages
-
-        def read_except(unreadable, path):
-            """Fail for one transcript only."""
-            return None if path == str(unreadable) else read(path)
-
         for legacy in (False, True):
             for unreadable in paths:
                 for force in (True, False):
                     with self.subTest(legacy=legacy, unreadable=unreadable.parent.name, force=force):
-                        if legacy:  # Indexes from before session_files name only one file.
-                            self.conn.execute("DELETE FROM session_files")
+                        if legacy:
+                            self._merge_as_older_version()
                         before = self._shared_words()
-                        other = paths[unreadable == paths[0]]
-                        self._append(other, "laterword")
-                        with patch.object(recall, "_read_claude_messages",
-                                          side_effect=partial(read_except, unreadable)):
-                            recall.index_sessions(self.conn, force=force)
-                        self.assertEqual(self._shared_words(), before)
+                        self._append(paths[unreadable == paths[0]], f"laterword{len(before)}")
+                        expected = sorted([*before, f"laterword{len(before)}"])
+                        for _ in range(2):  # The second run must not drop or repeat anything.
+                            self._index_without(unreadable, force)
+                            self.assertEqual(self._shared_words(), expected)
+                        recall.index_sessions(self.conn)
+                        self.assertEqual(self._shared_words(), expected)
+                        paths_in_index = self.conn.execute("SELECT file_path FROM sessions ORDER BY file_path").fetchall()
+                        self.assertEqual(paths_in_index, [(str(path),) for path in paths])
+
+    def test_old_codex_index_keeps_an_unreadable_file(self):
+        """The ID inside a Codex transcript can differ from its file name, so the name cannot rule it out."""
+        root = self._session_file().parent
+        paths = [root / "rollout-a.jsonl", root / "rollout-b.jsonl"]
+        with patch.object(recall, "CLAUDE_PROJECTS_DIR", root / "none"), patch.object(recall, "CODEX_SESSIONS_DIR", root):
+            for path, word in zip(paths, ("alphaword", "bravoword"), strict=True):
+                rows = [{"type": "session_meta", "payload": {"id": "shared", "cwd": f"/srv/{word}"}},
+                        {"type": "response_item", "payload": {
+                            "role": "user", "content": [{"type": "input_text", "text": word}]}}]
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            for unreadable in paths:
+                for force in (True, False):
+                    with self.subTest(unreadable=unreadable.name, force=force):
                         recall.index_sessions(self.conn, force=True)
-                        self.assertEqual(self._shared_words(), sorted([*before, "laterword"]))
+                        self._merge_as_older_version()
+                        for _ in range(2):
+                            self._index_without(unreadable, force)
+                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
+                        # Until the file can be read, its project may be unknown but must not be another file's.
+                        other = "bravoword" if unreadable == paths[0] else "alphaword"
+                        word = "alphaword" if unreadable == paths[0] else "bravoword"
+                        self.assertEqual(recall.search(self.conn, word, project=f"/srv/{other}"), [])
+                        recall.index_sessions(self.conn)
+                        self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
+                        self.assertEqual(len(recall.search(self.conn, word, project=f"/srv/{word}")), 1)
+
+    def test_project_search_stays_in_the_project_of_each_file(self):
+        """A shared session ID must not show one project's text in a search of another project."""
+        paths = self._shared_session()
+        for path in paths:
+            path.write_text(json.dumps({"type": "user", "cwd": f"/srv/{path.parent.name}", "message": {
+                "content": f"commonword {path.parent.name}word"}}) + "\n")
+        recall.index_sessions(self.conn, force=True)
+        for legacy in (False, True):
+            if legacy:
+                self._merge_as_older_version()
+                recall.index_sessions(self.conn)
+            for own, other in (("first", "second"), ("second", "first")):
+                with self.subTest(legacy=legacy, project=own):
+                    result, = recall.search(self.conn, "commonword", project=f"/srv/{own}")
+                    self.assertIn(f"{own}word", result.excerpt)
+                    self.assertEqual(result.file_path, str(paths[own == "second"]))
+                    self.assertEqual(recall.result_to_dict(result)["session_id"], "shared")
+                    self.assertEqual(recall.search(self.conn, f"{other}word", project=f"/srv/{own}"), [])
+
+    def test_deleted_file_is_dropped_while_its_sibling_is_unreadable(self):
+        """An unreadable transcript protects its own messages only."""
+        for force in (True, False):
+            with self.subTest(force=force):
+                paths = self._shared_session() if force else paths
+                if not force:
+                    paths[1].write_text(json.dumps({"type": "user", "message": {"content": "bravoword"}}) + "\n")
+                    recall.index_sessions(self.conn, force=True)
+                paths[1].unlink()
+                self.assertEqual(recall.search(self.conn, "bravoword"), [])
+                self.conn.execute("DELETE FROM metadata WHERE key LIKE '%prune%'")
+                self._index_without(paths[0], force)
+                self.assertEqual(self._shared_words(), ["alphaword"])
+
+    def test_unlistable_folder_keeps_its_sessions(self):
+        """A folder that cannot be listed says nothing about the transcripts inside it."""
+        paths = self._shared_session()
+        listed, real = [str(paths[0].parent)], os.scandir
+
+        def scandir(path):
+            """Refuse to list one folder."""
+            if str(path) in listed:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        for legacy in (False, True):
+            for folder in (paths[0].parent, paths[1].parent, paths[0].parent.parent):
+                with self.subTest(legacy=legacy, folder=folder.name):
+                    if legacy:
+                        self._merge_as_older_version()
+                    listed[:] = [str(folder)]
+                    with patch.object(os, "scandir", scandir):
+                        for force in (True, False):
+                            recall.index_sessions(self.conn, force=force)
+                            self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
+                    recall.index_sessions(self.conn)
+                    self.assertEqual(self._shared_words(), ["alphaword", "bravoword"])
+                    self.assertEqual(self.conn.execute(
+                        "SELECT COUNT(*) FROM sessions WHERE file_path = ''").fetchone(), (0,))
+
+    def test_only_a_missing_file_counts_as_deleted(self):
+        """A closed folder hides nothing, whereas a missing file or parent does."""
+        path = self._session_file()
+        self.assertFalse(recall._file_missing(str(path)))
+        self.assertTrue(recall._file_missing(str(path / "child")))
+        self.assertTrue(recall._file_missing(str(path) + "x"))
+        with patch.object(os, "stat", side_effect=PermissionError):
+            self.assertFalse(recall._file_missing(str(path)))
 
     def test_changed_file_keeps_the_rest_of_its_session(self):
         """An update to one transcript neither drops nor repeats the messages of the other."""
@@ -1444,17 +1554,14 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
                              ["alphaword", "bravoword", *(f"laterword{n}" for n in range(number + 1))])
 
     def test_removed_file_leaves_the_rest_of_its_session(self):
-        """Pruning drops only the messages of the missing transcript, then the whole session."""
+        """Pruning drops only the missing transcript, then the whole session."""
         paths = self._shared_session()
         paths[1].unlink()
-        self.assertEqual(recall.prune_orphan_sessions(self.conn), 0)
-        recall.index_sessions(self.conn)
+        self.assertEqual(recall.prune_orphan_sessions(self.conn), 1)
         self.assertEqual(self._shared_words(), ["alphaword"])
         paths[0].unlink()
         self.assertEqual(recall.prune_orphan_sessions(self.conn), 1)
         self.assertEqual(self._shared_words(), [])
-        self.assertEqual(self.conn.execute(
-            "SELECT COUNT(*) FROM session_files WHERE session_id = 'shared'").fetchone(), (0,))
 
     def test_changed_session_id_moves_the_messages(self):
         """A Codex transcript that gains an ID leaves its old session and joins the other file's."""
@@ -1466,12 +1573,17 @@ class TestIncrementalIndexFileUpdate(DBTestCase):
             paths[0].write_text("".join(json.dumps(row) + "\n" for row in rows))
             paths[1].write_text(json.dumps(rows[1]) + "\n")
             recall.index_sessions(self.conn, force=True)
-            count = "SELECT session_id, COUNT(*) FROM messages GROUP BY session_id ORDER BY session_id"
-            self.assertEqual(self.conn.execute(count).fetchall(), [("joined", 1), ("rollout-b", 1)])
+
+            def session_ids():
+                """Return the public session ID of each message."""
+                return sorted(recall.public_session_id(row_id)
+                              for row_id, in self.conn.execute("SELECT session_id FROM messages"))
+
+            self.assertEqual(session_ids(), ["joined", "rollout-b"])
             paths[1].write_text(paths[0].read_text())
             for force in (False, True, False):
                 recall.index_sessions(self.conn, force=force)
-                self.assertEqual(self.conn.execute(count).fetchall(), [("joined", 2)])
+                self.assertEqual(session_ids(), ["joined", "joined"])
 
     def test_appended_file_reindexed(self):
         """Verify that appended messages are indexed even when the directory time is unchanged."""

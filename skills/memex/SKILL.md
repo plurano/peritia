@@ -128,6 +128,8 @@ If results are missing `File:` paths, run `--reindex` to backfill.
 - `--fix` can be used with `--doctor` to apply safe automatic fixes (e.g. auto-index when DB is empty)
 - First run indexes all sessions (a few seconds); subsequent runs are incremental
 - Automatically prunes orphaned DB rows when indexed source files are removed
+- Each transcript file has its own entry, so files that share a session ID can appear as separate results with the same ID
+- The first run on an index from an older version reads every transcript again; messages of a file that cannot be read then stay searchable, without a project or path if several files could have written them, until Memex can read it
 - Only user and assistant messages are indexed; system noise (`<local-command-caveat>`, `<system-reminder>`, etc.) is filtered
 - Results show `[claude]` or `[codex]` tags to indicate the source
 - For simple CJK queries, adds substring fallback matching to improve recall

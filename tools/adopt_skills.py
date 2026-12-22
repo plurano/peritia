@@ -164,7 +164,8 @@ def inputs(candidates, groups, census):
     candidate_rows = read_rows(candidates, {'source', 'path', 'skill_name', 'verdict',
                                             'licence', 'licence_evidence', 'functions'})
     census = read_rows(census, {'source', 'path', 'pin'})
-    groups, endpoints = _read_group_rows(groups)
+    groups_path = groups
+    groups, endpoints = _read_group_rows(groups_path)
     order, pins = {}, {}
     for index, row in enumerate(census):
         source, pin = row['source'], row['pin']
@@ -175,6 +176,9 @@ def inputs(candidates, groups, census):
     selected = [row for row in candidate_rows if row['verdict'] == 'candidate']
     if len({candidate_id(row) for row in selected}) != len(selected):
         raise ValueError('duplicate candidate rows')
+    if not endpoints.screened(candidate_id(row) for row in selected):
+        raise ValueError(f'{groups_path}: overlap compared a different set of candidates; rerun overlap.py with this '
+                         'candidate table and without --limit, or remove candidates whose checkout is missing')
     selected.sort(key=lambda row: (order.get(candidate_id(row), MAX_ROWS), candidate_id(row)))
     grouped = {member.strip() for row in groups for member in row['members'].split(',')}
     group_map = {}
