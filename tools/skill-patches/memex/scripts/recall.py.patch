@@ -120,7 +120,7 @@
              continue
      return "unknown"
  
-@@ -202,8 +205,66 @@
+@@ -202,8 +205,67 @@
      print(f"db: {payload['db_path']}")
  
  
@@ -150,7 +150,8 @@
 +        except OSError as exc:
 +            raise OSError(
 +                f"cannot create a hard link in {DB_PATH.parent} ({exc}). If the folder does not support hard "
-+                f"links, close all users of the database and move the legacy file to {DB_PATH} by hand"
++                f"links, close all users of the database, run chmod 600 on the legacy file so that only you can read it, "
++                f"and then move it to {DB_PATH} by hand"
 +            ) from exc
 +        return True
 +    finally:
@@ -188,7 +189,7 @@
      legacy_paths = [
          CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
          Path.home() / ".recall.db",     # v0.3-v0.4 location
-@@ -211,37 +272,25 @@
+@@ -211,37 +273,25 @@
      for old_path in legacy_paths:
          if not old_path.exists() or old_path == DB_PATH:
              continue
@@ -242,7 +243,7 @@
  
  
  CJK_CHAR_CLASS = (
-@@ -533,22 +582,44 @@
+@@ -533,22 +583,44 @@
      return " ".join(safe_tokens)
  
  
@@ -299,7 +300,7 @@
      project = None
      slug = None
      earliest_ts = None
-@@ -584,29 +655,10 @@
+@@ -584,29 +656,10 @@
                  if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                      earliest_ts = ts_ms
  
@@ -332,7 +333,7 @@
                  messages.append((role, text))
  
                  # Capture first meaningful user message as summary
-@@ -616,6 +668,16 @@
+@@ -616,6 +669,16 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -349,7 +350,7 @@
  
      if not slug:
          slug = session_id[:12]
-@@ -645,31 +707,64 @@
+@@ -645,31 +708,64 @@
  
  # — Codex session parser ———————————————————————————————————————————————————
  
@@ -433,7 +434,7 @@
      try:
          with open(path, "r", encoding="utf-8", errors="replace") as f:
              for line in f:
-@@ -692,48 +787,7 @@
+@@ -692,48 +788,7 @@
                      if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                          earliest_ts = ts_ms
  
@@ -483,7 +484,7 @@
  
                  # Only index user and assistant messages (skip developer/system)
                  if role not in ("user", "assistant"):
-@@ -756,6 +810,34 @@
+@@ -756,6 +811,34 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -518,7 +519,7 @@
  
      if not slug:
          short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
-@@ -775,24 +857,11 @@
+@@ -775,24 +858,11 @@
      return metadata, messages
  
  
@@ -548,7 +549,7 @@
  
  
  _PRUNE_INTERVAL_SECONDS = 3600  # rate-limit orphan pruning to once per hour
-@@ -893,17 +962,10 @@
+@@ -893,17 +963,10 @@
      return files
  
  
@@ -569,7 +570,7 @@
          conn.execute("DELETE FROM dir_checkpoints")
  
      orphaned = 0
-@@ -923,9 +985,13 @@
+@@ -923,9 +986,13 @@
      sources.extend(_collect_files_with_dir_checkpoint(conn, CLAUDE_PROJECTS_DIR, "claude", force))
      sources.extend(_collect_files_with_dir_checkpoint(conn, CODEX_SESSIONS_DIR, "codex", force))
  
@@ -586,7 +587,7 @@
          collected_paths = {fpath for fpath, _ in sources}
          for file_path, (sid, stored_mtime, ts, src) in existing.items():
              if file_path not in collected_paths:
-@@ -935,15 +1001,36 @@
+@@ -935,15 +1002,36 @@
                      continue
                  if current_mtime != stored_mtime:
                      sources.append((file_path, src))
@@ -623,7 +624,7 @@
              continue
  
          if (
-@@ -955,24 +1042,20 @@
+@@ -955,24 +1043,20 @@
              skipped += 1
              continue
  
@@ -656,7 +657,7 @@
          # Disable FTS5 automerge only when we know we'll write new rows.
          if not wrote_messages:
              conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
-@@ -994,6 +1077,16 @@
+@@ -994,6 +1078,16 @@
          )
  
          indexed += 1
@@ -673,7 +674,7 @@
  
      # Merge all FTS5 segments into one and restore automerge
      if indexed > 0:
-@@ -1009,47 +1102,46 @@
+@@ -1009,47 +1103,46 @@
  
  # — Search —————————————————————————————————————————————————————————————————
  
@@ -753,7 +754,7 @@
      except sqlite3.OperationalError as e:
          print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
          return search_like_fallback(
-@@ -1069,55 +1161,57 @@
+@@ -1069,55 +1162,57 @@
              source=source,
              limit=limit,
              include_subagents=include_subagents,
@@ -840,7 +841,7 @@
  
      results = []
      now_ms = time.time() * 1000
-@@ -1136,50 +1230,22 @@
+@@ -1136,50 +1231,22 @@
          blended_rank = -RECENCY_WEIGHT * recency_boost
          results.append(SearchResult(session_id, src, file_path, project_value, slug, timestamp, excerpt, blended_rank, summary or ""))
  
@@ -895,7 +896,7 @@
      results = []
      now_ms = time.time() * 1000
      for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
-@@ -1196,25 +1262,13 @@
+@@ -1196,25 +1263,13 @@
      return _filter_deleted(results)[offset:offset + limit]
  
  
@@ -924,7 +925,7 @@
  
      # Over-fetch candidates so recency re-ranking can surface recent results
      # that pure BM25 might have ranked just outside the cutoff.
-@@ -1223,41 +1277,30 @@
+@@ -1223,41 +1278,30 @@
  
      # First find best-ranking session_ids.
      # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
@@ -982,7 +983,7 @@
      ).fetchall()
      meta_map = {row[0]: row[1:] for row in meta_rows}
  
-@@ -1288,6 +1331,35 @@
+@@ -1288,6 +1332,35 @@
      # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
      candidates.sort(key=lambda c: c[2])
      page = candidates[offset:offset + limit]
@@ -1018,7 +1019,7 @@
  
      # Second pass: fetch snippets only for the final result page.
      results = []
-@@ -1356,35 +1428,16 @@
+@@ -1356,35 +1429,16 @@
      return suggestions
  
  
@@ -1061,7 +1062,7 @@
      db_exists = DB_PATH.exists()
      db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
      wal_path = Path(str(DB_PATH) + "-wal")
-@@ -1412,6 +1465,35 @@
+@@ -1412,6 +1466,35 @@
          warnings.append("Neither Claude nor Codex session directory exists.")
      if total_sessions == 0:
          warnings.append("Index is empty. Run a search/list once to trigger indexing.")
@@ -1097,7 +1098,7 @@
  
      payload = {
          "name": SKILL_NAME,
-@@ -1523,7 +1605,8 @@
+@@ -1523,7 +1606,8 @@
              print(f"  - {suggestion}")
  
  
@@ -1107,7 +1108,7 @@
      parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
      parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
      parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
-@@ -1551,22 +1634,156 @@
+@@ -1551,22 +1635,156 @@
      if args.fix and not args.doctor:
          parser.error("--fix requires --doctor")
      if args.version:
@@ -1268,7 +1269,7 @@
      conn = None
      old_umask = os.umask(0o077)
      try:
-@@ -1576,17 +1793,14 @@
+@@ -1576,17 +1794,14 @@
          sys.exit(1)
      finally:
          os.umask(old_umask)
@@ -1288,7 +1289,7 @@
  
          if args.doctor:
              payload = build_doctor_payload(conn)
-@@ -1612,123 +1826,21 @@
+@@ -1612,123 +1827,21 @@
          if orphaned > 0:
              print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
  

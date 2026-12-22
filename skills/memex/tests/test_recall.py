@@ -1006,6 +1006,7 @@ class TestDatabaseFiles(unittest.TestCase):
         self.assertIn("does not support hard links", message)
         self.assertIn("close all users", message.lower())
         self.assertIn(f"to {self.db} by hand", message)
+        self.assertLess(message.index("chmod 600"), message.index("move it to"))
         self.assertEqual(list(self.db.parent.glob("memex.db.*")), [])
 
     def test_schema_failure_keeps_legacy_for_retry(self):

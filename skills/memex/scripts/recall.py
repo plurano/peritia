@@ -231,7 +231,8 @@ def _publish_private_copy(conn):
         except OSError as exc:
             raise OSError(
                 f"cannot create a hard link in {DB_PATH.parent} ({exc}). If the folder does not support hard "
-                f"links, close all users of the database and move the legacy file to {DB_PATH} by hand"
+                f"links, close all users of the database, run chmod 600 on the legacy file so that only you can read it, "
+                f"and then move it to {DB_PATH} by hand"
             ) from exc
         return True
     finally:
