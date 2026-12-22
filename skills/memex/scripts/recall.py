@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import namedtuple
+from collections import defaultdict, namedtuple
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -65,6 +65,14 @@ def create_schema(conn):
             summary TEXT DEFAULT '',
             is_subagent INTEGER DEFAULT 0,
             parent_session_id TEXT DEFAULT ''
+        )
+    """)
+    # Several transcripts can share a session ID, but a sessions row names only one of them.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS session_files (
+            file_path TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            mtime REAL
         )
     """)
     conn.execute("""
@@ -345,6 +353,7 @@ CJK_RE = re.compile(rf"[{CJK_CHAR_CLASS}]")
 CJK_SEGMENT_RE = re.compile(rf"[{CJK_CHAR_CLASS}]+")
 FTS_SPECIAL_QUERY_RE = re.compile(r'["*():]|(^|\s)(AND|OR|NOT)(\s|$)', re.IGNORECASE)
 CLAUDE_SUBAGENT_RE = re.compile(r"/([^/]+)/subagents/agent-[^/]+\.jsonl$")
+CODEX_UUID_RE = re.compile(r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
 CLAUDE_PROJECT_DIR_RE = re.compile(r"/\.claude/projects/(-[^/]+)")
 LIKE_ESCAPE = "\\"
 # Characters that are FTS5 operators and need quoting when used literally
@@ -867,10 +876,7 @@ def parse_codex_session(path):
     date_slug = path_match.group(1).replace("/", "-") if path_match else None
 
     # Extract session UUID from filename: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
-    uuid_match = re.search(
-        r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",
-        session_id,
-    )
+    uuid_match = CODEX_UUID_RE.search(session_id)
 
     result = _read_codex_messages(path, session_id)
     if result is None:
@@ -935,14 +941,18 @@ def prune_orphan_sessions(conn):
     Always performs a full scan.  Callers that want rate-limiting (e.g.
     ``index_sessions``) should check ``_should_skip_prune`` beforehand.
     """
-    to_delete = []
-    for session_id, file_path in conn.execute("SELECT session_id, file_path FROM sessions"):
-        if file_path and not os.path.exists(file_path):
-            to_delete.append((session_id,))
+    found = defaultdict(list)
+    for session_id, file_path in conn.execute(
+        "SELECT session_id, file_path FROM sessions UNION "
+        "SELECT session_id, file_path FROM session_files WHERE session_id IN (SELECT session_id FROM sessions)"
+    ):
+        found[session_id].append(not file_path or os.path.exists(file_path))
 
-    if to_delete:
-        conn.executemany("DELETE FROM sessions WHERE session_id = ?", to_delete)
-        conn.executemany("DELETE FROM messages WHERE session_id = ?", to_delete)
+    to_delete = [session_id for session_id, exists in found.items() if not any(exists)]
+    _delete_sessions(conn, to_delete)
+    # A session that lost only some of its files is read again from the others.
+    conn.executemany("UPDATE session_files SET mtime = NULL WHERE session_id = ?",
+                     [(session_id,) for session_id, exists in found.items() if any(exists) and not all(exists)])
 
     _record_prune_timestamp(conn)
     return len(to_delete)
@@ -1002,8 +1012,8 @@ def _collect_files_with_dir_checkpoint(conn, base_dir, source, force=False):
 
 def _prepare_index(conn, force):
     """Return the prune count, existing file metadata, and files to scan."""
-    if force:
-        # Keep prior rows until each replacement transcript parses successfully.
+    if force or _untracked_sessions(conn):
+        # Scan every folder. Prior rows stay until each replacement transcript parses successfully.
         conn.execute("DELETE FROM dir_checkpoints")
 
     orphaned = 0
@@ -1013,7 +1023,13 @@ def _prepare_index(conn, force):
     # Get existing mtimes keyed by file_path (stable across session_id changes)
     existing = {}
     try:
-        for row in conn.execute("SELECT file_path, session_id, mtime, timestamp, source FROM sessions"):
+        for row in conn.execute("""
+            SELECT f.file_path, f.session_id, f.mtime, s.timestamp, s.source
+            FROM session_files f JOIN sessions s ON s.session_id = f.session_id
+            UNION ALL
+            SELECT file_path, session_id, mtime, timestamp, source FROM sessions
+            WHERE file_path NOT IN (SELECT file_path FROM session_files)
+        """):
             existing[row[0]] = (row[1], row[2], row[3], row[4])
     except sqlite3.OperationalError:
         pass
@@ -1025,8 +1041,9 @@ def _prepare_index(conn, force):
 
     if force:
         paths = json.dumps([path for path, _ in sources])
-        conn.execute("DELETE FROM sessions WHERE file_path IS NULL OR file_path NOT IN (SELECT value FROM json_each(?))",
-                     (paths,))
+        conn.execute("DELETE FROM session_files WHERE file_path NOT IN (SELECT value FROM json_each(?))", (paths,))
+        conn.execute("DELETE FROM sessions WHERE (file_path IS NULL OR file_path NOT IN (SELECT value FROM json_each(?))) "
+                     "AND session_id NOT IN (SELECT session_id FROM session_files)", (paths,))
         conn.execute("DELETE FROM messages WHERE session_id NOT IN (SELECT session_id FROM sessions)")
     else:
         # Appending to a JSONL file changes file mtime but not directory mtime.
@@ -1051,20 +1068,90 @@ def _read_index_file(conn, fpath, source):
 
 
 def _delete_sessions(conn, session_ids):
-    """Remove the rows of each session from both tables."""
+    """Remove the rows of each session from every table."""
     for session_id in session_ids:
         conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
         conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+        conn.execute("DELETE FROM session_files WHERE session_id = ?", (session_id,))
+
+
+def _filename_session_id(path, source):
+    """Return the session ID that a transcript's file name carries."""
+    stem = Path(path).stem
+    match = CODEX_UUID_RE.search(stem) if source == "codex" else None
+    return match.group(1) if match else stem
+
+
+def _untracked_sessions(conn):
+    """Return the sessions of an index from before session_files, which names one file per session."""
+    return {row[0] for row in conn.execute(
+        "SELECT session_id FROM sessions WHERE file_path != '' AND session_id NOT IN (SELECT session_id FROM session_files)")}
+
+
+def _group_by_session(conn, existing, sources):
+    """Map each indexed file to its session, and each session to its files."""
+    session_of = {path: row[0] for path, row in existing.items()}
+    untracked = _untracked_sessions(conn)
+    for path, source in sources:
+        if path not in session_of and _filename_session_id(path, source) in untracked:
+            session_of[path] = _filename_session_id(path, source)
+    # Files found by name have no known time, so they are read again until that succeeds.
+    conn.executemany("INSERT INTO session_files (file_path, session_id, mtime) VALUES (?, ?, ?)",
+                     [(path, session_id, existing[path][1] if path in existing else None)
+                      for path, session_id in session_of.items() if session_id in untracked])
+    files_of = defaultdict(set)
+    for path, session_id in session_of.items():
+        files_of[session_id].add(path)
+    return session_of, files_of
+
+
+def _read_transcripts(conn, paths, source):
+    """Parse the files of one session, returning None if any of them exists but cannot be read."""
+    transcripts = []
+    for path in paths:
+        try:
+            mtime = os.path.getmtime(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            conn.execute("DELETE FROM dir_checkpoints WHERE dir_path = ?", (os.path.dirname(path),))
+            return None
+        result = _read_index_file(conn, path, source)
+        if result is None:
+            return None
+        if result[1]:
+            transcripts.append((mtime, *result))
+    return transcripts
+
+
+def _insert_transcript(conn, mtime, metadata, messages):
+    """Add one file's messages to its session."""
+    session_timestamp = metadata["timestamp"] if metadata["timestamp"] else int(mtime * 1000)
+    conn.execute(
+        "INSERT OR REPLACE INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (metadata["session_id"], metadata["source"], metadata["file_path"],
+         metadata["project"], metadata["slug"], session_timestamp, mtime,
+         metadata.get("summary", ""), metadata.get("is_subagent", 0),
+         metadata.get("parent_session_id", "")),
+    )
+    conn.execute("INSERT OR REPLACE INTO session_files (file_path, session_id, mtime) VALUES (?, ?, ?)",
+                 (metadata["file_path"], metadata["session_id"], mtime))
+    conn.executemany(
+        "INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)",
+        [(metadata["session_id"], role, text) for role, text in messages],
+    )
 
 
 def _index_files(conn, force, existing, sources):
     """Index nonempty sessions and return the counts of files indexed and skipped."""
     indexed = 0
     skipped = 0
-    wrote_messages = False
-    cleared = set()
+    done = set()
+    session_of, files_of = _group_by_session(conn, existing, sources)
 
     for fpath, source in sources:
+        if fpath in done:
+            continue
         try:
             mtime = os.path.getmtime(fpath)
         except OSError:
@@ -1080,41 +1167,24 @@ def _index_files(conn, force, existing, sources):
             skipped += 1
             continue
 
-        result = _read_index_file(conn, fpath, source)
-        if result is None:
-            continue
-
+        # Messages are stored by session, so replace a session only when all its files can be read.
         # A successful empty parse clears stale rows, but a failed read keeps them.
-        metadata, messages = result
-        stale = {existing[fpath][0]} if fpath in existing else set()
-        if force:
-            # Transcripts can share a session ID: clear it once, then collect them all.
-            stale = (stale | {metadata["session_id"]}) - cleared
-            cleared |= stale
-        _delete_sessions(conn, stale)
-        if not messages:
+        session_id = session_of.get(fpath)
+        paths = sorted(files_of[session_id]) if session_id else [fpath]
+        done.update(paths)
+        transcripts = _read_transcripts(conn, paths, source)
+        if transcripts is None:
             continue
-        # Disable FTS5 automerge only when we know we'll write new rows.
-        if not wrote_messages:
-            conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
-            wrote_messages = True
-
-        session_timestamp = metadata["timestamp"] if metadata["timestamp"] else int(mtime * 1000)
-
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (metadata["session_id"], metadata["source"], metadata["file_path"],
-             metadata["project"], metadata["slug"], session_timestamp, mtime,
-             metadata.get("summary", ""), metadata.get("is_subagent", 0),
-             metadata.get("parent_session_id", "")),
-        )
-
-        conn.executemany(
-            "INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)",
-            [(metadata["session_id"], role, text) for role, text in messages],
-        )
-
-        indexed += 1
+        if session_id:
+            _delete_sessions(conn, [session_id])
+            del files_of[session_id]
+        for file_mtime, metadata, messages in transcripts:
+            # Disable FTS5 automerge only when we know we'll write new rows.
+            if not indexed:
+                conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
+            _insert_transcript(conn, file_mtime, metadata, messages)
+            files_of[metadata["session_id"]].add(metadata["file_path"])
+            indexed += 1
     return indexed, skipped
 
 
@@ -1814,6 +1884,7 @@ def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages
 
 def main():
     """Run diagnostics or refresh and query the index, exiting with 1 on database open errors."""
+    _require_private_files()  # Even --version reads the database.
     args = _parse_args()
     if args is None:
         return
@@ -1821,7 +1892,6 @@ def main():
     inc_sub = args.include_subagents
     show_summary = not args.no_summary
 
-    _require_private_files()
     migrate_db_location()
     try:
         conn = _open_db()

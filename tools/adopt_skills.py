@@ -695,6 +695,7 @@ def inline_source(tokens: list[Token]) -> str:
     for token in tokens:
         if token.type == 'link_close':
             in_web_link = False
+            continue  # An autolink's closing token carries markup that is not part of the text.
         if in_web_link:
             continue
         if token.type in ('link_open', 'image'):

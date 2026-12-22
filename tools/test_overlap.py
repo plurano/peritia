@@ -1503,6 +1503,23 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         with patch.object(overlap, "MAX_GROUPS", 1), self.assertRaisesRegex(ValueError, "2 overlap groups"):
             overlap.build_groups(rows, items)
 
+    def test_group_too_large_to_read_keeps_the_previous_generation(self):
+        """Neither consumer could parse an oversized field, so it must not replace a readable snapshot."""
+        endpoints = overlap.OverlapEndpoints("https://judge.example", "https://embed.example")
+        group = {"group_id": "1", "members": "a,b", "edges": "a|b", "has_existing": "false"}
+        with tempfile.TemporaryDirectory() as folder:
+            groups = Path(folder) / "groups.tsv"
+            overlap._write_overlap_generation(groups, [group], [], endpoints)
+            before = {path.name: path.read_bytes() for path in Path(folder).iterdir()}
+            for field in ("members", "edges"):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "field exceeds cap"):
+                    oversized = group | {field: "a" * (csv.field_size_limit() + 1)}
+                    overlap._write_overlap_generation(groups, [oversized], [], endpoints)
+                self.assertEqual({path.name: path.read_bytes() for path in Path(folder).iterdir()}, before)
+            overlap._write_overlap_generation(groups, [group | {"members": "a" * csv.field_size_limit()}], [], endpoints)
+            with overlap.open_overlap_generation(groups) as (handle, _, _):
+                self.assertEqual(len(next(csv.DictReader(handle, delimiter="\t"))["members"]), csv.field_size_limit())
+
 
 class OverlapEmbeddingAndCacheTests(unittest.TestCase):
     def test_git_blob_id_matches_git_at_chunk_boundaries(self):

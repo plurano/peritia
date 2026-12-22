@@ -2227,7 +2227,9 @@ class AdoptionTests(unittest.TestCase):
         document = self.root / 'SKILL.md'
         for text, rel in (('Run scripts/__init__.py', 'scripts/__init__.py'), ('Run scripts\\_x.py', 'scripts/_x.py'),
                           ('[x](<scripts/a b.py>)', 'scripts/a b.py'), ('**scripts/run.py**', 'scripts/run.py'),
-                          ('> - scripts/run.py', 'scripts/run.py'), ('| a | scripts/run.py |', 'scripts/run.py')):
+                          ('> - scripts/run.py', 'scripts/run.py'),
+                          ('<https://example.org/x>scripts/run.py', 'scripts/run.py'),
+                          ('[x](https://example.org/x)scripts/run.py', 'scripts/run.py'), ('| a | scripts/run.py |', 'scripts/run.py')):
             with self.subTest(text=text):
                 document.write_text(f'{text}\n\n[upstream](https://example.org/x)\n', encoding='utf-8')
                 self.assertTrue(adopt.names_file(document, rel))
