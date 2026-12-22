@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -416,17 +417,20 @@ def parse_args() -> argparse.Namespace:
 
 
 def write_snapshot(path: Path, content: str) -> None:
-    """Restrict the opened file before replacing its contents and refuse symlinks."""
+    """Replace the output with a new private file, so earlier readers keep only the old one."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise OSError(f"refusing symlink output: {path}")
-    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as output:
-        if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        output.truncate(0)
-        output.write(content)
+    if path.exists() and not path.is_file():
+        raise OSError(f"refusing output that is not a regular file: {path}")
+    fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)  # mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(content)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
 
 
 def main() -> int:

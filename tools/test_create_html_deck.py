@@ -8,6 +8,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -125,6 +126,15 @@ class CheckerTests(unittest.TestCase):
         for name in missing:
             (self.deck.parent / name).touch()
         self.assertEqual(self.errors(html), [])
+
+    def test_srcset_scan_is_linear(self):
+        """Finish long separator runs, which made a backtracking pattern take minutes."""
+        for value, urls in ((',' * 200_000, []), (', ' * 100_000 + 'a.jpg', ['a.jpg']),
+                            ('a,' * 100_000 + 'b 1x', ['a,' * 100_000 + 'b'])):
+            with self.subTest(start=value[:4]):
+                started = time.monotonic()
+                self.assertEqual(self.checker.srcset_urls(value), urls)
+                self.assertLess(time.monotonic() - started, 5)
 
     def test_srcset_only_pass_counts(self):
         """Count an img once even when two local resolutions are available."""

@@ -679,20 +679,49 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     return normalized, patched
 
 
+NAME_END = r'[\w.+-]$'  # a character that continues a file or folder name
+
+
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names the file: a skill that runs a script is broken without it."""
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
     wanted = Path(rel).parts
     for found in re.finditer(rf'{re.escape(wanted[-1])}(?![\w/-]|\.\w)', text):
-        before = re.search(r'[\w./-]*$', text[max(0, found.start() - 300):found.start()]).group()
+        before = re.search(r'[^\s`"\'()<>\[\]]*$', text[max(0, found.start() - 300):found.start()]).group()
         *folders, joined = before.split('/')
-        if joined:  # the tail of a longer file name, such as rerun.py
+        if re.search(NAME_END, joined):  # the tail of a longer file name, such as rerun.py
             continue
-        named = [part for part in folders if part not in ('', '.', '..')] + [wanted[-1]]
-        shared = min(len(named), len(wanted))
-        if tuple(named[-shared:]) == wanted[-shared:]:
+        if same_folders([] if joined else resolved_folders(folders), wanted[:-1]):
             return True
     return False
+
+
+def resolved_folders(folders: list[str]) -> list[str]:
+    """Drop empty and '.' parts, and let each '..' cancel the folder before it."""
+    named: list[str] = []
+    for part in folders:
+        if part == '..':
+            del named[-1:]
+        elif part not in ('', '.'):
+            named.append(part)
+    return named
+
+
+def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
+    """Compare from the file outwards; the outermost named part may carry text such as 'path='."""
+    shared = min(len(named), len(wanted))
+    if not shared:
+        return True
+    first, *rest = named[-shared:]
+    if tuple(rest) != wanted[len(wanted) - shared + 1:]:
+        return False
+    target = wanted[-shared]
+    if first == target:
+        return True
+    if len(named) > shared:
+        return False
+    long, short = (first, target) if len(first) > len(target) else (target, first)
+    return long.endswith(short) and not re.search(NAME_END, long[:-len(short)])
 
 
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
@@ -1135,7 +1164,7 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
     """Resolve the embedding endpoint only for grouped adoption or explicit options."""
     if base_url == '':
         validate_base_url(base_url, '--base-url')
-    judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped and embed_base_url is None)
+    judge, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
     embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
                                     model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
                                     endpoint, dims, refill_paths, judge_endpoint=provider_id(judge))

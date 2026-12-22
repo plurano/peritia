@@ -102,7 +102,7 @@ class CollectorTests(unittest.TestCase):
         return status, errors.getvalue()
 
     def test_private_output(self):
-        """Create private files and restrict existing ones before replacing their contents."""
+        """Create private files, and replace an existing one so its open readers see only old data."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'new' / 'snapshot.json'
             for existing in (False, True):
@@ -110,25 +110,28 @@ class CollectorTests(unittest.TestCase):
                     if existing:
                         path.write_text('old snapshot with trailing text', encoding='utf-8')
                         path.chmod(0o644)
-                    with patch.object(os, 'open', wraps=os.open) as opening:
+                    if existing and os.name == 'posix':
+                        with path.open(encoding='utf-8') as reader:
+                            self.assertEqual(self.collect_to(path), (0, ''))
+                            self.assertEqual(reader.read(), 'old snapshot with trailing text')
+                    else:
                         self.assertEqual(self.collect_to(path), (0, ''))
                     self.assertEqual(path.read_text(encoding='utf-8'), '{\n  "views": 1\n}\n')
-                    if hasattr(os, 'fchmod'):
+                    self.assertEqual(list(path.parent.iterdir()), [path])
+                    if os.name == 'posix':
                         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                        self.assertEqual(opening.call_args.args[2], 0o600)
 
-    @unittest.skipUnless(hasattr(os, 'fchmod'), 'descriptor permissions require fchmod')
-    def test_failed_restriction_preserves_old_output(self):
-        """Do not truncate or write through a wider file if restricting access fails."""
+    def test_failed_replace_preserves_old_output(self):
+        """Keep the old file and leave no temporary file when the replacement fails."""
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'snapshot.json'
             path.write_text('old', encoding='utf-8')
-            path.chmod(0o644)
-            with patch.object(os, 'fchmod', side_effect=PermissionError('denied')):
+            with patch.object(os, 'replace', side_effect=PermissionError('denied')):
                 status, errors = self.collect_to(path)
             self.assertEqual(status, 2)
             self.assertIn('denied', errors)
             self.assertEqual(path.read_text(encoding='utf-8'), 'old')
+            self.assertEqual(list(path.parent.iterdir()), [path])
 
     def test_output_refuses_symlink(self):
         """Reject a symlink without modifying its target."""
@@ -144,10 +147,9 @@ class CollectorTests(unittest.TestCase):
             self.assertEqual(status, 2)
             self.assertIn('symlink', errors.lower())
             self.assertEqual(target.read_text(encoding='utf-8'), 'unchanged')
-            if hasattr(os, 'O_NOFOLLOW'):
-                with patch.object(Path, 'is_symlink', return_value=False):
-                    self.assertEqual(self.collect_to(link)[0], 2)
-                self.assertEqual(target.read_text(encoding='utf-8'), 'unchanged')
+            with patch.object(Path, 'is_symlink', return_value=False):  # a link planted after the check
+                self.collect_to(link)
+            self.assertEqual(target.read_text(encoding='utf-8'), 'unchanged')
 
     def test_gh_resolution(self):
         """Launch the resolved path and report a missing executable before spawning."""

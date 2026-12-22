@@ -11,10 +11,23 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+SRCSET_GAP = re.compile(r"[\s,]*")
+SRCSET_URL = re.compile(r"\S+")
+
 
 def srcset_urls(value: str) -> list[str]:
     """Collect candidate URLs by the HTML rule: a URL runs to whitespace and may contain commas."""
-    return re.findall(r"[\s,]*(\S*[^\s,])(?:,+|[^,]*)", value)
+    urls = []
+    pos = SRCSET_GAP.match(value).end()
+    while pos < len(value):
+        end = SRCSET_URL.match(value, pos).end()
+        url = value[pos:end].rstrip(",")
+        urls.append(url)
+        if len(url) == end - pos:  # no trailing comma, so descriptors run to the next one
+            comma = value.find(",", end)
+            end = len(value) if comma < 0 else comma
+        pos = SRCSET_GAP.match(value, end).end()
+    return urls
 
 
 class DeckParser(HTMLParser):

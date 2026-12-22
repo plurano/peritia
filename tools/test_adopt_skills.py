@@ -2012,6 +2012,15 @@ class AdoptionTests(unittest.TestCase):
         document.write_text('In scripts, run b/run.py.', encoding='utf-8')
         self.assertTrue(adopt.names_file(document, second))
         self.assertFalse(adopt.names_file(document, first))
+        for folder, text in (('scripts/a+b', 'Run scripts/a+b/run.py.'), ('scripts', 'Run scripts/legacy/../run.py.'),
+                             ('scripts/a', 'Use --file=scripts/a/run.py.'), ('scripts/a', '[run](scripts/a/run.py)'),
+                             ('scripts/my dir', 'Run "scripts/my dir/run.py".'), ('scripts/a', 'Use --file=run.py.')):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, f'{folder}/run.py'))
+                self.assertEqual(adopt.names_file(document, second), 'file=run.py' in text)
+        document.write_text('Run scripts/a+b/run.py.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, 'b/run.py'))
         document.write_text('See other-scripts/a/run.py or rerun.py.', encoding='utf-8')
         self.assertFalse(adopt.names_file(document, first))
 
@@ -2214,6 +2223,17 @@ class AdoptionTests(unittest.TestCase):
                 parsed = overlap.parse_args([*args[2:], '--judge-model', 'fixture-judge'])
                 self.assertEqual((parsed.base_url, parsed.embed_base_url), (expected_base, expected_embed))
 
+    def test_refill_command_keeps_the_judge_from_the_environment(self):
+        """Print the judge set in the environment next to an explicit embedding endpoint."""
+        judge = 'https://judge.example.test/v1'
+        with patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'https://alice:private@judge.example.test/v1/'}):
+            inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        self.assertEqual(inputs.endpoint, EMBED_PROVIDER)
+        command = inputs.refill_command()
+        self.assertIn(f'--base-url {judge} --embed-base-url {EMBED_PROVIDER}', command)
+        self.assertNotIn('private', command)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': ''})
     def test_refill_command_requires_unknown_judge_url(self):
         """Never put the embedding endpoint in the judge slot when only embeddings are configured."""
         inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)

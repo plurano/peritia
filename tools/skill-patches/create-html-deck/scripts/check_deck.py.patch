@@ -3,22 +3,36 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/scripts/check_deck.py
 +++ b/scripts/check_deck.py
-@@ -12,8 +12,14 @@
+@@ -11,9 +11,28 @@
+ from pathlib import Path
  from urllib.parse import unquote, urlparse
  
- 
++SRCSET_GAP = re.compile(r"[\s,]*")
++SRCSET_URL = re.compile(r"\S+")
++
++
 +def srcset_urls(value: str) -> list[str]:
 +    """Collect candidate URLs by the HTML rule: a URL runs to whitespace and may contain commas."""
-+    return re.findall(r"[\s,]*(\S*[^\s,])(?:,+|[^,]*)", value)
++    urls = []
++    pos = SRCSET_GAP.match(value).end()
++    while pos < len(value):
++        end = SRCSET_URL.match(value, pos).end()
++        url = value[pos:end].rstrip(",")
++        urls.append(url)
++        if len(url) == end - pos:  # no trailing comma, so descriptors run to the next one
++            comma = value.find(",", end)
++            end = len(value) if comma < 0 else comma
++        pos = SRCSET_GAP.match(value, end).end()
++    return urls
 +
-+
+ 
  class DeckParser(HTMLParser):
      def __init__(self) -> None:
 +        """Initialize an empty record of deck metadata, slides, element IDs, and images."""
          super().__init__()
          self.slide_count = 0
          self.html_lang = ""
-@@ -21,9 +27,12 @@
+@@ -21,9 +40,12 @@
          self.has_title = False
          self.title_depth = 0
          self.ids: list[str] = []
@@ -32,7 +46,7 @@
          values = dict(attrs)
          classes = set((values.get("class") or "").split())
          if tag == "html":
-@@ -34,44 +43,47 @@
+@@ -34,44 +56,47 @@
              self.title_depth += 1
          if tag == "article" and "slide" in classes:
              self.slide_count += 1
@@ -97,7 +111,7 @@
      if not re.search(r"<!doctype\s+html", html, flags=re.IGNORECASE):
          errors.append("missing HTML5 doctype")
      if not parser.html_lang:
-@@ -101,6 +113,11 @@
+@@ -101,6 +126,11 @@
          if not re.search(pattern, html, flags=re.IGNORECASE):
              errors.append(f"missing {label}")
  
@@ -109,7 +123,7 @@
      page_markers = [
          (int(current), int(total))
          for current, total in re.findall(
-@@ -109,24 +126,53 @@
+@@ -109,24 +139,53 @@
              flags=re.IGNORECASE,
          )
      ]
@@ -129,8 +143,8 @@
 +    if actual != expected or totals != {parser.slide_count}:
 +        return [f"page markers do not match {parser.slide_count} slides: {page_markers}"]
 +    return []
- 
 +
+ 
 +def image_errors(parser: DeckParser, deck_path: Path) -> list[str]:
 +    """List images without an alt attribute and local assets missing from disk."""
 +    errors: list[str] = []
@@ -173,7 +187,7 @@
  
      if errors:
          for error in errors:
-@@ -134,7 +180,8 @@
+@@ -134,7 +193,8 @@
          return 1
  
      local_assets = sum(
