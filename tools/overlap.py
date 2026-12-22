@@ -4,8 +4,8 @@
 """Find overlap between adoption candidates and existing skills using embeddings and a local judge.
 
 For every adoption candidate in candidates.tsv, finds skills it may overlap (other candidates
-and skills already in skills/), ranking the k nearest neighbours by cosine similarity from
-an embedding model plus any item with the same normalised name, and asks a local chat model
+and skills already in skills/), ranking the k nearest neighbours by embedding cosine and,
+for separate endpoints, local token cosine. Includes same-name pairs and asks a local chat model
 to judge per pair whether they serve the same use. Output is written to overlap.tsv and
 connected components are grouped in groups.tsv.
 """
@@ -18,9 +18,10 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import urllib.error
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -101,6 +102,7 @@ class Item:
     description: str
     is_existing: bool = False
     content_blob_id: str = ""
+    full_description: str = ""
 
 
 @dataclass
@@ -120,8 +122,9 @@ def item_from_skill(
 ) -> Item:
     """Extract the same name and description for every embedding cache consumer."""
     meta = front_matter_or_empty(text.replace("\r\n", "\n").replace("\r", "\n")[:MAX_SKILL_CHARS])
+    description = meta.get("description", "")
     return Item(item_id, blob_id, meta.get("name") or fallback_name,
-                meta.get("description", "")[:MAX_DESC_CHARS], is_existing, content_blob_id)
+                description[:MAX_DESC_CHARS], is_existing, content_blob_id, description)
 
 
 def _read_candidate_skill(path: Path) -> tuple[str, str]:
@@ -510,62 +513,89 @@ def get_embeddings(
     return load_embeddings(cache_path, items, model, provider, embed_dims, embed_fn=embed_fn)
 
 
+def _token_vectors(items: list[Item]) -> dict[str, dict[str, float]]:
+    """Build sparse unit vectors with token counts weighted by smoothed inverse document frequency."""
+    counts = {item.item_id: Counter(re.findall(r"[^\W_]+", make_embed_text(item).casefold()))
+              for item in items}
+    frequency = Counter(token for document in counts.values() for token in document)
+    idf = {token: 1 + math.log((1 + len(counts)) / (1 + n)) for token, n in frequency.items()}
+    vectors = {}
+    for item_id, document in counts.items():
+        weights = {token: count * idf[token] for token, count in document.items()}
+        norm = math.sqrt(math.fsum(weight * weight for weight in weights.values()))
+        vectors[item_id] = {token: weight / norm for token, weight in weights.items()}
+    return vectors
+
+
+def _eligible_neighbours(
+    candidate: Item, items: list[Item], embeddings: dict[str, list[float]],
+) -> list[tuple[float, Item]]:
+    """Rank eligible neighbours by cosine of their unit embedding vectors."""
+    vector = embeddings[candidate.item_id]
+    blob = candidate.content_blob_id or candidate.blob_id
+    eligible = []
+    for target in items:
+        # Reconsider a census duplicate if the current files have diverged.
+        same_blob = target.blob_id == candidate.blob_id and (target.content_blob_id or target.blob_id) == blob
+        if target.item_id == candidate.item_id or same_blob:
+            continue
+        other = embeddings.get(target.item_id)
+        if other is not None:
+            eligible.append((min(1.0, max(-1.0, dot_product(vector, other))), target))
+    eligible.sort(key=lambda pair: (-pair[0], pair[1].item_id))
+    return eligible
+
+
+def _local_ranks(
+    candidate: Item, eligible: list[tuple[float, Item]], vectors: dict[str, dict[str, float]],
+) -> dict[str, int]:
+    """Rank the same eligible neighbours by local cosine, breaking ties by item ID."""
+    query = vectors[candidate.item_id]
+
+    def order(item_id: str) -> tuple[float, str]:
+        """Sort higher cosine first."""
+        target = vectors[item_id]
+        return -math.fsum(weight * target.get(token, 0.0) for token, weight in query.items()), item_id
+
+    ordered = sorted((item.item_id for _, item in eligible), key=order)
+    return {item_id: rank for rank, item_id in enumerate(ordered, 1)}
+
+
 def find_candidate_pairs(
     candidates: list[Item],
     all_items: list[Item],
     embeddings: dict[str, list[float]],
     k: int = DEFAULT_K,
+    *,
+    include_local: bool = False,
 ) -> list[CandidatePair]:
-    """Finds top-k nearest neighbours by cosine plus same-normalised-name items for each candidate."""
+    """Union each top-k list with name matches, retaining vector cosine and the best rank."""
     norm_embeddings = normalize_embeddings(embeddings)
+    local = _token_vectors(all_items) if include_local else None
     items_by_id = {item.item_id: item for item in all_items}
     pairs_map: dict[tuple[str, str], CandidatePair] = {}
 
     for cand in candidates:
-        cand_emb = norm_embeddings.get(cand.item_id)
-        if cand_emb is None:
+        if cand.item_id not in norm_embeddings:
             continue
-
-        cand_blob = cand.content_blob_id or cand.blob_id
-        eligible: list[tuple[float, Item]] = []
-        for target in all_items:
-            # Reconsider a census duplicate if the current files have diverged.
-            same_blob = target.blob_id == cand.blob_id and (target.content_blob_id or target.blob_id) == cand_blob
-            if target.item_id == cand.item_id or same_blob:
-                continue
-            target_emb = norm_embeddings.get(target.item_id)
-            if target_emb is None:
-                continue
-            cos = min(1.0, max(-1.0, dot_product(cand_emb, target_emb)))
-            eligible.append((cos, target))
-
-        # Sort descending by cosine similarity, tie-breaking deterministically by item_id
-        eligible.sort(key=lambda x: (-x[0], x[1].item_id))
+        eligible = _eligible_neighbours(cand, all_items, norm_embeddings)
+        local_ranks = _local_ranks(cand, eligible, local) if local is not None else {}
 
         cand_norm_name = normalize_name(cand.skill_name)
-        for rank, (cos, target) in enumerate(eligible, 1):
-            target_norm_name = normalize_name(target.skill_name)
-            is_name_match = (cand_norm_name == target_norm_name)
-            is_top_k = (rank <= k)
-
-            if is_top_k or is_name_match:
-                pair_key = (min(cand.item_id, target.item_id), max(cand.item_id, target.item_id))
-                if pair_key in pairs_map:
-                    existing = pairs_map[pair_key]
-                    if rank < existing.rank:
-                        existing.rank = rank
-                    if is_name_match:
-                        existing.name_match = True
-                else:
-                    pairs_map[pair_key] = CandidatePair(
-                        a=pair_key[0],
-                        b=pair_key[1],
-                        cosine=cos,
-                        rank=rank,
-                        name_match=is_name_match,
-                        item_a=items_by_id[pair_key[0]],
-                        item_b=items_by_id[pair_key[1]],
-                    )
+        for vector_rank, (cos, target) in enumerate(eligible, 1):
+            rank = min(vector_rank, local_ranks.get(target.item_id, vector_rank))
+            is_name_match = cand_norm_name == normalize_name(target.skill_name)
+            if rank > k and not is_name_match:
+                continue
+            a, b = sorted((cand.item_id, target.item_id))
+            existing = pairs_map.get((a, b))
+            if existing is not None:
+                existing.rank = min(existing.rank, rank)
+                existing.name_match |= is_name_match
+                continue
+            if include_local and len(pairs_map) >= MAX_PAIRS:
+                raise ValueError(f"combined shortlist exceeds cap of {MAX_PAIRS} pairs")
+            pairs_map[a, b] = CandidatePair(a, b, cos, rank, is_name_match, items_by_id[a], items_by_id[b])
 
     return sorted(pairs_map.values(), key=lambda p: (p.a, p.b))[:MAX_PAIRS]
 
@@ -1040,10 +1070,11 @@ def run(
         existing = load_existing_skills(skills_dir)
         all_items = candidates + existing
 
+        embed_endpoint = provider if embed_provider is None else embed_provider
         embeddings = get_embeddings(all_items, embed_fn, cache_path, model=embed_model or "",
-                                    provider=provider if embed_provider is None else embed_provider,
-                                    embed_dims=embed_dims)
-        pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k)
+                                    provider=embed_endpoint, embed_dims=embed_dims)
+        pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k,
+                                     include_local=provider_id(embed_endpoint) != endpoint)
 
         identity = PairJudgeIdentity(judge_model, endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
                                      structured_request_parameters(judge_schema(), PAIR_SCHEMA_NAME))
@@ -1121,8 +1152,9 @@ def _run_cli(args: argparse.Namespace) -> None:
     if provider_id(args.embed_base_url) != provider_id(args.base_url):
         # The bearer token belongs to the judge endpoint, so another endpoint never receives it.
         embedder = OverlapJudge(LLMClient(args.embed_base_url, args.timeout), args.embed_model, args.judge_model)
-        print(f"overlap: warning: embeddings come from {provider_id(args.embed_base_url)}, not the judge endpoint; "
-              "they decide which pairs are judged and which same-name skills count as copies", file=sys.stderr)
+        print(f"overlap: warning: {provider_id(args.embed_base_url)} receives skill names and descriptions. "
+              "Its vectors can add pairs and influence the order of semantic-only neighbours. "
+              "They cannot remove pairs from the local shortlist or decide copies.", file=sys.stderr)
     run(
         candidates_tsv=args.candidates,
         checkouts=args.checkouts,

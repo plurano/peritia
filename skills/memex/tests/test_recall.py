@@ -1021,6 +1021,94 @@ class TestDatabaseFiles(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as migrated:
             self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
 
+    def _failed_publication(self, stage, cause):
+        """Fail only the published database and retry with both files still present."""
+        with closing(sqlite3.connect(self.old)) as legacy:
+            legacy.execute("CREATE TABLE data (value)")
+            legacy.execute("INSERT INTO data VALUES (42)")
+            legacy.commit()
+        before = self.old.read_bytes()
+        connect = sqlite3.connect
+        opened = []
+
+        def open_file(path, **kwargs):
+            """Keep the original and the temporary copy fully functional."""
+            if str(path) != str(self.db):
+                return connect(path, **kwargs)
+            if stage == "open":
+                raise sqlite3.OperationalError(cause)
+            conn = connect(path, **kwargs)
+            opened.append(conn)
+            if stage == "wal":
+                conn.set_authorizer(lambda action, name, *_: sqlite3.SQLITE_DENY
+                                    if action == sqlite3.SQLITE_PRAGMA and name == "journal_mode"
+                                    else sqlite3.SQLITE_OK)
+            return conn
+
+        with patch.object(sqlite3, "connect", side_effect=open_file), \
+             patch.object(os, "chmod", wraps=os.chmod) as chmod:
+            if stage == "chmod":
+                chmod.side_effect = PermissionError(cause)
+            self.assertEqual(recall.cli(), 1)
+        for conn in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                conn.execute("SELECT 1")
+        self.assertEqual(self.old.read_bytes(), before)
+        self.assertTrue(self.db.is_file())
+        for text in (str(self.old), str(self.db), "old index is unchanged", cause):
+            self.assertIn(text, self.stderr.getvalue())
+        with patch.object(recall, "_move_legacy_db") as move:
+            self.assertEqual(recall.cli(), 0)
+            move.assert_not_called()
+        for path in (self.old, self.db):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertEqual(db.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_published_open_failure(self):
+        """Keep both files when the new path cannot be opened."""
+        self._failed_publication("open", "open denied")
+
+    def test_published_chmod_failure(self):
+        """Include permission failures in the migration diagnostic."""
+        self._failed_publication("chmod", "chmod denied")
+
+    def test_published_wal_failure(self):
+        """Keep the legacy index when WAL setup fails after linking."""
+        self._failed_publication("wal", "not authorized")
+
+    def test_validation_closes_before_legacy_removal(self):
+        """Check startup, read and close under the old lock before unlinking."""
+        self._legacy_wal()
+        connect, unlink = sqlite3.connect, Path.unlink
+        published, statements = [], []
+
+        def observe_open(path, **kwargs):
+            """Trace the published connection and check the legacy lock."""
+            if str(path) == str(self.db):
+                with closing(connect(self.old, timeout=0)) as writer:
+                    with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
+                        writer.execute("BEGIN IMMEDIATE")
+            conn = connect(path, **kwargs)
+            if str(path) == str(self.db):
+                published.append(conn)
+                conn.set_trace_callback(statements.append)
+            return conn
+
+        def observe_unlink(path, **kwargs):
+            """The last operation on the published file must have been a read."""
+            if path == self.old:
+                self.assertEqual(len(published), 1)
+                self.assertIn("PRAGMA journal_mode=WAL", statements)
+                self.assertTrue(statements[-1].startswith("SELECT"))
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    published[0].execute("SELECT 1")
+            unlink(path, **kwargs)
+
+        with patch.object(sqlite3, "connect", side_effect=observe_open), \
+             patch.object(Path, "unlink", autospec=True, side_effect=observe_unlink):
+            recall.migrate_db_location()
+        self.assertFalse(self.old.exists())
+
     def test_legacy_schema_is_current_at_publication(self):
         """Inspect the upgraded copy before the destination becomes visible."""
         with closing(sqlite3.connect(self.old)) as conn:
@@ -1077,6 +1165,20 @@ class TestDatabaseFiles(unittest.TestCase):
                 recall.main()
             self.assertEqual(index.call_count, 3)
             self.assertFalse(self.old.exists())
+
+    def test_main_uses_busy_timeout(self):
+        """Check startup overrides the connection's initial timeout before indexing."""
+        conn = sqlite3.connect(self.db, timeout=0)
+
+        def check_timeout(db, force):
+            """Read the effective timeout on the indexing connection."""
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (5000,))
+            return 0, 0, 0, 0, 0
+
+        with patch.object(sqlite3, "connect", return_value=conn), \
+             patch.object(recall, "index_sessions", side_effect=check_timeout) as index:
+            recall.main()
+            index.assert_called_once()
 
     def test_chmod_failure_stops_indexing(self):
         """Report permission failures and never pass transcripts to SQLite."""
@@ -1562,12 +1664,6 @@ class TestCLIEndToEnd(DBTestCase):
         self.assertIn("suggestions", payload)
         # Empty index should suggest reindex
         self.assertTrue(any("reindex" in s.lower() for s in payload["suggestions"]))
-
-    def test_main_uses_busy_timeout(self):
-        """Verify main() sets busy_timeout."""
-        import inspect
-        source = inspect.getsource(recall.main)
-        self.assertIn("busy_timeout", source)
 
 
 # ── Search offset ────────────────────────────────────────────────────────

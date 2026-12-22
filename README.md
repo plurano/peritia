@@ -198,9 +198,9 @@ copies, per licence class, and per domain among candidates.
 `python3 tools/overlap.py run --candidates candidates.tsv --checkouts <folder>
 --out overlap.tsv --groups groups.tsv --judge-model <name>` finds, for every
 adoption candidate, skills it may overlap among other candidates and skills
-already in `skills/`. It ranks the k nearest neighbours by cosine similarity
-using embeddings from an embedding model plus any item with the same normalised
-name, and lets a chat model judge per pair whether they serve the same use.
+already in `skills/`. A chat model judges whether each pair serves the same
+use. The shortlist includes the k nearest neighbours by embedding cosine and
+every item with the same normalised name.
 Overlap resume checks the current skill blobs, judge model, serving endpoint,
 prompts, and effective structured request settings. It appends judgments for
 changed inputs and records failed judgments as unjudged. Each run builds
@@ -226,14 +226,16 @@ the embedding endpoint with `--embed-base-url`, which defaults to `--base-url`
 or `PERITIA_LLM_BASE_URL`. Overlap sends `PERITIA_LLM_API_KEY` to the judge
 endpoint only, unless both endpoints are the same.
 
-Use only an embedding endpoint you trust as much as the judge. Its vectors
-choose which pairs with different names reach the judge, and a pair left out
-looks like no overlap. They also decide whether skills with the same name from
-different ranked sources are copies when neither names its source, and a copy
-gets no trials and is not adopted. The generation manifest proves that the
-files belong together, not that the vectors are right. Overlap prints a warning
-when the two endpoints differ. Review `groups.tsv.pairs.tsv` and the `copies`
-column before you adopt.
+The embedding endpoint receives skill names and the first 600 characters of
+each description. When the endpoints differ, overlap prints a warning and
+also selects each candidate's top k neighbours locally by IDF-weighted token
+cosine on the same text. Ties follow item ID. The reported rank is the best
+from either list, and the cosine always comes from the embeddings. A separate
+endpoint can add pairs and influence the order of semantic-only neighbours.
+It cannot remove local matches or decide copies. If the combined shortlist
+exceeds the pair limit, the run stops before judging. The generation manifest
+checks that the files belong together. It cannot verify the vectors. Review
+`groups.tsv.pairs.tsv` and the `copies` column before you adopt.
 
 Base URLs require a scheme and host and reject queries and fragments.
 Use `--embed-dims` to assert vector length or select between cached lengths.
@@ -245,12 +247,16 @@ vectors in a selected namespace fail with the cache path and entry key.
 --checkouts <folder> --cache <overlap-cache.json> --embed-model <name>
 --eval-tasks tools/eval-tasks.json --out verdicts.tsv --trials-out trials.jsonl
 --model <name> --judge-model <name>`
-collapses cross-source near-copies before any model call. Equal normalised names
-and cached embedding cosine >= 0.97 identify a copy, as does a front-matter source
-field naming the other repository. Explicit provenance selects the original;
-otherwise lower `rank` in `tools/census-sources.json` wins, with lexical source
-order breaking ties. The remaining members vote for one primary function class
-(ties follow `classify.FUNCTIONS` order); only its three tasks run. Deterministic
+collapses cross-source near-copies before any model call. A front-matter source
+field naming the other repository takes precedence. Otherwise, both sources
+must be ranked and the normalised names must match. With a shared endpoint,
+cached embedding cosine >= 0.97 identifies a copy. With separate endpoints
+or an unknown judge endpoint in grouped adoption, the full parsed descriptions
+must be nonempty and equal after Unicode NFKC normalisation, case folding and
+whitespace collapse. The lower `rank` in `tools/census-sources.json` wins,
+with lexical source order breaking ties. The remaining members vote for one
+primary function class. Ties follow `classify.FUNCTIONS` order. Only the three
+tasks for that class run. Deterministic
 regular expression assertions decide pass/fail across k trials per task, reporting
 pass@k and pass^k. `keep-better` requires a rule-score gap >= 0.34 over every other
 member. `keep-both` requires opposite tasks with 3/3 versus 0/3 passes for every
@@ -293,9 +299,10 @@ preserves older lines. In Python, use `load_embeddings` in place of
 `--embed-dims` as in group judging. If the namespace is missing or incompatible,
 populate it with `python3 tools/overlap.py run --cache <path> --embed-model <name>`
 using the embedding endpoint and dimensions. If a matching namespace lacks
-current vectors, adoption reports each affected group and defers members whose
-copy decisions lack explicit provenance. Without `--include-grouped`,
-grouped candidates wait for the group judge and adoption needs no cache or
+current vectors, adoption reports each affected group and defers members
+unless provenance or the local description rule resolves their status.
+Without `--include-grouped`, grouped candidates wait for the group judge
+and adoption needs no cache or
 embedding model. Grouped adoption reads `tools/census-sources.json` ranks and
 refuses copies as `copy-of:<original candidate>`. Surviving members run the
 same checks as overlap-free candidates. An original refused by a check does

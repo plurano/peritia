@@ -1600,6 +1600,30 @@ class AdoptionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'refused as report location'):
                 self.invoke(report=self.root / rel)
 
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': ''})
+    def test_group_copy_rule_depends_on_known_shared_endpoint(self):
+        """Only a known shared endpoint may decide copies with its vectors."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        for source in ranks:
+            (self.checkouts / source.replace('/', '__')).mkdir()
+            self.candidate(folder='', source=source, blob_id=source)
+        original, copy = [adopt.candidate_id(row) for row in self.candidates]
+        groups = [{'members': f'{original},{copy}'}]
+        for descriptions, vector, local_copy in (
+            (('Read logs', 'Write logs'), [1, 0], False),
+            (('Straße   file', '\uff33TRASSE file'), [0, 1], True),
+        ):
+            for source, name, desc in zip(ranks, ('demo_tool', 'DEMO-tool'), descriptions, strict=True):
+                path = self.checkouts / source.replace('/', '__') / 'SKILL.md'
+                path.write_text(f'---\nname: {name}\ndescription: {desc}\n---\n', encoding='utf-8')
+            cache = self.embedding_cache({'one/repo': [1, 0], 'two/repo': vector})
+            for judge, expected in ((None, local_copy), ('https://judge.test', local_copy),
+                                    (EMBED_PROVIDER + '/', not local_copy)):
+                with self.subTest(judge=judge, descriptions=descriptions):
+                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, judge, EMBED_PROVIDER, None, True)
+                    result = adopt.resolve_copies(groups, self.checkouts, self.root, {}, self.candidates, ranks, inputs)
+                    self.assertEqual(result, {copy: f'copy-of:{original}'} if expected else {})
+
     def test_group_adopts_original_and_refuses_composio_copy(self):
         """Collapse a copy only when matching embeddings support it."""
         orig_pin = self.source({'pack/demo/SKILL.md': MD.format(name='demo'), 'pack/demo/LICENSE': LICENCE},

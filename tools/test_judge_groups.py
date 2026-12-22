@@ -262,7 +262,7 @@ def _setup_resume_env(tmp: Path) -> tuple[Path, Path, Path, Path, Path, Path, Pa
     return groups_tsv, eval_tasks_json, candidates_tsv, verdicts_tsv, trials_jsonl, checkouts, skills_dir
 
 
-def setup_copy_env(tmp):
+def setup_copy_env(tmp, *, descriptions=None, vectors=None):
     """Build two near copies and a validated cache at their serving endpoint."""
     paths = _setup_resume_env(tmp)
     groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
@@ -271,7 +271,8 @@ def setup_copy_env(tmp):
                                    ("ComposioHQ/awesome-claude-skills", "copy", "testing")):
         skill = checkouts / source.replace("/", "__") / "pdf" / "SKILL.md"
         skill.parent.mkdir(parents=True)
-        skill.write_text(f"---\nname: pdf\ndescription: {blob}\n---\n{blob} content\n")
+        description = descriptions[len(rows)] if descriptions else blob
+        skill.write_text(f"---\nname: pdf\ndescription: {description}\n---\n{blob} content\n")
         rows.append({"source": source, "path": "pdf/SKILL.md", "skill_name": "pdf", "blob_id": blob,
                      "functions": function, "verdict": "candidate"})
     with candidates.open("w", newline="") as handle:
@@ -282,7 +283,7 @@ def setup_copy_env(tmp):
     groups.write_text("group_id\tmembers\n1\t" + ",".join(members) + "\n")
     cache = tmp / "cache.json"
     overlap.get_embeddings(overlap.load_candidates(candidates, checkouts),
-                           lambda texts: [[1, 0], [0.99, math.sqrt(1 - 0.99 ** 2)]],
+                           lambda texts: vectors or [[1, 0], [0.99, math.sqrt(1 - 0.99 ** 2)]],
                            cache, model="embed-model", provider="http://127.0.0.1:9999/v1")
     return paths, members, cache
 
@@ -347,19 +348,41 @@ class EndToEndAndResumeTests(unittest.TestCase):
             self.assertTrue((existing / "SKILL.md").exists())
             self.assertEqual(chat.call_count, 9)
 
-    def test_distinct_embed_endpoint_selects_cached_copies(self):
-        """Resolve embeddings at a separate endpoint for direct and CLI callers."""
+    def test_distinct_embed_endpoint_ignores_cached_similarity(self):
+        """A separate endpoint cannot turn different descriptions into copies."""
         with tempfile.TemporaryDirectory() as folder:
-            paths, members, cache = setup_copy_env(Path(folder))
+            paths, _, cache = setup_copy_env(Path(folder))
             groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
             row = judge_groups.run(groups, tasks, checkouts, skills, verdicts, trials, candidates,
                                    chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0),
                                    cache_path=cache, embed_model="embed-model", base_url="https://chat.test/v1",
                                    embed_base_url="http://127.0.0.1:9999/v1")[0]
-            self.assertEqual(json.loads(row["copies"]), {members[1]: f"copy-of:{members[0]}"})
+            self.assertEqual(json.loads(row["copies"]), {})
             args = judge_groups.parse_args(["run", "--base-url", "https://chat.test/v1", "--model", "answer",
                                             "--judge-model", "judge", "--embed-base-url", "https://embed.test/v1"])
             self.assertEqual(args.embed_base_url, "https://embed.test/v1")
+
+    def test_copy_rule_uses_full_description_only_for_separate_endpoint(self):
+        """Check both vector attacks, Unicode equivalence and missing descriptions."""
+        endpoint = "http://127.0.0.1:9999/v1"
+        prefix = "x" * 6100
+        for descriptions, vectors, local_copy in (
+            ((prefix + " one", prefix + " two"), [[1, 0]], False),
+            (("Straße   file", "\uff33TRASSE file"), [[1, 0], [0, 1]], True),
+            (('""', '""'), [[1, 0]], False),
+        ):
+            with self.subTest(case=descriptions[0][-10:]), tempfile.TemporaryDirectory() as folder:
+                paths, members, cache = setup_copy_env(Path(folder), descriptions=descriptions, vectors=vectors)
+                groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+                for judge, expected in ((endpoint + "/", not local_copy), ("https://chat.test", local_copy)):
+                    with self.subTest(judge=judge):
+                        row = judge_groups.run(
+                            groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                            chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0), k=1,
+                            cache_path=cache, embed_model="embed-model", base_url=judge, embed_base_url=endpoint,
+                        )[0]
+                        copies = {members[1]: f"copy-of:{members[0]}"} if expected else {}
+                        self.assertEqual(json.loads(row["copies"]), copies)
 
     def test_cli_reports_malformed_cached_vector(self):
         """Return the cache path and input hash for a malformed vector."""

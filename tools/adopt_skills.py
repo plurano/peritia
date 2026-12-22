@@ -52,6 +52,7 @@ from input_identity import (
 )
 from judge_groups import (
     collapse_copies,
+    copy_vectors_allowed,
     get_skill_text,
     is_existing_skill,
     load_sources,
@@ -1196,11 +1197,14 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
 
 
 def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs):
-    """Defer adoption where current vectors or explicit provenance cannot support it."""
+    """Keep provenance and local copy decisions even when the cache is incomplete."""
     members = [m.strip() for m in group['members'].split(',') if m.strip()]
     missing = [m for m in members if m not in embeddings]
+    use_vectors = copy_vectors_allowed(embedding.judge_endpoint, embedding.endpoint)
+    _, copies = collapse_copies(members, items, metadata, {} if missing else embeddings, ranks,
+                                use_vectors=use_vectors)
     if not missing:
-        return collapse_copies(members, items, metadata, embeddings, ranks)[1]
+        return copies
 
     group_id = group.get('group_id', '')
     print(
@@ -1211,13 +1215,12 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
         "rerunning; checkouts that contain the files can run the printed command unchanged)",
         file=sys.stderr,
     )
-    _, copies = collapse_copies(members, items, metadata, {}, ranks)
     originals = {reason.removeprefix('copy-of:') for reason in copies.values()}
     return {**dict.fromkeys((m for m in members if m not in originals), 'missing-embedding-vector'), **copies}
 
 
 def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs):
-    """Resolve grouped copies using provenance and embeddings bound to the current inputs."""
+    """Resolve grouped copies using provenance, then vectors or local descriptions."""
     cache_path = embedding.require_cache()
     if not cache_path.is_file():
         raise ValueError(f'embedding cache not found: {cache_path}; run {embedding.refill_command()}')

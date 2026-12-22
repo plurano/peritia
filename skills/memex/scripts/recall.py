@@ -241,7 +241,7 @@ def _publish_private_copy(conn):
 
 
 def _move_legacy_db(old_path):
-    """Checkpoint and copy under a retained exclusive lock, then remove the old main file."""
+    """Keep the legacy lock until the published database passes startup and a read."""
     # Without this option, closing after a failed checkpoint can delete the WAL.
     no_checkpoint = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
     if no_checkpoint is None:
@@ -259,7 +259,14 @@ def _move_legacy_db(old_path):
         if busy:
             raise sqlite3.OperationalError("WAL checkpoint busy")
         if _publish_private_copy(conn):
-            old_path.unlink()
+            try:
+                with closing(_open_db()) as published:
+                    published.execute("SELECT session_id FROM sessions LIMIT 1").fetchone()
+                old_path.unlink()
+            except (StartupError, sqlite3.Error, OSError) as exc:
+                # Another process may already be using the published file and its WAL.
+                raise StartupError(f"Error: cannot finish migration from {old_path} to {DB_PATH}: {exc}. "
+                                   "The old index is unchanged. Both files were kept.") from exc
 
 
 def migrate_db_location():
@@ -292,6 +299,27 @@ def _secure_db_files():
                 continue
     except OSError as exc:
         raise StartupError(f"Error: cannot secure database {DB_PATH}: {exc}") from exc
+
+
+def _open_db():
+    """Open and secure the index, closing it if startup fails."""
+    old_umask = os.umask(0o077)
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+    finally:
+        os.umask(old_umask)
+    try:
+        _secure_db_files()
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        create_schema(conn)
+        migrate_schema(conn)
+        _secure_db_files()
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 CJK_CHAR_CLASS = (
@@ -1785,24 +1813,12 @@ def main():
     show_summary = not args.no_summary
 
     migrate_db_location()
-    conn = None
-    old_umask = os.umask(0o077)
     try:
-        conn = sqlite3.connect(str(DB_PATH))
+        conn = _open_db()
     except sqlite3.Error as e:
         print(f"Error: cannot open database {DB_PATH}: {e}", file=sys.stderr)
         sys.exit(1)
-    finally:
-        os.umask(old_umask)
-    try:
-        _secure_db_files()
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        create_schema(conn)
-        migrate_schema(conn)
-        _secure_db_files()
-
+    with closing(conn):
         if args.doctor:
             payload = build_doctor_payload(conn)
             if args.fix:
@@ -1828,9 +1844,6 @@ def main():
             print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
 
         _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages)
-    finally:
-        if conn:
-            conn.close()
 
 
 def cli():

@@ -398,6 +398,54 @@ class OverlapResumeTests(unittest.TestCase):
             **kwargs,
         )
 
+    def test_separate_endpoint_cannot_hide_local_neighbour(self):
+        """A last-place vector still reaches the judge through the local shortlist."""
+        for name, description in (("alpha", "other"), ("beta", "unrelated"), ("gamma", "different"),
+                                  ("restore", "Recover damaged database tables")):
+            write_skill_file(self.folder, f"skills/{name}/SKILL.md",
+                             f"---\nname: {name}\ndescription: {description}\n---\n")
+        write_skill_file(self.checkouts, "s/c1/SKILL.md",
+                         "---\nname: rescue\ndescription: Recover damaged database records\n---\n")
+        endpoint = "https://judge.test/v1"
+        options = dict(limit=1, k=1, provider=endpoint,
+                       embed_fn=lambda texts: [[-1, 0] if t.startswith("restore:") else [1, 0] for t in texts])
+        snapshot = overlap._current_pairs_path(self.groups)
+        self.run_overlap(**options)
+        original = snapshot.read_bytes()
+        self.assertEqual([b for _, b in overlap.load_done_pairs(snapshot)], ["skills/alpha"])
+        self.run_overlap(**options, embed_provider=endpoint + "/")
+        self.assertEqual(snapshot.read_bytes(), original)
+        self.run_overlap(**options, embed_provider="https://embed.test/v1")
+        rows = {b: row for (_, b), row in overlap.load_done_pairs(snapshot).items()}
+        self.assertEqual(set(rows), {"skills/alpha", "skills/restore"})
+        self.assertEqual((rows["skills/restore"]["rank"],
+                          rows["skills/restore"]["cosine"]), ("1", "-1.0000"))
+        self.assertEqual(len(self.judge_calls), 1)
+
+    def test_split_shortlist_prefers_rare_tokens_and_breaks_ties_by_id(self):
+        """Exclude self and identical blobs before ranking rare-token matches."""
+        for name in ("alpha", "beta", "gamma", "yankee", "zulu"):
+            word = "quartz" if name in ("yankee", "zulu") else "common"
+            write_skill_file(self.folder, f"skills/{name}/SKILL.md",
+                             f"---\nname: {name}\ndescription: {word}\n---\n")
+        text = "---\nname: minerals\ndescription: common quartz\n---\n"
+        write_skill_file(self.checkouts, "s/c1/SKILL.md", text)
+        write_skill_file(self.folder, "skills/duplicate/SKILL.md", text)
+        self.rows[0]["blob_id"] = git_blob_id(text.encode())
+        write_candidates(self.folder, self.rows)
+        self.run_overlap(limit=1, k=1, provider="https://judge.test", embed_provider="https://embed.test")
+        snapshot = overlap._current_pairs_path(self.groups)
+        self.assertEqual([b for _, b in overlap.load_done_pairs(snapshot)], ["skills/alpha", "skills/yankee"])
+
+    def test_split_shortlist_refuses_overflow(self):
+        """A vector-only neighbour must never evict a local pair at the row cap."""
+        for name, description in (("alpha", "other"), ("beta", "desc1")):
+            write_skill_file(self.folder, f"skills/{name}/SKILL.md",
+                             f"---\nname: {name}\ndescription: {description}\n---\n")
+        with patch.object(overlap, "MAX_PAIRS", 1), self.assertRaisesRegex(ValueError, "cap of 1"):
+            self.run_overlap(limit=1, k=1, provider="https://judge.test", embed_provider="https://embed.test")
+        self.assertEqual(self.judge_calls, [])
+
     def test_smaller_k_excludes_historical_group_and_unjudged_pair(self):
         """Project both group edges and standalone summary onto the current top k."""
         for same_use, old_groups, old_unjudged in ((True, 1, 0), (False, 0, 0), (None, 0, 1)):
@@ -1157,7 +1205,9 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             seen = self.run_cli_recording_requests("--embed-base-url", "https://embed.test/v1")
-        self.assertIn("embeddings come from https://embed.test/v1, not the judge endpoint", stderr.getvalue())
+        for detail in ("https://embed.test/v1", "names and descriptions", "add pairs",
+                       "semantic-only neighbours", "local shortlist", "copies"):
+            self.assertIn(detail, stderr.getvalue())
         self.assertEqual({row for row in seen if row[1].endswith("/embeddings")},
                          {("embed.test", "/v1/embeddings", None)})
         self.assertEqual({row for row in seen if not row[1].endswith("/embeddings")},
@@ -1169,7 +1219,7 @@ class OverlapEmbeddingIdentityTests(unittest.TestCase):
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             seen = self.run_cli_recording_requests()
-        self.assertNotIn("not the judge endpoint", stderr.getvalue())
+        self.assertNotIn("overlap: warning:", stderr.getvalue())
         self.assertEqual({(host, key) for host, _, key in seen}, {("chat.test", "Bearer fixture-key")})
         self.assertEqual(self.cached_providers(), {"https://chat.test/v1"})
 

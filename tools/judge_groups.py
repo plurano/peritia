@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.error
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -114,9 +115,30 @@ def primary_class(members: list[str], member_funcs: dict[str, set[str]]) -> str:
     return max(eligible, key=lambda fn: counts[fn]) if eligible else ""
 
 
+def copy_vectors_allowed(judge_endpoint: str, embed_endpoint: str) -> bool:
+    """Only a known judge endpoint can supply vector evidence for copies."""
+    judge = provider_id(judge_endpoint)
+    return bool(judge) and judge == provider_id(embed_endpoint)
+
+
+def _copy_description(item: Item) -> str:
+    """Compare the parsed description before truncation for model input."""
+    text = unicodedata.normalize("NFKC", item.full_description or item.description)
+    return " ".join(text.casefold().split())
+
+
+def _copy_match(a: Item, b: Item, embeddings: dict[str, list[float]], use_vectors: bool) -> bool:
+    """Check same-name members against the evidence allowed for these endpoints."""
+    if not use_vectors:
+        description = _copy_description(a)
+        return bool(description) and description == _copy_description(b)
+    va, vb = embeddings.get(a.item_id), embeddings.get(b.item_id)
+    return bool(va and vb and len(va) == len(vb) and cosine_similarity(va, vb) >= 0.97)
+
+
 def _copy_original(
     a: str, b: str, items: dict[str, Item], metadata: dict[str, dict[str, str]],
-    embeddings: dict[str, list[float]], ranks: dict[str, int],
+    embeddings: dict[str, list[float]], ranks: dict[str, int], use_vectors: bool,
 ) -> str | None:
     """Prefer explicit provenance, then source rank, for a cross-source near-copy pair."""
     sources = {m: m.split(":", 1)[0] if ":" in m else "" for m in (a, b)}
@@ -135,8 +157,7 @@ def _copy_original(
     name_a, name_b = normalize_name(items[a].skill_name), normalize_name(items[b].skill_name)
     if not name_a or name_a != name_b:
         return None
-    va, vb = embeddings.get(a), embeddings.get(b)
-    if not va or not vb or len(va) != len(vb) or not cosine_similarity(va, vb) >= 0.97:
+    if not _copy_match(items[a], items[b], embeddings, use_vectors):
         return None
     if any(sources[m] not in ranks for m in (a, b)):
         return None
@@ -145,13 +166,13 @@ def _copy_original(
 
 def collapse_copies(
     members: list[str], items: dict[str, Item], metadata: dict[str, dict[str, str]],
-    embeddings: dict[str, list[float]], ranks: dict[str, int],
+    embeddings: dict[str, list[float]], ranks: dict[str, int], *, use_vectors: bool = True,
 ) -> tuple[list[str], dict[str, str]]:
     """Resolve copy chains to one upstream; leave conflicts and cycles for evaluation."""
     targets: dict[str, set[str]] = {m: set() for m in members}
     for i, a in enumerate(members):
         for b in members[i + 1:]:
-            original = _copy_original(a, b, items, metadata, embeddings, ranks)
+            original = _copy_original(a, b, items, metadata, embeddings, ranks, use_vectors)
             if original:
                 targets[b if original == a else a].add(original)
     resolved = {m: m for m in members if not targets[m]}
@@ -621,12 +642,13 @@ def _run_single_group(
     items: dict[str, Item],
     embeddings: dict[str, list[float]],
     ranks: dict[str, int],
+    *, use_vectors: bool,
 ) -> dict[str, Any]:
     """Evaluate a group using current trial evidence and return its verdict row."""
     group_id, members = g["group_id"], g["members"]
     texts = {m: get_skill_text(m, checkouts, skills_dir) for m in members}
     metadata = {m: front_matter_or_empty(text) for m, text in texts.items()}
-    members, copies = collapse_copies(members, items, metadata, embeddings, ranks)
+    members, copies = collapse_copies(members, items, metadata, embeddings, ranks, use_vectors=use_vectors)
     primary = primary_class(members, member_funcs)
     group_tasks = eval_tasks.get(primary, [])
     if primary and len(group_tasks) != 3:
@@ -729,6 +751,7 @@ def run(
         items = {item.item_id: item for item in candidates + load_existing_skills(skills_dir)}
 
         provider = provider_id(base_url)
+        use_vectors = copy_vectors_allowed(base_url, embed_base_url)
         embeddings = load_embeddings(cache_path, list(items.values()),
                                      embed_model or os.environ.get("PERITIA_LLM_EMBED_MODEL", ""),
                                      embed_base_url, embed_dims)
@@ -737,10 +760,10 @@ def run(
         chat_fn, judge_fn = _init_callables(base_url, model_str, judge_model_str, timeout, chat_fn, judge_fn)
         trials = TrialRunner(log, done_trials, chat_fn, judge_fn, model_str, judge_model_str, provider, temperature)
         verdicts_rows = [
-            _run_single_group(g, eval_tasks, member_funcs, checkouts, skills_dir, trials, k, items, embeddings, ranks)
+            _run_single_group(g, eval_tasks, member_funcs, checkouts, skills_dir, trials, k, items,
+                              embeddings, ranks, use_vectors=use_vectors)
             for g in groups
         ]
-
         _write_verdicts(verdicts_out, verdicts_rows)
         return verdicts_rows
 
