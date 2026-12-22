@@ -681,14 +681,15 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
 
 NAME_END = r'[\w.+-]'  # a character that continues a file or folder name
 REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
-WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*')
+# A Markdown link to the web, label included, or a bare web address.
+WEB_REFERENCE = re.compile(rf'\[[^\[\]]*\]\(\s*<?https?://[^()]*\)|https?://[^{REFERENCE_DELIMITERS}]*')
 
 
 def names_file(document: Path, rel: str) -> bool:
-    """Whether the document names its own copy of the file, which a web address does not."""
+    """Whether the document names its own copy of the file, which a link to the web does not."""
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
     if '://' in text:
-        text = WEB_ADDRESS.sub(' ', text)
+        text = WEB_REFERENCE.sub(' ', text)
     parts = Path(rel).parts
     wanted, name = parts[:-1], parts[-1]
     delimiters = re.compile(rf'[{REFERENCE_DELIMITERS}]')
@@ -1146,14 +1147,13 @@ class CopyEmbeddingInputs:
     producer: overlap.OverlapEndpoints = overlap.OverlapEndpoints()
 
     def refill_command(self) -> str:
-        """Show the overlap command that fills the cache from the endpoints that produced the groups."""
+        """Show the overlap command that fills the cache, with only the endpoint the adopter selected.
+
+        The groups may be a copy from someone else, so a recorded endpoint is never filled in: the command
+        sends skill descriptions to both endpoints and the judge API key to the judge.
+        """
         args = ['python3', 'tools/overlap.py', 'run', '--cache', str(self.cache or 'embed-cache.json'),
                 '--embed-model', self.model or 'MODEL']
-        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
-        if judge:
-            args += ['--base-url', judge]
-            if embed and embed != judge:
-                args += ['--embed-base-url', embed]
         if self.dims is not None:
             args += ['--embed-dims', str(self.dims)]
         if self.refill_paths is not None:
@@ -1162,18 +1162,31 @@ class CopyEmbeddingInputs:
         env_judge = os.environ.get('PERITIA_LLM_JUDGE_MODEL', '')
         if self.judge_model and not env_judge:
             args += ['--judge-model', self.judge_model]
-        cmd = shlex.join(args)
-        if not judge:
-            cmd += f' --base-url <judge-url> --embed-base-url {shlex.quote(embed) if embed else "<embed-url>"}'
+        cmd = shlex.join(args) + ' --base-url <judge-url>'
+        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
+        if not judge or embed != judge:
+            cmd += f' --embed-base-url {shlex.quote(embed) if self.selected_producer() else "<embed-url>"}'
         if not self.judge_model and not env_judge:
             cmd += ' --judge-model <model>'
         return cmd
 
+    def selected_producer(self) -> bool:
+        """Whether the adopter selected the embedding endpoint that the generation records."""
+        return bool(self.producer.embed_endpoint) and provider_id(self.endpoint) == self.producer.embed_endpoint
+
     def refill_hint(self) -> str:
-        """Add the endpoint adoption must select when it differs from the one the refill writes."""
-        hint = f'run {self.refill_command()}'
-        if self.producer.embed_endpoint and provider_id(self.endpoint) != self.producer.embed_endpoint:
-            hint += f' and adopt with --embed-base-url {shlex.quote(self.producer.embed_endpoint)}'
+        """Name the recorded endpoints and leave the choice to send data to them with the adopter."""
+        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
+        command = self.refill_command()
+        hint = (f'run {command} after replacing <judge-url> with the judge endpoint of the original overlap run '
+                f'({"recorded as " + shlex.quote(judge) if judge else "not recorded"}); it receives skill names, '
+                'descriptions and PERITIA_LLM_API_KEY, so check that you trust it with them')
+        if '<embed-url>' in command:
+            hint += (f'; replace <embed-url> with its embedding endpoint '
+                     f'({"recorded as " + shlex.quote(embed) if embed else "not recorded"}), '
+                     'which receives names and descriptions')
+        if embed and not self.selected_producer():
+            hint += f'; then adopt with --embed-base-url {shlex.quote(embed)}'
         return hint
 
     def require_cache(self) -> Path:
@@ -1215,7 +1228,7 @@ def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: 
         f"{embedding.refill_hint()} "
         "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
         "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
-        "rerunning; checkouts that contain the files can run the printed command unchanged)",
+        "rerunning; checkouts that contain the files need no restore)",
         file=sys.stderr,
     )
     originals = {reason.removeprefix('copy-of:') for reason in copies.values()}

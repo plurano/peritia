@@ -2198,6 +2198,10 @@ class AdoptionTests(unittest.TestCase):
         document = self.root / 'SKILL.md'
         link = '[Guide](https://github.com/owner/repo/blob/main/reference/guide.md)'
         for text, expected in ((link, False), (f'{link} or reference/guide.md', True),
+                               (link.replace('Guide', 'reference/guide.md'), False),
+                               (link.replace('Guide', 'guide.md') + ' and guide.md', True),
+                               ('[reference/guide.md](<https://github.com/owner/repo> "guide.md")', False),
+                               ('[reference/guide.md] (https://github.com/owner/repo)', True),
                                ('[Guide](reference/guide.md)', True), ('file://reference/guide.md', True)):
             with self.subTest(text=text):
                 document.write_text(text, encoding='utf-8')
@@ -2402,25 +2406,37 @@ class AdoptionTests(unittest.TestCase):
         inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, selected, None, True)
         return replace(inputs, producer=producer)
 
-    def test_refill_command_uses_the_recorded_endpoints(self):
-        """Round-trip the producer's split and shared roles whatever judge the adopter has configured."""
+    def test_refill_never_fills_in_a_judge(self):
+        """Name the recorded judge, but let neither the manifest nor the environment pick who gets the key."""
         judge = 'https://judge.example.test/v1'
         for recorded in (judge, EMBED_PROVIDER):
             for inherited in ('https://alice:private@other.example.test/v1', EMBED_PROVIDER, ''):
                 with (self.subTest(recorded=recorded, inherited=inherited),
                       patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': inherited, 'PERITIA_LLM_JUDGE_MODEL': 'judge'})):
                     inputs = self.refill_inputs(overlap.OverlapEndpoints(recorded, EMBED_PROVIDER))
-                    command = inputs.refill_command()
-                    parsed = overlap.parse_args([*shlex.split(command)[2:], '--judge-model', 'judge'])
+                    command, hint = inputs.refill_command(), inputs.refill_hint()
+                    self.assertIn('--base-url <judge-url>', command)
+                    self.assertNotIn(judge, command)
+                    self.assertNotIn('other.example.test', hint)
+                    self.assertIn(f'(recorded as {recorded}); it receives skill names, descriptions and '
+                                  'PERITIA_LLM_API_KEY', hint)
+                    self.assertNotIn('adopt with', hint)
+                    # Once the adopter fills in the recorded judge, the run restores the producer's roles.
+                    filled = shlex.split(command.replace('<judge-url>', recorded))[2:]
+                    parsed = overlap.parse_args([*filled, '--judge-model', 'judge'])
                     self.assertEqual((parsed.base_url, parsed.embed_base_url), (recorded, EMBED_PROVIDER))
-                    self.assertNotIn('other.example.test', command)
-                    self.assertEqual(inputs.refill_hint(), f'run {command}')
 
     def test_refill_hint_names_the_recorded_embedding_endpoint(self):
         """A refill for the producer's namespace helps only if adoption selects it too."""
-        inputs = self.refill_inputs(overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER), 'https://other.test/v1')
-        self.assertTrue(inputs.refill_hint().endswith(f' and adopt with --embed-base-url {EMBED_PROVIDER}'))
-        self.assertNotIn('other.test', inputs.refill_hint())
+        for judge, placeholder in ((EMBED_PROVIDER, False), ('https://judge.example.test/v1', True)):
+            with self.subTest(judge=judge):
+                inputs = self.refill_inputs(overlap.OverlapEndpoints(judge, EMBED_PROVIDER), 'https://other.test/v1')
+                command, hint = inputs.refill_command(), inputs.refill_hint()
+                self.assertNotIn(EMBED_PROVIDER, command)
+                self.assertEqual('--embed-base-url <embed-url>' in command, placeholder)
+                self.assertEqual(f'embedding endpoint (recorded as {EMBED_PROVIDER})' in hint, placeholder)
+                self.assertTrue(hint.endswith(f'; then adopt with --embed-base-url {EMBED_PROVIDER}'))
+                self.assertNotIn('other.test', hint)
 
     @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'https://judge.example.test/v1'})
     def test_refill_command_requires_unknown_judge_url(self):

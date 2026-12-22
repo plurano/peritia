@@ -261,7 +261,10 @@ Unicode NFKC normalisation, case folding and whitespace collapse.
 Version 1 manifests and older inputs lack endpoint IDs. Group judging then
 warns and compares descriptions, and `--include-grouped` stops. Rerun overlap
 with the original endpoints to record them. The overlap command that grouped
-adoption prints for missing vectors uses the recorded endpoints.
+adoption prints for missing vectors leaves `<judge-url>` open and names the
+recorded judge beside it. The judge receives `PERITIA_LLM_API_KEY`, so fill it
+in only if you trust that endpoint, above all when the groups came from
+someone else.
 The lower `rank` in `tools/census-sources.json` wins,
 with lexical source order breaking ties. The remaining members vote for one
 primary function class. Ties follow `classify.FUNCTIONS` order. Only the three
