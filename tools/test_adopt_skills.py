@@ -48,6 +48,7 @@ CANDIDATE_FIELDS = ['source', 'path', 'skill_name', 'verdict', 'licence', 'licen
 EMBED_MODEL = 'fixture-embed'
 EMBED_PROVIDER = 'https://models.example.test/v1'
 REAL_RUN = subprocess.run
+LONG_SCRIPT = 'scripts/x@tail/' + 'b' * 150 + '/' + 'c' * 143 + '/run.py'
 
 
 def run_fixture_command(args, **kwargs):
@@ -1981,16 +1982,16 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('omitted files refused by markdown gate (reference/bad.md (MD018))', origin)
         self.assertEqual(check_skills.check(self.root), 0)
 
-    def refuse_long_script(self, body):
+    def refuse_long_script(self, body, rel='scripts/tool.py'):
         """Adopt a root skill whose script the invariant gate refuses."""
         pin = self.source({'SKILL.md': MD.format(name='root-skill') + body, 'LICENSE': LICENCE,
-                           'scripts/tool.py': 'print("long")\n'}, source='owner/root-skill')
+                           rel: 'print("long")\n'}, source='owner/root-skill')
         self.candidate(name='root-skill', folder='', source='owner/root-skill', pin=pin)
 
         def gate(_root, _staging, skill):
             """Raise Refused while the staged skill still contains the offending script."""
-            if (skill / 'scripts/tool.py').is_file():
-                raise adopt.Refused('hiss: HISS-04 in scripts/tool.py')
+            if (skill / rel).is_file():
+                raise adopt.Refused(f'hiss: HISS-04 in {rel}')
 
         rows, _ = self.invoke(apply=True, hiss_gate=gate)
         return rows[0]
@@ -2031,6 +2032,28 @@ class AdoptionTests(unittest.TestCase):
         for folder, expected in (('@legacy', False), ('legacy', True), ('old legacy', True)):
             with self.subTest(folder=folder):
                 self.assertEqual(adopt.names_file(document, f'scripts/{folder}/run.py'), expected)
+
+    def test_names_file_preserves_long_folder_names(self):
+        """A long path must retain the part of the folder name before the shared tail."""
+        document = self.root / 'SKILL.md'
+        document.write_text(f'Run `python3 {LONG_SCRIPT}`.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, LONG_SCRIPT.replace('x@tail', 'y@tail')))
+        self.assertTrue(adopt.names_file(document, LONG_SCRIPT))
+
+    def test_names_file_at_start_of_text(self):
+        """A bare file name needs no preceding delimiter."""
+        document = self.root / 'SKILL.md'
+        document.write_text('run.py is required.', encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, 'scripts/run.py'))
+
+    def test_refused_script_at_long_path_refuses_the_skill(self):
+        """Refuse the skill without dropping the script named by its full path."""
+        with patch.object(adopt, 'drop_file', wraps=adopt.drop_file) as drop:
+            row = self.refuse_long_script(f'\nRun `python3 {LONG_SCRIPT}`.\n', LONG_SCRIPT)
+        self.assertEqual(row['verdict'], 'refused', row)
+        self.assertEqual(row['reason'], f'hiss: HISS-04 in {LONG_SCRIPT}')
+        drop.assert_not_called()
+        self.assertFalse((self.root / 'skills/root-skill').exists())
 
     def test_refused_script_the_skill_names_refuses_the_skill(self):
         """Verify that a HISS refusal blocks adoption when the skill names the script."""

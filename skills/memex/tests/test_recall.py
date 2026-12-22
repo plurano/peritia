@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import tempfile
 import time
 import unittest
@@ -782,6 +783,7 @@ class TestDatabaseFiles(unittest.TestCase):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.old = home / "recall.db"
         self.db = home / "memex.db"
+        self.downgrade_db = home / ".memex.db"
         self.stderr = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
         self.enterContext(patch("sys.argv", ["recall.py", "--list"]))
         self.enterContext(patch.object(Path, "home", return_value=home))
@@ -841,8 +843,10 @@ class TestDatabaseFiles(unittest.TestCase):
             self._blocked()
         self.assertIn("checkpoint control", self.stderr.getvalue())
 
-    def _legacy_wal(self):
+    def _legacy_wal(self, target=None):
         """Snapshot a DB with a committed row present only in its WAL."""
+        if target is None:
+            target = self.old
         source = self.old.with_name("source.db")
         with closing(sqlite3.connect(source)) as writer:
             writer.execute("PRAGMA journal_mode=WAL")
@@ -850,8 +854,51 @@ class TestDatabaseFiles(unittest.TestCase):
             writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             writer.execute("INSERT INTO data VALUES (42)")
             writer.commit()
-            self.old.write_bytes(source.read_bytes())
-            Path(str(self.old) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
+            target.write_bytes(source.read_bytes())
+            Path(str(target) + "-wal").write_bytes(Path(str(source) + "-wal").read_bytes())
+
+    def _run_downgrade(self):
+        """Feed the documented here-document to Python with an isolated home."""
+        skill = (Path(SCRIPTS_DIR).parent / "SKILL.md").read_text(encoding="utf-8")
+        notes = skill.partition("## Notes\n")[2]
+        command = re.search(r"^```bash\npython3 - <<'PY'\n(.*?)^PY\n```$", notes, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(command, "Missing downgrade command in SKILL.md")
+        home = str(self.downgrade_db.parent)
+        return subprocess.run(
+            [sys.executable, "-"], input=command.group(1), text=True, capture_output=True,
+            env={**os.environ, "HOME": home, "USERPROFILE": home}, timeout=10,
+        )
+
+    def test_downgrade_folds_wal_into_main_file(self):
+        """Only the main file will move, so it must contain the last committed row."""
+        self._legacy_wal(self.downgrade_db)
+        self.old.write_bytes(self.downgrade_db.read_bytes())
+        with closing(sqlite3.connect(self.old)) as before:
+            self.assertEqual(before.execute("SELECT * FROM data").fetchall(), [])
+        result = self._run_downgrade()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(Path(str(self.downgrade_db) + "-wal").exists())
+        self.old.write_bytes(self.downgrade_db.read_bytes())
+        with closing(sqlite3.connect(self.old)) as after:
+            self.assertEqual(after.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+            self.assertEqual(after.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_downgrade_refuses_missing_database(self):
+        """A missing file must stop the downgrade without creating an empty index."""
+        result = self._run_downgrade()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Do not move", result.stderr)
+        self.assertFalse(self.downgrade_db.exists())
+
+    def test_downgrade_refuses_active_reader(self):
+        """A held read transaction must block the journal mode change."""
+        self._legacy_wal(self.downgrade_db)
+        with closing(sqlite3.connect(self.downgrade_db)) as reader:
+            reader.execute("BEGIN")
+            self.assertEqual(reader.execute("SELECT * FROM data").fetchall(), [(42,)])
+            result = self._run_downgrade()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Do not move", result.stderr)
 
     def test_failed_checkpoint_does_not_checkpoint_on_close(self):
         """An SQLite error must leave the original WAL available for recovery."""

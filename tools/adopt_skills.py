@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
@@ -687,10 +688,11 @@ def names_file(document: Path, rel: str) -> bool:
     """Whether the document names the file: a skill that runs a script is broken without it."""
     text = document.read_text(encoding='utf-8', errors='replace').replace('\\', '/')
     wanted = Path(rel).parts
+    starts = [0]
+    starts.extend(match.end() for match in re.finditer(rf'[{REFERENCE_DELIMITERS}]', text))
     for found in re.finditer(rf'{re.escape(wanted[-1])}(?![\w/-]|\.\w)', text):
-        prefix = text[max(0, found.start() - 300):found.start()]
-        before = re.search(rf'[^{REFERENCE_DELIMITERS}]*$', prefix).group()
-        *folders, joined = before.split('/')
+        start = starts[bisect_right(starts, found.start()) - 1]
+        *folders, joined = text[start:found.start()].split('/')
         if re.search(NAME_END, joined):  # the tail of a longer file name, such as rerun.py
             continue
         if same_folders([] if joined else resolved_folders(folders), wanted[:-1]):
