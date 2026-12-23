@@ -263,7 +263,9 @@ field naming the other repository takes precedence. Otherwise, both sources
 must be ranked and the normalised names must match. Group judging and grouped
 adoption use cached cosine >= 0.97 only when overlap recorded the same
 nonempty endpoint for judging and embedding and the selected embedding
-endpoint matches it. Changing the current judge alone leaves this rule unchanged.
+endpoint matches it. Without `--embed-base-url`, the embedding endpoint is the
+one `--base-url` names, so changing the judge's endpoint changes both; pass
+`--embed-base-url` to keep this rule.
 Otherwise, the full parsed descriptions must be nonempty and equal after
 Unicode NFKC normalisation, case folding and whitespace collapse. This
 comparison reads no cache, and a run that uses it says so on stderr.
@@ -324,7 +326,7 @@ descriptions decide, it needs neither. Use `--embed-base-url` and
 populate it with `python3 tools/overlap.py run --cache <path> --embed-model <name>`
 using the embedding endpoint and dimensions. If a matching namespace lacks
 current vectors, adoption reports each affected group and defers members
-unless provenance or the local description rule resolves their status.
+unless a front-matter source field resolves their status.
 Without `--include-grouped`, grouped candidates wait for the group judge
 and adoption needs no cache or
 embedding model. Grouped adoption reads `tools/census-sources.json` ranks and

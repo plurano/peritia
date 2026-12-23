@@ -296,7 +296,7 @@ def migrate_db_location():
         try:
             _migrate_first_legacy_db(legacy_paths)
         except StartupError as exc:
-            # A move that fails after publication leaves both files; report its cause first.
+            # A failed move leaves the legacy file, which must be private all the same; report the cause first.
             try:
                 _secure_leftover_dbs(legacy_paths)
             except StartupError as leftover:
@@ -306,15 +306,20 @@ def migrate_db_location():
 
 
 def _secure_leftover_dbs(legacy_paths):
-    """Restrict legacy databases that are no longer read, and tell the user about them."""
-    if not DB_PATH.exists():
-        return
+    """Restrict legacy databases, and tell the user about one that the current database replaced."""
     for old_path in legacy_paths:
-        if not old_path.exists() or old_path.samefile(DB_PATH):
-            continue
-        _secure_db_files(old_path)
-        print(f"Notice: {old_path} is an old index that memex no longer reads. "
-              "Delete it once no older version uses it.", file=sys.stderr)
+        try:
+            if old_path.samefile(DB_PATH):
+                continue
+            replaced = True
+        except FileNotFoundError:
+            # Without a current database the legacy one is still in use; without a legacy one, sidecars can remain.
+            replaced = False
+        except OSError as exc:
+            raise StartupError(f"Error: cannot secure database {old_path}: {exc}") from exc
+        if _secure_db_files(old_path, missing_ok=True) and replaced:
+            print(f"Notice: {old_path} is an old index that memex no longer reads. "
+                  "Delete it once no older version uses it.", file=sys.stderr)
 
 
 def _migrate_first_legacy_db(legacy_paths):
@@ -330,10 +335,16 @@ def _migrate_first_legacy_db(legacy_paths):
         return
 
 
-def _secure_db_files(path):
-    """Restrict a database and any existing WAL sidecars."""
+def _secure_db_files(path, missing_ok=False):
+    """Restrict a database and any existing WAL sidecars; return False if a database that may be missing is."""
+    found = True
     try:
-        os.chmod(path, 0o600)
+        try:
+            os.chmod(path, 0o600)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+            found = False
         for suffix in ("-wal", "-shm"):
             try:
                 os.chmod(str(path) + suffix, 0o600)
@@ -341,6 +352,7 @@ def _secure_db_files(path):
                 continue
     except OSError as exc:
         raise StartupError(f"Error: cannot secure database {path}: {exc}") from exc
+    return found
 
 
 def _open_db():

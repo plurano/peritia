@@ -717,7 +717,11 @@ class HtmlSource(HTMLParser):
         """Keep text, which can hold a literal percent sign."""
         self.parts.append(data)
 
-    handle_comment = handle_decl = handle_pi = unknown_decl = handle_data
+    def handle_comment(self, data: str) -> None:
+        """Keep a name in a comment or declaration apart from the text around it."""
+        self.parts.append(f' {data} ')
+
+    handle_decl = handle_pi = unknown_decl = handle_comment
 
 
 def html_source(text: str) -> str:

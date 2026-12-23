@@ -948,6 +948,56 @@ class TestDatabaseFiles(unittest.TestCase):
         with patch.object(os, "chmod", side_effect=OSError("denied")):
             self.assertRaisesRegex(recall.StartupError, f"{self.old}: denied", recall.migrate_db_location)
 
+    def _legacy_files(self):
+        """Return the legacy database and its sidecars, readable by other users."""
+        files = [self.old, *(Path(str(self.old) + suffix) for suffix in ("-wal", "-shm"))]
+        for path in files:
+            path.touch()
+            path.chmod(0o644)
+        return files
+
+    def test_failed_move_makes_legacy_database_private(self):
+        """A move that fails before publication restricts the legacy files and does not call them unused."""
+        self._legacy_wal()
+        files = self._legacy_files()
+        with patch.object(recall, "_move_legacy_db", side_effect=sqlite3.OperationalError("locked")):
+            self.assertRaisesRegex(recall.StartupError, "locked", recall.migrate_db_location)
+        self.assertFalse(self.db.exists())
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 3)
+        self.assertNotIn("no longer reads", self.stderr.getvalue())
+
+    def test_failed_move_reports_its_cause_before_a_permission_error(self):
+        """Both failures reach the user, the reason for the failed move first."""
+        self._legacy_wal()
+        with patch.object(recall, "_move_legacy_db", side_effect=sqlite3.OperationalError("locked")), \
+             patch.object(os, "chmod", side_effect=PermissionError("denied")):
+            self.assertRaisesRegex(recall.StartupError, r"(?s)locked.*denied", recall.migrate_db_location)
+
+    def test_legacy_database_removed_during_startup_is_no_error(self):
+        """Another process may delete the legacy file at any step; its remaining sidecars become private."""
+        self.db.touch()
+        files = self._legacy_files()
+        chmod = os.chmod
+
+        def vanish(path, mode):
+            """Delete the legacy database just before its permissions change."""
+            if Path(path) == self.old:
+                self.old.unlink(missing_ok=True)
+            chmod(path, mode)
+
+        with patch.object(os, "chmod", side_effect=vanish):
+            recall.migrate_db_location()
+        self.assertFalse(self.old.exists())
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files[1:]], [0o600] * 2)
+        files[1].chmod(0o644)
+        recall.migrate_db_location()
+        self.assertEqual(files[1].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_missing_current_database_cannot_be_secured(self):
+        """Only a legacy database may be missing."""
+        self.assertRaisesRegex(recall.StartupError, "cannot secure", recall._secure_db_files, self.db)
+
     def test_no_leftover_notice_without_a_second_file(self):
         """Stay silent without a legacy file, or when its path is only a link to the current database."""
         self.db.touch()
@@ -1191,7 +1241,12 @@ class TestDatabaseFiles(unittest.TestCase):
 
     def test_chmod_failure_stops_indexing(self):
         """Report permission failures and never pass transcripts to SQLite."""
-        with patch.object(os, "chmod", side_effect=OSError("denied")), \
+        def deny(path, _mode):
+            """Fail as chmod does: a missing file is reported as missing, not as denied."""
+            os.stat(path)
+            raise OSError("denied")
+
+        with patch.object(os, "chmod", side_effect=deny), \
              patch.object(recall, "index_sessions", return_value=(0, 0, 0, 0, 0)) as index:
             self.assertEqual(recall.cli(), 1)
         self.assertIn(str(self.db), self.stderr.getvalue())

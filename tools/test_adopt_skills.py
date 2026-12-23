@@ -2320,6 +2320,10 @@ class AdoptionTests(unittest.TestCase):
                                ('<pre>\ncat reference/bad&#46;md\n</pre>', True),
                                ('<div>\nRead <reference/bad.md> first.\n</div>', True),
                                ('<!-- reference/bad.md -->', True),
+                               ('See reference/bad.md<!--old--> first.', True),
+                               ('See old<!--reference/bad.md-->text.', True),
+                               ('<div>\nreference/bad.md<!--old-->\n</div>', True),
+                               ('<div>\nreference/bad.md<?old?>\n</div>', True),
                                ('Write `reference/bad&#46;md` as shown.', False),
                                ('<a href="https&#58;//example.org/reference/bad.md">notes</a>', False),
                                ('<div>\n<a href="https://example.org/x_(y)/reference/bad.md">notes</a>\n</div>', False)):
