@@ -595,7 +595,9 @@ def find_candidate_pairs(
                 existing.name_match |= is_name_match
                 continue
             if include_local and len(pairs_map) >= MAX_PAIRS:
-                raise ValueError(f"combined shortlist exceeds cap of {MAX_PAIRS} pairs")
+                raise ValueError(f"combined shortlist exceeds cap of {MAX_PAIRS} pairs; no new results were written. "
+                                 "Lower --k, pass fewer candidates, or omit --embed-base-url so that the judge's "
+                                 "endpoint also embeds")
             pairs_map[a, b] = CandidatePair(a, b, cos, rank, is_name_match, items_by_id[a], items_by_id[b])
 
     return sorted(pairs_map.values(), key=lambda p: (p.a, p.b))[:MAX_PAIRS]

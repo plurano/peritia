@@ -2,7 +2,7 @@
 name: loop-finder-skill
 description: Scan my AI coding agent chat history to discover recurring patterns, then grill me into precise, implementable workflow specs.
 disable-model-invocation: true
-argument-hint: "Optionally specify an agent type (pi/codex/claude-code/opencode/hermes), or leave blank to auto-discover all"
+argument-hint: "Optionally specify an agent type (pi/codex/claude-code/opencode/hermes), or leave blank to choose from the agents found"
 author: awesome-skills
 ---
 
@@ -22,11 +22,15 @@ Search for chat history files in these common locations, in priority order:
 
 If the user specifies an agent, search only that one.
 
-**Completion criterion**: every known path for the targeted agent(s) has been checked. If no session files are found anywhere, ask the user: "I couldn't find session files at: [list paths tried]. Where does your AI assistant store chat history?"
+Do not read or export any message yet. List the agents found, their workspaces, and the number of sessions in each. Take the workspaces from folder names or session metadata. Point out which workspace is the current one, and mark workspaces you cannot identify as unknown.
+
+Tell the user that you will read the messages in the sessions they choose, and that chat history can hold credentials, personal data and details of other projects. Ask which agents and workspaces to read, and wait for the answer. Recommend the current workspace only.
+
+**Completion criterion**: every known path for the targeted agent(s) has been checked, and the user has chosen the agents and workspaces to read. If no session files are found anywhere, ask the user: "I couldn't find session files at: [list paths tried]. Where does your AI assistant store chat history?"
 
 ## Phase 2: Extract User Messages
 
-Read every session file found. The JSONL format varies by agent — read the first few lines of each file to detect its structure before parsing. Typical formats:
+Read every session file in the agents and workspaces the user chose, and no other. The JSONL format varies by agent — read the first few lines of each file to detect its structure before parsing. Typical formats:
 
 - `{"type":"message","message":{"role":"user","content":[...]}}` (pi)
 - `{"role":"user","content":"..."}` (simpler agents)
@@ -36,7 +40,7 @@ Extract all text content from user messages. Ignore system messages, tool calls,
 
 **Deduplicate**: merge semantically identical or near-identical messages (e.g. five consecutive "继续" counts as one pattern, not five).
 
-**Completion criterion**: every line of every discovered session file has been read and classified. Confirm: "Read X sessions, Y user messages across Z workspaces."
+**Completion criterion**: every line of every chosen session file has been read and classified. Confirm: "Read X sessions, Y user messages across Z workspaces."
 
 ## Phase 3: Identify Loops
 

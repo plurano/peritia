@@ -244,7 +244,9 @@ endpoint can add pairs and influence the order of semantic-only neighbours.
 It cannot remove local matches or decide copies. A pair that is alike only in
 meaning, with different wording, still depends on that endpoint to reach the
 judge. If the combined shortlist
-exceeds the pair limit, the run stops before judging. The generation manifest
+exceeds the pair limit, the run stops before judging and keeps the previous
+results. Lower `--k`, pass fewer candidates, or let the judge's endpoint embed
+as well. The generation manifest
 checks that the files belong together. It cannot verify the vectors. Review
 `groups.tsv.pairs.tsv` and the `copies` column before you adopt.
 
@@ -302,8 +304,8 @@ produced at a different endpoint and `--embed-dims` when multiple lengths match.
 per verdict, kept and dropped skills, and models used.
 [Trial resume tests](tools/test_judge_groups.py)
 
-Migration: Callers that read `--cache` need `--embed-model` or its environment
-equivalent. Group judging and grouped adoption need `--embed-base-url` when
+Migration: When vectors decide copies, callers that pass `--cache` need
+`--embed-model` or its environment equivalent. Group judging and grouped adoption need `--embed-base-url` when
 embeddings come from a different endpoint. Cache v2 quarantines legacy vectors
 under `legacy_unbound`. Classification and overlap archive legacy TSVs as
 `*.legacy-N.tsv` and append revisions to the fingerprinted TSVs. Rerun overlap
@@ -329,7 +331,8 @@ current vectors, adoption reports each affected group and defers members
 unless a front-matter source field resolves their status.
 Without `--include-grouped`, grouped candidates wait for the group judge
 and adoption needs no cache or
-embedding model. Grouped adoption reads `tools/census-sources.json` ranks and
+embedding model. Grouped adoption compares the skill texts at the census pins,
+so edits in a checkout do not count. It reads `tools/census-sources.json` ranks and
 refuses copies as `copy-of:<original candidate>`. Surviving members run the
 same checks as overlap-free candidates. An original refused by a check does
 not promote its copy.

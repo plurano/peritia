@@ -1668,7 +1668,7 @@ class AdoptionTests(unittest.TestCase):
         invalid = self.base / 'invalid.json'
         invalid.write_text('{', encoding='utf-8')
         partial = self.embedding_cache({'one/repo': [1, 0]})
-        for cache, model in ((None, ''), (self.base / 'absent.json', EMBED_MODEL), (invalid, EMBED_MODEL),
+        for cache, model in ((None, ''), (partial, ''), (self.base / 'absent.json', EMBED_MODEL), (invalid, EMBED_MODEL),
                              (partial, EMBED_MODEL)):
             for judge in ('https://judge.test', EMBED_PROVIDER):
                 with self.subTest(cache=cache, judge=judge), redirect_stderr(io.StringIO()) as stderr:
@@ -1678,7 +1678,7 @@ class AdoptionTests(unittest.TestCase):
                     if judge != EMBED_PROVIDER:
                         self.assertEqual(resolve(), {copy: f'copy-of:{original}'})
                         self.assertIn('comparing descriptions instead of vectors', stderr.getvalue())
-                    elif cache == partial:
+                    elif cache == partial and model:
                         self.assertEqual(resolve(), dict.fromkeys((original, copy), 'missing-embedding-vector'))
                     else:
                         self.assertRaises(ValueError, resolve)
@@ -1922,17 +1922,16 @@ class AdoptionTests(unittest.TestCase):
         dirs = [p.name for p in (self.root / 'skills').iterdir() if p.is_dir()]
         self.assertEqual(dirs, ['demo'])
 
-    def test_cli_grouped_cache_requires_embed_model(self):
-        """Reject grouped adoption without an embedding model before inspecting inputs."""
+    def test_cli_grouped_cache_defers_the_model_to_the_generation(self):
+        """Read the inputs first, because a generation that compares descriptions needs no embedding model."""
         argv = ['--candidates', 'candidates.tsv', '--groups', 'groups.tsv', '--census', 'census.tsv',
                 '--checkouts', 'checkouts', '--cache', 'cache.json', '--include-grouped']
         stderr = io.StringIO()
         with (patch.dict(os.environ, {'PERITIA_LLM_EMBED_MODEL': ''}), redirect_stderr(stderr),
-              self.assertRaises(SystemExit) as error):
+              patch.object(adopt, 'run', return_value=([], 'totals')) as run, redirect_stdout(io.StringIO())):
             os.environ.pop('PERITIA_LLM_BASE_URL', None)
-            adopt.main(argv)
-        self.assertEqual(error.exception.code, 2)
-        self.assertIn('--include-grouped requires --cache and --embed-model', stderr.getvalue())
+            self.assertEqual(adopt.main(argv), 0, stderr.getvalue())
+        self.assertEqual((run.call_args.kwargs['cache'], run.call_args.kwargs['embed_model']), (Path('cache.json'), ''))
 
     def test_root_skill_member_falls_back_to_adopted_text(self):
         """Find a root-level member by the dot path in the adopted-skill index."""
@@ -2350,6 +2349,43 @@ class AdoptionTests(unittest.TestCase):
                 document.write_text(text, encoding='utf-8')
                 self.assertEqual(adopt.names_file(document, rel), expected)
 
+    def test_names_file_resolves_links_from_the_document(self):
+        """A link names the file it opens, or if it opens none, each file whose path ends the same way."""
+        skill = self.root / 'skill'
+        for rel in ('scripts/tool.py', 'docs/scripts/tool.py', 'docs/notes.md'):
+            (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+            (skill / rel).write_text('text', encoding='utf-8')
+        document = skill / 'docs/guide.md'
+        for text, root, nested in (('[tool](scripts/tool.py)', False, True),
+                                   ('[scripts/tool.py](scripts/tool.py#usage)', False, True),
+                                   ('[`tool.py`](./scripts/tool%2Epy)', False, True),
+                                   ('![tool.py](scripts/tool.py)', False, True),
+                                   ('[tool][t]\n\n[t]: scripts/tool.py', False, True),
+                                   ('<a href="scripts/tool.py">tool</a>', False, True),
+                                   ('[tool](../scripts/tool.py)', True, False),
+                                   ('<img src="../scripts/tool.py">', True, False),
+                                   ('[tool](scripts/tool.py) or `python3 scripts/tool.py`', True, True),
+                                   ('[run scripts/tool.py](notes.md)', True, True),
+                                   ('[scripts/tool.py](notes.md)', True, True),
+                                   ('[tool](/scripts/tool.py)', True, True),
+                                   ('[tool](missing/scripts/tool.py)', True, False)):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertEqual((adopt.names_file(document, 'scripts/tool.py', skill),
+                                      adopt.names_file(document, 'docs/scripts/tool.py', skill)), (root, nested))
+
+    def test_refused_file_is_dropped_if_a_document_links_its_namesake(self):
+        """A document that links the file beside it does not name the refused file with the same path ending."""
+        skill = self.root / 'skill'
+        for rel, text in {'SKILL.md': 'Read the guide.', 'docs/guide.md': 'See [notes](reference/bad.md).',
+                          'reference/bad.md': '#Refused', 'docs/reference/bad.md': 'Kept.'}.items():
+            (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+            (skill / rel).write_text(text, encoding='utf-8')
+        dropped = {}
+        self.assertTrue(adopt.drop_gate_refused(skill, 'markdown: MD018 in reference/bad.md', dropped))
+        self.assertEqual((dropped, (skill / 'docs/reference/bad.md').is_file()), ({'reference/bad.md': 'MD018'}, True))
+
     def test_refused_file_named_by_another_kept_document_refuses_the_skill(self):
         """A dead reference is as bad in a reference document as in SKILL.md, unless its document goes as well."""
         skill = self.root / 'skill'
@@ -2530,6 +2566,17 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse(any(args and args[0] == 'show' for args in calls), calls)
         self.assertEqual(adopt._pinned_member_text(self.base / 'absent', pin, 'pack/cap/SKILL.md'), '')
         self.assertEqual(adopt._pinned_member_text(checkout, '', 'pack/cap/SKILL.md'), '')
+
+    def test_member_text_comes_from_the_census_pin(self):
+        """An edit in the checkout reaches neither the copy decision nor the text it falls back to."""
+        pinned = MD.format(name='demo')
+        pin = self.source({'pack/demo/SKILL.md': pinned, 'LICENSE': LICENCE})
+        (self.checkouts / 'owner__repo/pack/demo/SKILL.md').write_text('edited', encoding='utf-8')
+        read = partial_call(adopt.get_member_skill_text, 'owner/repo:pack/demo/SKILL.md', self.checkouts,
+                            self.root / 'skills')
+        for pins, expected in (({'owner/repo': pin}, pinned), ({'owner/repo': '0' * 40}, ''), ({}, 'edited')):
+            with self.subTest(pins=pins):
+                self.assertEqual(read(pins), expected)
 
     def test_adopted_member_fallback_confines_to_skills_dir(self):
         """Refuse fallback SKILL.md paths resolving outside skills_dir while keeping in-tree copies."""

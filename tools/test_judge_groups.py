@@ -454,14 +454,24 @@ class EndToEndAndResumeTests(unittest.TestCase):
             self.assertIn("other-model", stderr.getvalue())
             self.assertIn(str(cache), stderr.getvalue())
 
-    def test_cache_cli_requires_model(self):
-        """Reject a cache without a specified embedding model."""
-        stderr = io.StringIO()
-        with (patch.dict("os.environ", {"PERITIA_LLM_EMBED_MODEL": ""}),
-              redirect_stderr(stderr), self.assertRaises(SystemExit) as error):
-            judge_groups.parse_args(["run", "--cache", "cache.json"])
-        self.assertEqual(error.exception.code, 2)
-        self.assertIn("--cache requires --embed-model", stderr.getvalue())
+    def test_cache_cli_requires_model_only_for_vectors(self):
+        """Ask for an embedding model only if the generation's vectors decide copies."""
+        shared = "http://127.0.0.1:9999/v1"
+        for judge, status in ((shared, 1), ("http://127.0.0.1:9998/v1", 0)):
+            with (self.subTest(judge=judge), tempfile.TemporaryDirectory() as folder,
+                  patch.dict("os.environ", {"PERITIA_LLM_EMBED_MODEL": ""}),
+                  patch.object(judge_groups.JudgeHarness, "chat", return_value="hello"),
+                  patch.object(judge_groups.JudgeHarness, "judge", return_value=9.0),
+                  redirect_stderr(io.StringIO()) as stderr):
+                (groups, tasks, candidates, verdicts, trials, checkouts, skills), _, cache = setup_copy_env(
+                    Path(folder), judge=judge)
+                self.assertEqual(judge_groups.main([
+                    "run", "--groups", str(groups), "--eval-tasks", str(tasks), "--candidates", str(candidates),
+                    "--classified", str(Path(folder) / "absent"), "--checkouts", str(checkouts),
+                    "--skills-dir", str(skills), "--out", str(verdicts), "--trials-out", str(trials),
+                    "--cache", str(cache), "--base-url", shared, "--model", "answer", "--judge-model", "judge"]), status)
+                self.assertEqual("--cache requires --embed-model" in stderr.getvalue(), status == 1)
+                self.assertEqual(verdicts.is_file(), status == 0)
 
 
 class TrialIdentityTests(unittest.TestCase):

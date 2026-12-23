@@ -817,7 +817,7 @@ def summary(verdicts_path: Path) -> str:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Parse group judging options and require an embedding model when using a cache."""
+    """Parse group judging options and check the endpoints."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -849,8 +849,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     args = parser.parse_args(argv)
     if args.command == "run":
-        if args.cache is not None and not args.embed_model:
-            parser.error("--cache requires --embed-model (or set PERITIA_LLM_EMBED_MODEL)")
         try:
             args.base_url, args.embed_base_url = resolve_base_urls(args.base_url, args.embed_base_url)
         except ValueError as error:

@@ -446,6 +446,20 @@ class OverlapResumeTests(unittest.TestCase):
             self.run_overlap(limit=1, k=1, provider="https://judge.test", embed_provider="https://embed.test")
         self.assertEqual(self.judge_calls, [])
 
+    def test_split_shortlist_overflow_keeps_the_previous_generation(self):
+        """Stop before any judge request if only the vector neighbours exceed the cap, and say how to continue."""
+        for name, description in (("alpha", "other"), ("beta", "desc1")):
+            write_skill_file(self.folder, f"skills/{name}/SKILL.md",
+                             f"---\nname: {name}\ndescription: {description}\n---\n")
+        with patch.object(overlap, "MAX_PAIRS", 1):
+            self.run_overlap(limit=1, k=1, provider="https://judge.test", embed_provider="https://judge.test")
+            paths = (self.out, self.groups, overlap._current_pairs_path(self.groups), overlap._generation_path(self.groups))
+            before = [path.read_bytes() for path in paths]
+            with self.assertRaisesRegex(ValueError, "no new results were written. Lower --k, pass fewer candidates"):
+                self.run_overlap(limit=1, k=1, provider="https://judge.test", embed_provider="https://embed.test")
+        self.assertEqual(self.judge_calls, [])
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
     def test_smaller_k_excludes_historical_group_and_unjudged_pair(self):
         """Project both group edges and standalone summary onto the current top k."""
         for same_use, old_groups, old_unjudged in ((True, 1, 0), (False, 0, 0), (None, 0, 1)):
