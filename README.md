@@ -307,12 +307,14 @@ requirement, with a code span or a URL as evidence:
 
 The workflow "Closing scope" runs
 [`tools/check_closing.py`](tools/check_closing.py), which also reads closing
-keywords in commit messages. Run it before opening a pull request, with the body
-saved as `body.md` (it reads the issues with `gh`):
+keywords in the title and in commit messages. Run it before opening a pull
+request, with the body saved as `body.md` (`make tools` installs the Markdown
+parser it needs, and `gh` reads the issues):
 
 ```bash
 git log --format=%B origin/main..HEAD > commits.txt
-python3 tools/check_closing.py --repo plurano/peritia --body body.md --commits commits.txt
+make tools
+.venv/bin/python tools/check_closing.py --repo plurano/peritia --title "feat: my title" --body body.md --commits commits.txt
 ```
 
 ## Credits

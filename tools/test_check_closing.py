@@ -150,14 +150,65 @@ class ClosingTests(unittest.TestCase):
 
     def test_null_event_body_passes(self):
         """An empty pull request body closes nothing."""
-        event = self.write("event.json", json.dumps({"pull_request": {"body": None}}))
+        event = self.write("event.json", json.dumps({"pull_request": {"title": "feat: x", "body": None}}))
         self.assertEqual(check_closing.main(["--repo", REPO, "--event", event], run=FakeGh()), 0)
 
     def test_event_body_is_read(self):
         """The workflow path judges the body in the event file."""
-        event = self.write("event.json", json.dumps({"pull_request": {"body": "Closes #33"}}))
+        event = self.write("event.json", json.dumps({"pull_request": {"title": "feat: x", "body": "Closes #33"}}))
         with redirect_stderr(io.StringIO()):
             self.assertEqual(check_closing.main(["--repo", REPO, "--event", event], run=FakeGh()), 1)
+
+    def test_title_reference_needs_coverage(self):
+        """A squash merge copies the title into the commit message."""
+        event = self.write("event.json", json.dumps({"pull_request": {"title": "feat: closes #33", "body": "No reference."}}))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(check_closing.main(["--repo", REPO, "--event", event], run=FakeGh()), 1)
+        self.assertEqual(self.run_tool("No reference.", extra=("--title", "Fixes #33"))[0], 1)
+
+    def test_text_that_only_looks_like_a_comment_is_visible(self):
+        """An escaped opener, or one that a blank line cuts off from its end, hides nothing."""
+        for body in ("a <!-- b\n\nCloses #33\n\n-->", "\\<!-- Closes #33 -->"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_formatted_references_count(self):
+        """Bold words, links and automatic links read like plain text."""
+        address = "https://github.com/octo/repo/issues/33"
+        for body in ("**Closes:** #33", "**Closes** #33", f"Closes <{address}>", f"Closes [#33]({address})",
+                     f"Closes [the issue]({address})"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_keyword_and_number_in_separate_paragraphs_do_not_count(self):
+        """A reference may wrap once, a blank line ends it."""
+        self.assertEqual(self.run_tool("We closes\n\n#33 is next."), (0, ""))
+
+    def test_requirements_under_a_sub_heading_count(self):
+        """A deeper heading stays in the section, one of the same level ends it."""
+        issue = "## Done when\n- a\n### Docs\n- b\n## Notes\n- c\n### More\n- d\n"
+        self.assertEqual(check_closing.requirements(issue), ["a", "b"])
+
+    def test_heading_forms(self):
+        """Underlined headings end a section, and a remark in brackets does not hide one."""
+        self.assertEqual(check_closing.requirements("Done when\n---------\n- a\n\nNotes\n-----\n- b\n"), ["a"])
+        self.assertEqual(check_closing.requirements("## Acceptance criteria (docs)\n- a\n"), ["a"])
+
+    def test_indented_code_is_no_coverage(self):
+        """A list shown as code covers nothing."""
+        shown = "## Covers #33\n\ntext\n\n" + "".join(f"    {line}\n" for line in BOTH.splitlines()[2:])
+        self.assertEqual(self.run_tool("Closes #33\n\n" + shown)[0], 1)
+
+    def test_coverage_needs_its_own_section(self):
+        """Items above the "Covers" heading, or below a plain line of that text, cover nothing."""
+        items = BOTH.partition("\n\n")[2]
+        for body in (f"Closes #33\n\n{items}", f"Closes #33\n\nCovers #33\n\n{items}"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_too_deep_nesting_fails_closed(self):
+        """Text the parser cannot read is an error, never a pass."""
+        self.assertEqual(self.run_tool(">" * 60_000 + " Closes #33")[0], 2)
 
     def test_unreadable_input_fails_closed(self):
         """Exit 2, never 0, when nothing was judged."""

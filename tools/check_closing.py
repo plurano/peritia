@@ -3,14 +3,17 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check that a pull request closes an issue only when it covers every requirement the issue lists.
 
-Requirements are the list items under "Done when", "Acceptance criteria" or "Acceptance", and every task-list item.
-The pull request body covers them in a section headed "Covers #N", one item each: `<requirement> -> <evidence>`,
-where the evidence holds a code span or a URL.
+Requirements are the list items under "Done when", "Acceptance criteria" or "Acceptance", sub-headings included, and
+every task-list item. A section opened by a plain label line runs to the next heading. The pull request body covers
+them in a section headed "Covers #N", one item each: `<requirement> -> <evidence>`, where the evidence holds a code
+span or a URL.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
-not say it skips them, so this check takes the safe side. Keywords inside HTML comments of the body do not count.
+not say it skips them, so this check takes the safe side. Keywords inside HTML comments of the body do not count. The
+title and the commit messages are read as plain text, because a merge copies them into the commit message.
 
-Usage: check_closing.py --repo OWNER/NAME (--event FILE | --body FILE) [--commits FILE] [--issue N=FILE ...]
+Usage: check_closing.py --repo OWNER/NAME (--event FILE | --body FILE [--title TEXT]) [--commits FILE]
+                        [--issue N=FILE ...]
 Exit status: 0 nothing closed or all covered, 1 findings, 2 usage, unreadable input or failed fetch.
 """
 from __future__ import annotations
@@ -24,6 +27,9 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
+
 FETCH_TIMEOUT_SECONDS = 30
 MAX_ISSUES = 20
 MAX_INPUT_BYTES = 4 * 1024 * 1024
@@ -33,27 +39,17 @@ REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"
 
 REPOSITORY = r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9._-]{1,100}"
 CLOSING = re.compile(
-    r"(?<!\w)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:[ \t]*:\s*|\s+|(?=#))"
+    r"(?<!\w)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
+    r"(?:[^\S\n]*:[^\S\n]*(?:\n[^\S\n]*)?|[^\S\n]+(?:\n[^\S\n]*)?|\n[^\S\n]*|(?=#))"  # at most one line break
     rf"(?:https?://(?:www\.)?github\.com/(?P<url_repo>{REPOSITORY})/(?:issues|pull)/(?P<url_number>\d{{1,10}})"
     rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)",
     re.IGNORECASE,
 )
-# One scan, leftmost first: a comment opener inside code is text, a fence inside a comment is hidden.
-# The rule flags the blank-line guard in the code span. On 65,000 characters, about GitHub's limit for a body, the slowest
-# text tried (nothing but unclosed "<!--") took 5 s and long runs of backticks 0.4 s; a stalled job ends at its 5-minute
-# deadline and fails (category D, expires 2027-04-22).
-BLOCKS = re.compile(  # nosemgrep: python.lang.security.audit.regex-dos.regex_dos
-    r"(?P<fence>^ {0,3}(?P<mark>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*$(?s:.*?)(?:^ {0,3}(?P=mark)[`~]*[ \t]*$|\Z))"
-    r"|(?P<comment><!--(?:>|->|(?s:.*?)-->))"
-    r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n)(?s:.))+?(?<!`)(?P=ticks)(?!`))",
-    re.MULTILINE,
-)
-OPEN_COMMENT = re.compile(r"^ {0,3}<!--(?s:.*)", re.MULTILINE)
-HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+(?P<title>.*))?$")
-ITEM = re.compile(
-    r"^(?P<indent>[ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+(?P<task>\[[ xX]\](?:[ \t]+|$))?(?P<text>.*)$"
-)
-RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:-->|\Z))")
+TASK = re.compile(r"\[[ xX]\](?:\s+|\Z)")
+# The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
+MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000})
+LABEL_LEVEL = 7  # a label line ranks below every heading
 ARROW = re.compile(r"->|→")
 EVIDENCE = re.compile(r"`[^`]+`|https?://[^\s<>]+")
 
@@ -69,53 +65,88 @@ class Item:
     """One list item of an issue or a pull request body."""
 
     section: str  # title of the heading or requirement label above the item, normalised
-    heading: bool  # the section was opened by a Markdown heading
-    task: bool
-    indent: int
-    text: str
+    task: bool = False
+    text: str = ""
 
 
-def drop_comments(text: str) -> str:
-    """Remove HTML comments, keeping code spans and fences as they are."""
-    return BLOCKS.sub(lambda found: " " if found["comment"] else found[0], text)
+def parse(text: str) -> list[Token]:
+    """The Markdown blocks of a text."""
+    try:
+        return MARKDOWN.parse(text)
+    except RecursionError as exc:
+        raise CheckError("Markdown is nested too deeply to be read") from exc
 
 
-def prose(text: str) -> str:
-    """Remove what a reader does not see as a list: HTML comments and fenced code."""
-    kept = BLOCKS.sub(lambda found: found["code"] or " ", text.replace("\r\n", "\n").replace("\r", "\n"))
-    return OPEN_COMMENT.sub("", kept)
+def visible(token: Token) -> str:
+    """The source of an inline token without its HTML comments."""
+    text = token.content
+    for child in token.children or []:
+        if child.type == "html_inline" and child.content.startswith("<!--"):
+            text = text.replace(child.content, " ", 1)
+    return text
+
+
+def rendered(token: Token) -> Iterator[str]:
+    """What a reader sees of one token: its text without markup, then again with each link shown as its address."""
+    if token.type != "inline":
+        yield COMMENT.sub(" ", token.content) if token.type == "html_block" else token.content
+        return
+    shown: list[str] = []
+    addresses: list[str] = []
+    for child in token.children or []:
+        text = child.content
+        if child.type in ("softbreak", "hardbreak"):
+            text = "\n"
+        elif child.type == "html_inline":
+            text = " " if text.startswith("<!--") else ""
+        shown.append(text)
+        addresses.append(f"{child.attrGet('href')} " if child.type == "link_open" else text)
+    yield "".join(shown)
+    yield "".join(addresses)
 
 
 def title_of(line: str) -> str:
-    """Normalise a heading or label line: no bold markers, no colon, one case."""
+    """Normalise a heading or label line: no bold markers, no colon, one case, no remark in brackets after a known title."""
     bare = line.strip().strip("*_ ").rstrip(": ").strip("*_ ")
-    return " ".join(bare.split()).casefold()
+    title = " ".join(bare.split()).casefold()
+    known = title.partition(" (")[0]
+    return known if known in REQUIREMENT_TITLES else title
 
 
 def list_items(text: str) -> list[Item]:
-    """Return every list item with its section; continuation lines belong to their item."""
+    """Return every list item with its section; a heading of a lower level stays in the section above it."""
     items: list[Item] = []
-    section, heading, current, blank = "", False, None, False
-    for line in prose(text).split("\n"):
-        if not line.strip():
-            blank = True
-            continue
-        head, item = HEADING.match(line), ITEM.match(line)
-        label = not head and not item and title_of(line) in REQUIREMENT_TITLES
-        if head or label:
-            section = title_of((head["title"] or "").rstrip(" \t#") if head else line)
-            heading, current = bool(head), None
-        elif RULE.match(line):
-            current = None
-        elif item:
-            current = Item(section, heading, bool(item["task"]), len(item["indent"]), item["text"].strip())
-            items.append(current)
-        elif current and (not blank or len(line) - len(line.lstrip()) > current.indent):
-            current.text = f"{current.text} {line.strip()}".strip()
-        else:
-            current = None
-        blank = False
+    open_items: list[Item] = []
+    section, level, heading = "", LABEL_LEVEL, 0
+    for token in parse(text):
+        if token.type == "heading_open":
+            heading = int(token.tag[1:])
+        elif token.type == "list_item_open":
+            open_items.append(Item(section))
+            items.append(open_items[-1])
+        elif token.type == "list_item_close":
+            open_items.pop()
+        elif token.type == "inline" and open_items:
+            add_text(open_items[-1], visible(token))
+        elif token.type == "inline" and heading:
+            title = title_of(visible(token))
+            if heading <= level or title in REQUIREMENT_TITLES or title.startswith("covers #"):
+                section, level = title, heading
+        elif token.type == "inline":
+            title = title_of(visible(token).rpartition("\n")[2])
+            if title in REQUIREMENT_TITLES:
+                section, level = title, LABEL_LEVEL
+        if token.type == "heading_close":
+            heading = 0
     return items
+
+
+def add_text(item: Item, text: str) -> None:
+    """Append one paragraph to an item; a task marker counts only at its start."""
+    marker = TASK.match(text) if not item.text else None
+    if marker:
+        item.task, text = True, text[marker.end():]
+    item.text = f"{item.text} {text}".strip()
 
 
 def normalise(text: str) -> str:
@@ -153,19 +184,19 @@ def splits(text: str) -> Iterator[tuple[str, str]]:
         yield normalise(text[:arrow.start()]), text[arrow.end():]
 
 
-def covered(body: str, number: int) -> set[str]:
-    """Normalised requirements that the body's "Covers #N" section backs with evidence."""
+def covered(items: list[Item], number: int) -> set[str]:
+    """Normalised requirements that the "Covers #N" section of the body's items backs with evidence."""
     wanted = f"covers #{number}"
     return {
         requirement
-        for item in list_items(body)
-        if item.heading and item.section == wanted
+        for item in items
+        if item.section == wanted
         for requirement, evidence in splits(item.text)
         if EVIDENCE.search(evidence)
     }
 
 
-def uncovered(number: int, issue: str, body: str) -> list[str]:
+def uncovered(number: int, issue: str, body: list[Item]) -> list[str]:
     """Findings for one closed issue."""
     wanted = requirements(issue)
     if not wanted:
@@ -213,9 +244,14 @@ def fetch_issue(repo: str, number: int, run: Runner) -> dict:
     return issue
 
 
-def check(repo: str, body: str, commits: str, offline: dict[int, str], run: Runner) -> list[str]:
-    """Judge every closing reference of the body and the commit messages."""
-    references = closing_references(f"{drop_comments(body)}\n\n{commits}", repo)
+def body_references(body: str) -> str:
+    """The text of the body in which closing keywords count, one paragraph or code block per part."""
+    return "\n\n".join(text for token in parse(body) if token.content for text in rendered(token))
+
+
+def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
+    """Judge every closing reference of the body and of the texts a merge copies into the commit message."""
+    references = closing_references(f"{body_references(body)}\n\n{messages}", repo)
     local = [number for target, number in references if target.casefold() == repo.casefold()]
     if len(local) > MAX_ISSUES:
         raise CheckError(f"closes {len(local)} issues, at most {MAX_ISSUES} can be checked")
@@ -224,6 +260,7 @@ def check(repo: str, body: str, commits: str, offline: dict[int, str], run: Runn
         for target, number in references
         if target.casefold() != repo.casefold()
     ]
+    items = list_items(body) if local else []
     for number in local:
         if number in offline:
             issue = {"body": offline[number]}
@@ -232,7 +269,7 @@ def check(repo: str, body: str, commits: str, offline: dict[int, str], run: Runn
         if "pull_request" in issue:
             findings.append(f"#{number} is a pull request, not an issue; write Refs")
         else:
-            findings.extend(uncovered(number, issue["body"] or "", body))
+            findings.extend(uncovered(number, issue["body"] or "", items))
     return findings
 
 
@@ -248,15 +285,16 @@ def read_text(path: str) -> str:
         raise CheckError(f"cannot read {path}: {exc}") from exc
 
 
-def event_body(path: str) -> str:
-    """The pull request body of a GitHub event file; null is an empty body."""
+def event_texts(path: str) -> tuple[str, str]:
+    """The title and body of the pull request in a GitHub event file; a null body is empty."""
     try:
-        body = json.loads(read_text(path))["pull_request"]["body"]
+        pull = json.loads(read_text(path))["pull_request"]
+        title, body = pull["title"], pull["body"]
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
-        raise CheckError(f"{path}: no pull_request.body in event JSON ({type(exc).__name__})") from exc
-    if body is not None and not isinstance(body, str):
-        raise CheckError(f"{path}: pull_request.body is not text")
-    return body or ""
+        raise CheckError(f"{path}: no pull request title and body in event JSON ({type(exc).__name__})") from exc
+    if not isinstance(title, str) or not isinstance(body, str | None):
+        raise CheckError(f"{path}: the pull request title or body is not text")
+    return title, body or ""
 
 
 def offline_issues(specs: list[str]) -> dict[int, str]:
@@ -277,6 +315,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--event", help="GitHub event JSON file")
     source.add_argument("--body", help="pull request body as a text file")
+    parser.add_argument("--title", default="", help="pull request title, for use with --body")
     parser.add_argument("--commits", help="text file with the commit messages")
     parser.add_argument("--issue", action="append", default=[], metavar="N=FILE", help="issue body from a file")
     return parser.parse_args(argv)
@@ -288,9 +327,9 @@ def main(argv: list[str] | None = None, run: Runner = subprocess.run) -> int:
     try:
         if not re.fullmatch(REPOSITORY, args.repo):
             raise CheckError(f"--repo wants OWNER/NAME: {args.repo!r}")
-        body = event_body(args.event) if args.event else read_text(args.body)
+        title, body = event_texts(args.event) if args.event else (args.title, read_text(args.body))
         commits = read_text(args.commits) if args.commits else ""
-        findings = check(args.repo, body, commits, offline_issues(args.issue), run)
+        findings = check(args.repo, body, f"{title}\n\n{commits}", offline_issues(args.issue), run)
     except CheckError as exc:
         print(f"closing-scope: error: {exc}", file=sys.stderr)
         return 2
