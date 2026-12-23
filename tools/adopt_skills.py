@@ -1216,16 +1216,16 @@ def _adopted_member_text(skills_dir: Path, source: str, path: str) -> str:
 
 
 def get_member_skill_text(member: str, checkouts: Path, skills_dir: Path, pins: dict[str, str] | None = None) -> str:
-    """Read the member's overlap input as adoption would install it, or else from its adopted copy.
+    """Read the member's overlap input at its census pin, or nothing if the pin cannot be read.
 
-    A source with a census pin is read at that pin, because its working tree may have been edited since.
+    Edits in the working tree do not count, and an adopted copy may have been renamed. Both are read only
+    for a member without a census pin.
     """
     source, separator, path = member.partition(':')
     pin = (pins or {}).get(source) if separator else None
     if pin:
-        text = _pinned_member_text(checkouts / source.replace('/', '__'), pin, path)
-    else:
-        text = get_skill_text(member, checkouts, skills_dir, max_chars=overlap.MAX_SKILL_CHARS)
+        return _pinned_member_text(checkouts / source.replace('/', '__'), pin, path)
+    text = get_skill_text(member, checkouts, skills_dir, max_chars=overlap.MAX_SKILL_CHARS)
     if text or not separator:
         return text
     return _adopted_member_text(skills_dir, source, path)
@@ -1332,25 +1332,35 @@ def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include
 
 
 def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs, *, use_vectors):
-    """Keep provenance and local copy decisions even when the cache is incomplete."""
+    """Decide the copies in a group, and defer the rest if a member cannot be compared.
+
+    A member that looks like an original may copy the one that is missing. Only an original that another
+    member names in its front matter is certain without it.
+    """
     members = [m.strip() for m in group['members'].split(',') if m.strip()]
-    missing = [m for m in members if m not in embeddings] if use_vectors else []
-    _, copies = collapse_copies(members, items, metadata, {} if missing else embeddings, ranks,
-                                use_vectors=use_vectors)
-    if not missing:
+    _, copies = collapse_copies(members, items, metadata, embeddings, ranks, use_vectors=use_vectors)
+    unread = [m for m in members if m not in items]
+    missing = [m for m in members if m in items and m not in embeddings] if use_vectors else []
+    if not unread and not missing:
         return copies
 
     group_id = group.get('group_id', '')
-    print(
-        f"group {group_id}: missing embedding vectors for {', '.join(missing)}; "
-        f"{embedding.refill_hint()} "
-        "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
-        "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
-        "rerunning; checkouts that contain the files need no restore)",
-        file=sys.stderr,
-    )
-    originals = {reason.removeprefix('copy-of:') for reason in copies.values()}
-    return {**dict.fromkeys((m for m in members if m not in originals), 'missing-embedding-vector'), **copies}
+    if unread:
+        print(f"group {group_id}: cannot read the skill text of {', '.join(unread)}; fetch the census pin into the "
+              'checkout, or rerun the census if the skill is gone', file=sys.stderr)
+    if missing:
+        print(
+            f"group {group_id}: missing embedding vectors for {', '.join(missing)}; "
+            f"{embedding.refill_hint()} "
+            "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
+            "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
+            "rerunning; checkouts that contain the files need no restore)",
+            file=sys.stderr,
+        )
+    _, named = collapse_copies(members, {}, metadata, {}, ranks, use_vectors=use_vectors)
+    originals = {reason.removeprefix('copy-of:') for reason in named.values()}
+    reason = 'missing-skill-text' if unread else 'missing-embedding-vector'
+    return {**dict.fromkeys((m for m in members if m not in originals), reason), **copies}
 
 
 def _copy_vectors(items: list[overlap.Item], embedding: CopyEmbeddingInputs) -> dict[str, list[float]]:

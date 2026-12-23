@@ -3,6 +3,15 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/SKILL.md
 +++ b/SKILL.md
+@@ -62,7 +62,7 @@
+ # Machine-readable JSON output
+ python3 <MEMEX_SKILL_DIR>/scripts/recall.py --json --source codex --list "auth api"
+ 
+-# Paginate results
++# Paginate results (a search ranks all matches for every page, so broad queries take longer)
+ python3 <MEMEX_SKILL_DIR>/scripts/recall.py --list --limit 10 --offset 10
+ 
+ # Include subagent sessions (hidden by default)
 @@ -88,7 +88,7 @@
  
  - **Words**: `bufferStore` — matches stemmed variants (e.g., "discussing" matches "discuss")

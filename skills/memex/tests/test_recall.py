@@ -2077,8 +2077,8 @@ class TestSearchOffset(DBTestCase):
 
     def test_fixed_fts_filters(self):
         """Filter values change bindings only, and the plan starts with the FTS index."""
-        _, plain, _ = recall._build_fts_query("word", None, None, None, 10, True, 0)
-        _, filtered, params = recall._build_fts_query("word", "/a", 1, "claude", 1, False, 2)
+        _, plain, _ = recall._build_fts_query("word", None, None, None, True)
+        _, filtered, params = recall._build_fts_query("word", "/a", 1, "claude", False)
         self.assertEqual(plain, filtered)
         plan = self.conn.execute("EXPLAIN QUERY PLAN " + filtered, params).fetchall()
         self.assertIn("VIRTUAL TABLE INDEX", plan[0][3], plan)
@@ -2410,11 +2410,11 @@ class TestSearchCJKFallbackIntegration(DBTestCase):
         self.assertEqual(results[0].session_id, "s1")
 
 
-    def assert_pages_match_one_long_page(self, count, limit=2):
+    def assert_pages_match_one_long_page(self, count, limit=2, query="数据库"):
         """Check that short pages list the same sessions in the same order as one page that holds them all."""
-        whole = [row.session_id for row in recall.search(self.conn, "数据库", limit=count)]
+        whole = [row.session_id for row in recall.search(self.conn, query, limit=count)]
         paged = [row.session_id for offset in range(0, count + limit, limit)
-                 for row in recall.search(self.conn, "数据库", limit=limit, offset=offset)]
+                 for row in recall.search(self.conn, query, limit=limit, offset=offset)]
         self.assertEqual(sorted(whole), sorted(f"s{i}" for i in range(count)))
         self.assertEqual(paged, whole)
 
@@ -2427,12 +2427,14 @@ class TestSearchCJKFallbackIntegration(DBTestCase):
         self.assert_pages_match_one_long_page(7)
 
     def test_pages_keep_their_order_if_recency_reorders_many_matches(self):
-        """Verify that a recent session with a weak match keeps its place on every page."""
+        """Verify that a recent session with a weak match keeps its place on every page, in any script."""
         now_ms = int(time.time() * 1000)
         for i in range(20):
             self._insert_session(f"s{i}", timestamp=now_ms - (0 if i == 19 else 400) * 86_400_000)
-            self._insert_messages(f"s{i}", [("user", "数据库 " + "填充 " * (12 if i == 19 else 10))])
-        self.assert_pages_match_one_long_page(20)
+            self._insert_messages(f"s{i}", [("user", "数据库 deploy " + "填充 " * (12 if i == 19 else 10))])
+        for query in ("数据库", "deploy", "deploy OR missing"):
+            with self.subTest(query=query):
+                self.assert_pages_match_one_long_page(20, query=query)
 
 
 # ── Deleted file filtering ──────────────────────────────────────────────

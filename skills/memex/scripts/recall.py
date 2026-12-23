@@ -1388,7 +1388,7 @@ def search_like_fallback(conn, query, project=None, days=None, source=None, limi
     return _filter_deleted(results)[offset:offset + limit]
 
 
-def _build_fts_query(query, project, days, source, limit, include_subagents, offset):
+def _build_fts_query(query, project, days, source, include_subagents):
     """Return the sanitized query, candidate SQL, and bound parameters."""
     safe_query = sanitize_fts_query(query)
 
@@ -1396,14 +1396,8 @@ def _build_fts_query(query, project, days, source, limit, include_subagents, off
     # Use a subquery to get the best-ranking rowid per session, then fetch snippets.
     fts_params = [safe_query] + build_session_constraints(project, days, source, include_subagents)
 
-    # Over-fetch candidates so recency re-ranking can surface recent results
-    # that pure BM25 might have ranked just outside the cutoff.
-    # A CJK query ranks all matches: substring matches follow them, so every page must see the same order.
-    rank_all = contains_cjk(query) and is_simple_query(query)
-    candidate_limit = -1 if rank_all else (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
-    fts_params.append(candidate_limit)
-
-    # First find best-ranking session_ids.
+    # First find the best rank of every matching session. There is no LIMIT: recency reorders the matches
+    # afterwards, so a cutoff that grows with the offset would repeat or skip sessions between pages.
     # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
     inner_sql = """
         SELECT m.session_id, MIN(m.rank) as best_rank
@@ -1416,7 +1410,6 @@ def _build_fts_query(query, project, days, source, limit, include_subagents, off
           AND (? IS NULL OR s.source = ?)
         GROUP BY m.session_id
         ORDER BY best_rank
-        LIMIT ?
     """
     return safe_query, inner_sql, fts_params
 
@@ -1465,7 +1458,7 @@ def _ranked_page(conn, ranked, offset, limit):
 def search(conn, query, project=None, days=None, source=None, limit=10, include_subagents=False, offset=0):
     """Search indexed sessions."""
     safe_query, inner_sql, fts_params = _build_fts_query(
-        query, project, days, source, limit, include_subagents, offset
+        query, project, days, source, include_subagents
     )
 
     try:

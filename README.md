@@ -330,8 +330,11 @@ descriptions decide, it needs neither. Use `--embed-base-url` and
 `--embed-dims` as in group judging. If the namespace is missing or incompatible,
 populate it with `python3 tools/overlap.py run --cache <path> --embed-model <name>`
 using the embedding endpoint and dimensions. If a matching namespace lacks
-current vectors, adoption reports each affected group and defers members
-unless a front-matter source field resolves their status.
+current vectors, adoption reports each affected group. It refuses the copies
+that the other vectors or a front-matter source field show, and defers the rest
+as `missing-embedding-vector`, except an original that such a field names. If
+the text of a member cannot be read at its census pin, the group is deferred in
+the same way as `missing-skill-text`, also when descriptions decide.
 Without `--include-grouped`, grouped candidates wait for the group judge
 and adoption needs no cache or
 embedding model. Grouped adoption compares the skill texts at the census pins,

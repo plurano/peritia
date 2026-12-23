@@ -1683,6 +1683,44 @@ class AdoptionTests(unittest.TestCase):
                     else:
                         self.assertRaises(ValueError, resolve)
 
+    def test_group_waits_for_a_member_without_readable_text(self):
+        """Both ways of comparing defer a group when the text of one member cannot be read at its pin."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        pins = {source: self.source({'SKILL.md': MD.format(name='demo'), 'LICENSE': LICENCE}, source=source)
+                for source in ranks}
+        for source in ranks:
+            self.candidate(folder='', source=source, blob_id=source, pin=pins[source])
+        members = [adopt.candidate_id(row) for row in self.candidates]
+        cache = self.embedding_cache({'one/repo': [1, 0], 'two/repo': [1, 0]})
+        for judge in ('https://judge.test', EMBED_PROVIDER):
+            for pin, expected in ((pins['one/repo'], {members[1]: f'copy-of:{members[0]}'}),
+                                  ('0' * 40, dict.fromkeys(members, 'missing-skill-text'))):
+                with self.subTest(judge=judge, pin=pin), redirect_stderr(io.StringIO()) as stderr:
+                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+                    result = adopt.resolve_copies([{'group_id': '7', 'members': ','.join(members)}], self.checkouts,
+                                                  self.root, {**pins, 'one/repo': pin}, self.candidates, ranks, inputs,
+                                                  endpoints=overlap.OverlapEndpoints(judge, EMBED_PROVIDER))
+                    self.assertEqual(result, expected)
+                    self.assertEqual(f'group 7: cannot read the skill text of {members[0]}' in stderr.getvalue(),
+                                     pin == '0' * 40)
+
+    def test_missing_vector_keeps_copies_that_other_vectors_decide(self):
+        """Refuse a decided copy, but defer its original: it may itself copy the member without a vector."""
+        ranks = {'one/repo': 1, 'two/repo': 2, 'three/repo': 3}
+        for source in ranks:
+            text = (COPY_MD if source == 'one/repo' else MD).format(name='demo')
+            pin = self.source({'SKILL.md': text, 'LICENSE': LICENCE}, source=source)
+            self.candidate(folder='', source=source, blob_id=source, pin=pin)
+        first, second, third = [adopt.candidate_id(row) for row in self.candidates]
+        cache = self.embedding_cache({'two/repo': [1, 0], 'three/repo': [1, 0]})
+        inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        with redirect_stderr(io.StringIO()):
+            result = adopt.resolve_copies(
+                [{'group_id': '7', 'members': f'{first},{second},{third}'}], self.checkouts, self.root, {},
+                self.candidates, ranks, inputs, endpoints=overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER))
+        self.assertEqual(result, {first: 'missing-embedding-vector', second: 'missing-embedding-vector',
+                                  third: f'copy-of:{second}'})
+
     def test_group_adopts_original_and_refuses_composio_copy(self):
         """Collapse a copy only when matching embeddings support it."""
         orig_pin = self.source({'pack/demo/SKILL.md': MD.format(name='demo'), 'pack/demo/LICENSE': LICENCE},
@@ -2568,6 +2606,18 @@ class AdoptionTests(unittest.TestCase):
         for pins, expected in (({'owner/repo': pin}, pinned), ({'owner/repo': '0' * 40}, ''), ({}, 'edited')):
             with self.subTest(pins=pins):
                 self.assertEqual(read(pins), expected)
+
+    def test_unreadable_census_pin_does_not_fall_back_to_the_adopted_copy(self):
+        """Adoption may have renamed the copy in the tree, so it cannot stand in for the pinned text."""
+        adopted = self.root / 'skills/demo-owner'
+        adopted.mkdir(parents=True)
+        text = MD.format(name='demo-owner')
+        (adopted / 'SKILL.md').write_text(text, encoding='utf-8')
+        (adopted / 'ORIGIN.md').write_text('upstream: <https://github.com/owner/repo>\npath: .\n', encoding='utf-8')
+        for pins, expected in (({'owner/repo': '0' * 40}, ''), ({}, text)):
+            with self.subTest(pins=pins):
+                self.assertEqual(adopt.get_member_skill_text('owner/repo:SKILL.md', self.checkouts, self.root / 'skills',
+                                                             pins), expected)
 
     def test_adopted_member_fallback_confines_to_skills_dir(self):
         """Refuse fallback SKILL.md paths resolving outside skills_dir while keeping in-tree copies."""

@@ -62,7 +62,7 @@ python3 <MEMEX_SKILL_DIR>/scripts/recall.py --list "state machine" --limit 20
 # Machine-readable JSON output
 python3 <MEMEX_SKILL_DIR>/scripts/recall.py --json --source codex --list "auth api"
 
-# Paginate results
+# Paginate results (a search ranks all matches for every page, so broad queries take longer)
 python3 <MEMEX_SKILL_DIR>/scripts/recall.py --list --limit 10 --offset 10
 
 # Include subagent sessions (hidden by default)

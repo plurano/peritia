@@ -33,7 +33,7 @@ import networkx
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_skills import front_matter_or_empty
-from git_blob import _hash_git_blob, git_blob_id
+from git_blob import git_blob_id
 from input_identity import (
     TSV_DELIMITER,
     bounded_history,
@@ -129,13 +129,11 @@ def item_from_skill(
 
 
 def _read_candidate_skill(path: Path) -> tuple[str, str]:
-    """Read the embedding text prefix and hash the on-disk skill as a Git blob."""
-    with path.open("rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        blob_id = _hash_git_blob(handle, size)
-        handle.seek(0)
-        with io.TextIOWrapper(handle, encoding="utf-8", errors="replace") as text:
-            return text.read(MAX_SKILL_CHARS), blob_id
+    """Read the embedding text prefix and the Git blob ID of the same bytes."""
+    data = path.read_bytes()
+    # A character takes up to four bytes in UTF-8, so this holds the whole prefix.
+    head = data[:4 * MAX_SKILL_CHARS].decode("utf-8", errors="replace")
+    return head.replace("\r\n", "\n").replace("\r", "\n")[:MAX_SKILL_CHARS], git_blob_id(data)
 
 
 def load_candidates(candidates_tsv: Path, checkouts: Path) -> list[Item]:

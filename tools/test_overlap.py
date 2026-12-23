@@ -1580,6 +1580,36 @@ class OverlapEmbeddingAndCacheTests(unittest.TestCase):
                     self.assertEqual(git_blob_id(data), expected)
                     self.assertEqual(overlap._read_candidate_skill(path)[1], expected)
 
+    def test_candidate_text_and_blob_id_come_from_one_read(self):
+        """A rewrite after the hash must not pair the old blob ID with the new text."""
+        old, new = (word * 50_000 for word in (b"old ", b"new "))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "SKILL.md"
+            path.write_bytes(old)
+
+            class RewrittenOnSeek(io.BufferedReader):
+                """Replace the file before anyone reads it a second time."""
+
+                def seek(self, *args):
+                    """Rewrite the file, then move as asked."""
+                    with io.FileIO(path, "w") as handle:
+                        handle.write(new)
+                    return super().seek(*args)
+
+            with patch.object(Path, "open", lambda self, *_, **__: RewrittenOnSeek(io.FileIO(self), 1024)):
+                text, blob_id = overlap._read_candidate_skill(path)
+        self.assertEqual((text, blob_id), (old.decode()[:overlap.MAX_SKILL_CHARS], git_blob_id(old)))
+
+    def test_candidate_text_prefix_counts_characters_after_newlines_are_translated(self):
+        """Give the same prefix as a text read, for wide characters, Windows newlines and broken bytes."""
+        for data in ("\U0001f600".encode() * 9000, b"a\r\n" * 9000, b"a\r" * 9000, b"\xf0\x9f" * 20000, b"\xffshort\r"):
+            with self.subTest(data=data[:4]), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "SKILL.md"
+                path.write_bytes(data)
+                with path.open(encoding="utf-8", errors="replace") as handle:
+                    expected = handle.read(overlap.MAX_SKILL_CHARS)
+                self.assertEqual(overlap._read_candidate_skill(path), (expected, git_blob_id(data)))
+
     def test_overlap_cli_rejects_invalid_endpoint(self):
         """Name the endpoint option without exposing any part of rejected URLs."""
         for authority, suffix in (("host.test:fixture-port", ""), ("[fixture-authority]", ""),
