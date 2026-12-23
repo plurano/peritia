@@ -9,7 +9,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from recall_common import extract_claude_content, extract_text, is_noise
+from recall_common import (
+    entry_payload,
+    extract_claude_content,
+    extract_text,
+    is_noise,
+    parse_entry,
+)
 
 
 def iter_messages(path):
@@ -21,9 +27,8 @@ def iter_messages(path):
             line = line.strip()
             if not line:
                 continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
+            entry = parse_entry(line)
+            if entry is None:
                 continue
 
             # Skip Codex state snapshots (legacy)
@@ -53,7 +58,7 @@ def iter_messages(path):
                     continue
 
                 if etype == "response_item":
-                    payload = entry.get("payload", {})
+                    payload = entry_payload(entry)
                     role = payload.get("role", "")
                     content = payload.get("content", "")
                 else:
@@ -84,9 +89,8 @@ def detect_format(path):
             lines_checked += 1
             if lines_checked > 50:
                 break
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
+            entry = parse_entry(line)
+            if entry is None:
                 continue
             if entry.get("record_type") == "state":
                 return "codex"
@@ -101,15 +105,21 @@ def detect_format(path):
 
 
 def main():
-    """Print session messages as JSON or show up to 500 characters per message in pretty mode."""
+    """Print messages as JSON, or up to 500 characters of each in pretty mode; return 1 if the file is unreadable."""
     import argparse
     parser = argparse.ArgumentParser(description="Pretty-print a Claude Code or Codex session transcript")
     parser.add_argument("path", help="Path to a session .jsonl file")
     parser.add_argument("--pretty", action="store_true", help="Human-readable output instead of JSON")
     args = parser.parse_args()
 
+    try:
+        messages = list(iter_messages(args.path))
+    except OSError as exc:
+        print(f"Error: cannot read {args.path}: {exc.strerror or exc}", file=sys.stderr)
+        return 1
+
     if args.pretty:
-        for role, text in iter_messages(args.path):
+        for role, text in messages:
             print(f"--- {role} ---")
             if len(text) > 500:
                 print(text[:500])
@@ -118,9 +128,10 @@ def main():
                 print(text)
             print()
     else:
-        msgs = [{"role": role, "text": text} for role, text in iter_messages(args.path)]
+        msgs = [{"role": role, "text": text} for role, text in messages]
         print(json.dumps(msgs, indent=2))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

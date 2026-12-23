@@ -23,7 +23,14 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from recall_common import extract_claude_content, extract_text, is_noise
+from recall_common import (
+    entry_payload,
+    extract_claude_content,
+    extract_text,
+    is_noise,
+    parse_entry,
+    text_field,
+)
 
 SKILL_NAME = "memex"
 SKILL_OWNER = "awesome-skills"
@@ -44,6 +51,7 @@ SUMMARY_MAX_LEN = 120           # max chars stored per session summary
 CANDIDATE_OVERFETCH_FACTOR = 3  # fetch N× limit to allow recency re-ranking
 RECENCY_WEIGHT = 0.2            # blended rank = bm25 * (1 + weight * boost)
 RECENCY_HALF_LIFE_DAYS = 30     # exponential decay half-life
+MAX_TIMESTAMP_MS = 253402214400000  # 9999-12-31, the last day that a date can show
 LN2 = 0.693147                  # math.log(2), used in decay formula
 
 SearchResult = namedtuple('SearchResult', [
@@ -287,39 +295,32 @@ def _move_legacy_db(old_path):
 
 
 def migrate_db_location():
-    """Stop startup if a legacy database cannot be moved safely, and keep one that stays behind private."""
+    """Make every legacy database private, then stop startup if one cannot be moved safely."""
     legacy_paths = [
         CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
         Path.home() / ".recall.db",     # v0.3-v0.4 location
     ]
+    # This comes first so that no later failure can leave old transcripts readable by other users.
+    found = [path for path in legacy_paths if _secure_db_files(path, missing_ok=True)]
+    # Moving a symbolic link removes only the link, so its target has to be named as well.
+    targets = [Path(os.path.realpath(path)) for path in found if path.is_symlink()]
     if not DB_PATH.exists():
-        try:
-            _migrate_first_legacy_db(legacy_paths)
-        except StartupError as exc:
-            # A failed move leaves the legacy file, which must be private all the same; report the cause first.
-            try:
-                _secure_leftover_dbs(legacy_paths)
-            except StartupError as leftover:
-                raise StartupError(f"{exc}\n{leftover}") from exc
-            raise
-    _secure_leftover_dbs(legacy_paths)
+        _migrate_first_legacy_db(legacy_paths)
+    _report_leftover_dbs(dict.fromkeys(found + targets))
 
 
-def _secure_leftover_dbs(legacy_paths):
-    """Restrict legacy databases, and tell the user about one that the current database replaced."""
-    for old_path in legacy_paths:
+def _report_leftover_dbs(paths):
+    """Tell the user about each old database that remains beside the current one."""
+    for old_path in paths:
         try:
             if old_path.samefile(DB_PATH):
                 continue
-            replaced = True
         except FileNotFoundError:
-            # Without a current database the legacy one is still in use; without a legacy one, sidecars can remain.
-            replaced = False
+            continue
         except OSError as exc:
-            raise StartupError(f"Error: cannot secure database {old_path}: {exc}") from exc
-        if _secure_db_files(old_path, missing_ok=True) and replaced:
-            print(f"Notice: {old_path} is an old index that memex no longer reads. "
-                  "Delete it once no older version uses it.", file=sys.stderr)
+            raise StartupError(f"Error: cannot check database {old_path}: {exc}") from exc
+        print(f"Notice: {old_path} is an old index that memex no longer reads. It still holds old transcripts. "
+              "Delete it once no older version uses it.", file=sys.stderr)
 
 
 def _migrate_first_legacy_db(legacy_paths):
@@ -336,8 +337,10 @@ def _migrate_first_legacy_db(legacy_paths):
 
 
 def _secure_db_files(path, missing_ok=False):
-    """Restrict a database and any existing WAL sidecars; return False if a database that may be missing is."""
+    """Restrict a database and any sidecars; return False if a database that may be missing is."""
     found = True
+    # SQLite keeps the sidecars of a symbolic link beside its target.
+    names = dict.fromkeys((str(path), os.path.realpath(path)))
     try:
         try:
             os.chmod(path, 0o600)
@@ -345,9 +348,9 @@ def _secure_db_files(path, missing_ok=False):
             if not missing_ok:
                 raise
             found = False
-        for suffix in ("-wal", "-shm"):
+        for sidecar in [name + suffix for name in names for suffix in ("-wal", "-shm", "-journal")]:
             try:
-                os.chmod(str(path) + suffix, 0o600)
+                os.chmod(sidecar, 0o600)
             except FileNotFoundError:
                 continue
     except OSError as exc:
@@ -412,7 +415,7 @@ def normalize_project_path(path):
     if path is None:
         return ""
     value = str(path).strip()
-    if not value:
+    if not value or "\0" in value:
         return ""
     expanded = os.path.expanduser(value)
     resolved = os.path.realpath(expanded)
@@ -506,17 +509,17 @@ def result_to_dict(row, display_slug=None, summary_len=120, include_summary=True
 
 def parse_iso_timestamp(ts_str):
     """Parse ISO 8601 timestamp string to epoch milliseconds."""
-    if not ts_str or not isinstance(ts_str, str):
-        if isinstance(ts_str, (int, float)):
-            return int(ts_str)
-        return None
     try:
-        # Handle "2026-03-03T00:26:57.352Z" format
-        ts_str = ts_str.replace("Z", "+00:00")
-        dt = datetime.fromisoformat(ts_str)
-        return int(dt.timestamp() * 1000)
-    except (ValueError, TypeError):
+        if isinstance(ts_str, (int, float)):
+            timestamp = int(ts_str)
+        elif isinstance(ts_str, str):
+            # Handle "2026-03-03T00:26:57.352Z" format
+            timestamp = int(datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp() * 1000)
+        else:
+            return None
+    except (ValueError, OverflowError, OSError):
         return None
+    return timestamp if 0 <= timestamp <= MAX_TIMESTAMP_MS else None
 
 
 def contains_cjk(text):
@@ -735,22 +738,21 @@ def _read_claude_messages(path):
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
+                entry = parse_entry(line)
+                if entry is None:
                     continue
 
                 etype = entry.get("type", "")
 
                 # Extract cwd from any entry
                 if not project:
-                    cwd = entry.get("cwd", "")
+                    cwd = text_field(entry, "cwd")
                     if cwd:
                         project = normalize_project_path(cwd)
 
                 # Extract slug from any entry
                 if not slug:
-                    slug = entry.get("slug", "") or entry.get("leafName", "")
+                    slug = text_field(entry, "slug") or text_field(entry, "leafName")
 
                 # Parse timestamp
                 ts_raw = entry.get("timestamp")
@@ -816,18 +818,18 @@ def _codex_entry(entry, session_id, project):
 
     # Current format: {type: "session_meta", payload: {id, cwd, ...}}
     if etype == "session_meta":
-        payload = entry.get("payload", {})
-        entry_id = payload.get("id", "")
+        payload = entry_payload(entry)
+        entry_id = text_field(payload, "id")
         if entry_id and session_id.startswith("rollout-"):
             session_id = entry_id
         if not project:
-            project = normalize_project_path(payload.get("cwd", ""))
+            project = normalize_project_path(text_field(payload, "cwd"))
         return session_id, project, None, None
 
     # Current format: {type: "response_item", payload: {role, content, ...}}
     # Legacy format: {role, content, ...} (no type or type="message")
     if etype == "response_item":
-        payload = entry.get("payload", {})
+        payload = entry_payload(entry)
         role = payload.get("role", "")
         content = payload.get("content", "")
     elif etype in ("event_msg", "turn_context"):
@@ -835,7 +837,7 @@ def _codex_entry(entry, session_id, project):
     else:
         # Legacy format — session metadata in first entry
         if not project and "id" in entry and "instructions" in entry:
-            entry_id = entry.get("id", "")
+            entry_id = text_field(entry, "id")
             if entry_id and session_id.startswith("rollout-"):
                 session_id = entry_id
             return session_id, project, None, None
@@ -853,7 +855,7 @@ def _codex_project(content, project):
     """Extract the working directory from legacy environment context blocks."""
     for block in content:
         if isinstance(block, dict):
-            text = block.get("text", "")
+            text = text_field(block, "text")
             if "Current working directory:" in text:
                 cwd_match = re.search(r"Current working directory:\s*(.+)", text)
                 if cwd_match:
@@ -874,9 +876,8 @@ def _read_codex_messages(path, session_id):
                 line = line.strip()
                 if not line:
                     continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
+                entry = parse_entry(line)
+                if entry is None:
                     continue
 
                 # Skip state snapshots (legacy format)
@@ -1951,11 +1952,14 @@ def main():
 
 
 def cli():
-    """Run main and return 1 when the database cannot be migrated or secured."""
+    """Run main and return 1 when the database cannot be migrated, secured, read or updated."""
     try:
         main()
     except StartupError as exc:
         print(exc, file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        print(f"Error: cannot read or update the index {DB_PATH}: {exc}", file=sys.stderr)
         return 1
     return 0
 

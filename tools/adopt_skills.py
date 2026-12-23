@@ -732,8 +732,11 @@ def html_source(text: str) -> str:
     return ''.join(parser.parts)
 
 
-def inline_source(tokens: list[Token]) -> str:
-    """Rebuild inline Markdown without its web links and images, labels included."""
+EMPHASIS = {'em_open', 'em_close', 'strong_open', 'strong_close'}
+
+
+def inline_source(tokens: list[Token], emphasis: bool) -> str:
+    """Rebuild inline Markdown without its web links and images, and with or without its emphasis marks."""
     parts: list[str] = []
     in_web_link = False
     for token in tokens:
@@ -756,18 +759,18 @@ def inline_source(tokens: list[Token]) -> str:
             parts.append(html_source(token.content))
         elif token.type == 'text_special' and token.info == 'escape':
             parts.append(token.markup)
-        else:  # Emphasis marks can be part of a name such as __init__.py.
+        elif emphasis or token.type not in EMPHASIS:
             parts.append(token.content or token.markup)
     return ''.join(parts)
 
 
-def without_web_links(text: str) -> str:
+def without_web_links(text: str, emphasis: bool = True) -> str:
     """Keep the text, code and local links of a Markdown document, but no link to the web."""
     env: dict = {}
     parts: list[str] = []
     for token in MARKDOWN.parse(text, env):
         if token.type == 'inline':
-            parts.append(inline_source(token.children or []))
+            parts.append(inline_source(token.children or [], emphasis))
         elif token.type == 'html_block':
             parts.append(html_source(token.content))
         else:
@@ -780,7 +783,8 @@ def without_web_links(text: str) -> str:
 def names_file(document: Path, rel: str) -> bool:
     """Whether the document names its own copy of the file, which a link to the web does not."""
     text = document.read_text(encoding='utf-8', errors='replace')
-    readings = [without_web_links(text)]
+    # Emphasis marks can be part of a name, as in __init__.py, or surround one, as in _scripts/run.py_.
+    readings = [without_web_links(text), without_web_links(text, emphasis=False)]
     if '://' not in html.unescape(text):
         readings.append(text)
     return any(text_names_file(reading, rel) for reading in readings)
@@ -846,13 +850,17 @@ def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> boo
     pairs = re.findall(r'([A-Za-z0-9_,\s-]+) in (\S+)', message)
     if not pairs:
         return False
-    for rules, relpath in pairs[:MAX_FILES]:
-        rel = relpath.rstrip(';')
+    refused = [(rules, relpath.rstrip(';')) for rules, relpath in pairs[:MAX_FILES]]
+    # ORIGIN.md lists files only to record what adoption changed.
+    ignored = {'ORIGIN.md', *(rel for _, rel in refused)} - {'SKILL.md'}
+    kept = [path for path in sorted(skill.rglob('*'))[:MAX_ROWS]
+            if _is_skill_markdown(path, skill) and path.relative_to(skill).as_posix() not in ignored]
+    for rules, rel in refused:
         if rel == 'SKILL.md':
             return False
         if not (skill / rel).is_file():
             return False
-        if names_file(skill / 'SKILL.md', rel):
+        if any(names_file(document, rel) for document in kept):
             return False
         drop_file(skill, rel)
         dropped[rel] = rules.strip()

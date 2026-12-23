@@ -30,6 +30,18 @@ sys.path.insert(0, SCRIPTS_DIR)
 import recall
 from recall_common import extract_text, is_noise
 
+# Valid JSON that no transcript should contain, but that must not stop indexing or reading.
+ODD_LINES = [
+    '[1]', '"x"', '5', 'null', "[" * 100_000, '{"timestamp": NaN}', '{"timestamp": Infinity}', '{"timestamp": 1e300}',
+    '{"timestamp": {}, "cwd": [1], "slug": [1], "leafName": 5, "type": ["user"], "role": {}}',
+    '{"cwd": "/a\\u0000b"}', '{"timestamp": 99999999999999999999}',
+    '{"type": "user", "message": {"content": [5, {"type": ["text"]}, {"type": "text", "text": 5}]}}',
+    '{"type": "user", "message": {"content": "half \\ud83d"}}', '{"type": "user", "message": 5, "content": 5}',
+    '{"type": "session_meta", "payload": [1]}', '{"type": "session_meta", "payload": {"id": [1], "cwd": 5}}',
+    '{"type": "response_item", "payload": "x"}', '{"id": [1], "instructions": 5}',
+    '{"role": "user", "content": [{"text": 5}]}', '{"role": "user", "content": "half \\udc00"}',
+]
+
 
 class DBTestCase(unittest.TestCase):
     """Base class that sets up an in-memory DB with the recall schema."""
@@ -950,7 +962,7 @@ class TestDatabaseFiles(unittest.TestCase):
 
     def _legacy_files(self):
         """Return the legacy database and its sidecars, readable by other users."""
-        files = [self.old, *(Path(str(self.old) + suffix) for suffix in ("-wal", "-shm"))]
+        files = [self.old, *(Path(str(self.old) + suffix) for suffix in ("-wal", "-shm", "-journal"))]
         for path in files:
             path.touch()
             path.chmod(0o644)
@@ -963,15 +975,89 @@ class TestDatabaseFiles(unittest.TestCase):
         with patch.object(recall, "_move_legacy_db", side_effect=sqlite3.OperationalError("locked")):
             self.assertRaisesRegex(recall.StartupError, "locked", recall.migrate_db_location)
         self.assertFalse(self.db.exists())
-        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 3)
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 4)
         self.assertNotIn("no longer reads", self.stderr.getvalue())
 
-    def test_failed_move_reports_its_cause_before_a_permission_error(self):
-        """Both failures reach the user, the reason for the failed move first."""
+    def test_unsecurable_legacy_database_stops_before_the_move(self):
+        """Nothing moves while old transcripts may be readable by other users."""
         self._legacy_wal()
-        with patch.object(recall, "_move_legacy_db", side_effect=sqlite3.OperationalError("locked")), \
+        with patch.object(recall, "_move_legacy_db") as move, \
              patch.object(os, "chmod", side_effect=PermissionError("denied")):
-            self.assertRaisesRegex(recall.StartupError, r"(?s)locked.*denied", recall.migrate_db_location)
+            self.assertRaisesRegex(recall.StartupError, "denied", recall.migrate_db_location)
+        move.assert_not_called()
+
+    def test_linked_legacy_database_becomes_private_and_is_named(self):
+        """Moving a symbolic link leaves its target, which must be private and known to the user."""
+        real = self.old.parent / "elsewhere" / "real.db"
+        real.parent.mkdir()
+        with patch.object(self, "old", real):
+            self._legacy_wal()
+            files = self._legacy_files()
+        self.old.symlink_to(real)
+        recall.migrate_db_location()
+        self.assertFalse(self.old.is_symlink())
+        self.assertTrue(real.exists())
+        self.assertEqual({path.stat().st_mode & 0o777 for path in files if path.exists()}, {0o600})
+        self.assertIn(f"{real} is an old index", self.stderr.getvalue())
+        with closing(sqlite3.connect(self.db)) as migrated:
+            self.assertEqual(migrated.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def test_sidecars_beside_a_linked_database_become_private(self):
+        """SQLite writes the sidecars of a symbolic link beside its target."""
+        with patch.object(self, "old", self.old.with_name("real.db")):
+            files = self._legacy_files()
+        self.db.touch()
+        self.old.symlink_to(files[0])
+        recall.migrate_db_location()
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 4)
+
+    def test_hard_linked_legacy_sidecars_become_private(self):
+        """A second name for the current database can have old sidecars of its own, but is no old index."""
+        self.db.touch()
+        files = self._legacy_files()
+        self.old.unlink()
+        os.link(self.db, self.old)
+        recall.migrate_db_location()
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files], [0o600] * 4)
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_locked_database_ends_with_one_line(self):
+        """A database that another process keeps locked is an error message, not a traceback."""
+        recall._open_db().close()
+        open_db = recall._open_db
+
+        def open_without_wait():
+            """Keep the test from waiting for the lock."""
+            conn = open_db()
+            conn.execute("PRAGMA busy_timeout = 0")
+            return conn
+
+        with closing(sqlite3.connect(self.db)) as writer, patch.object(recall, "_open_db", open_without_wait):
+            writer.execute("BEGIN IMMEDIATE")
+            self.assertEqual(recall.cli(), 1)
+        self.assertEqual(self.stderr.getvalue(),
+                         f"Error: cannot read or update the index {self.db}: database is locked\n")
+
+    def test_query_error_ends_with_one_line(self):
+        """A database error while searching is reported like one while indexing."""
+        with patch.object(recall, "_run_query", side_effect=sqlite3.DatabaseError("malformed")):
+            self.assertEqual(recall.cli(), 1)
+        self.assertEqual(self.stderr.getvalue(), f"Error: cannot read or update the index {self.db}: malformed\n")
+
+    def test_odd_transcript_lines_do_not_stop_indexing(self):
+        """Skip lines that are no object and fields of a wrong type, and still index the rest."""
+        good = {"claude": {"type": "user", "message": {"content": "kept"}},
+                "codex": {"type": "response_item", "payload": {"role": "user", "content": "kept"}}}
+        folders = {"claude": self.db.parent / "projects/-p", "codex": self.db.parent / "sessions/2026/01/01"}
+        for source, folder in folders.items():
+            folder.mkdir(parents=True)
+            text = "\n".join([*ODD_LINES, json.dumps(good[source])])
+            (folder / f"rollout-{source}.jsonl").write_text(text, encoding="utf-8")
+        self.assertEqual(recall.cli(), 0, self.stderr.getvalue())
+        with closing(sqlite3.connect(self.db)) as conn:
+            rows = conn.execute("SELECT source, COUNT(*) FROM sessions JOIN messages USING (session_id) "
+                                "WHERE text = 'kept' GROUP BY source ORDER BY source").fetchall()
+        self.assertEqual(rows, [("claude", 1), ("codex", 1)])
 
     def test_legacy_database_removed_during_startup_is_no_error(self):
         """Another process may delete the legacy file at any step; its remaining sidecars become private."""
@@ -988,7 +1074,7 @@ class TestDatabaseFiles(unittest.TestCase):
         with patch.object(os, "chmod", side_effect=vanish):
             recall.migrate_db_location()
         self.assertFalse(self.old.exists())
-        self.assertEqual([path.stat().st_mode & 0o777 for path in files[1:]], [0o600] * 2)
+        self.assertEqual([path.stat().st_mode & 0o777 for path in files[1:]], [0o600] * 3)
         files[1].chmod(0o644)
         recall.migrate_db_location()
         self.assertEqual(files[1].stat().st_mode & 0o777, 0o600)
@@ -1089,7 +1175,7 @@ class TestDatabaseFiles(unittest.TestCase):
         with patch.object(sqlite3, "connect", side_effect=open_file), \
              patch.object(os, "chmod", wraps=os.chmod) as chmod:
             if stage == "chmod":
-                chmod.side_effect = PermissionError(cause)
+                chmod.side_effect = lambda path, mode: self._refuse_published(path, cause)
             self.assertEqual(recall.cli(), 1)
         for conn in opened:
             with self.assertRaises(sqlite3.ProgrammingError):
@@ -1107,6 +1193,11 @@ class TestDatabaseFiles(unittest.TestCase):
         for path in (self.old, self.db):
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 self.assertEqual(db.execute("SELECT * FROM data").fetchall(), [(42,)])
+
+    def _refuse_published(self, path, cause):
+        """Refuse new permissions only for the published database."""
+        if str(path) == str(self.db):
+            raise PermissionError(cause)
 
     def test_published_open_failure(self):
         """Keep both files when the new path cannot be opened."""
@@ -1722,6 +1813,27 @@ class TestReadSessionNoiseFiltering(unittest.TestCase):
             self.assertEqual(messages, [("user", "top level content survives")])
         finally:
             os.unlink(path)
+
+    def test_odd_lines_are_skipped(self):
+        """Read past lines that are no object and fields of a wrong type, whichever format is detected."""
+        import read_session
+        kept = json.dumps({"role": "user", "content": "kept"})
+        for first in ('{"message": 5}', '{"type": "session_meta"}'):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "session.jsonl"
+                path.write_text("\n".join([ODD_LINES[0], first, *ODD_LINES, kept]), encoding="utf-8")
+                messages = list(read_session.iter_messages(path))
+                self.assertEqual(messages[-1], ("user", "kept"))
+                "".join(text for _, text in messages).encode("utf-8")
+
+    def test_missing_transcript_ends_with_one_line(self):
+        """Report a file that cannot be read without a traceback."""
+        import read_session
+        with tempfile.TemporaryDirectory() as folder, patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            path = Path(folder) / "gone.jsonl"
+            with patch("sys.argv", ["read_session.py", str(path)]):
+                self.assertEqual(read_session.main(), 1)
+        self.assertEqual(stderr.getvalue(), f"Error: cannot read {path}: No such file or directory\n")
 
 
 # ── Codex session parser ─────────────────────────────────────────────────

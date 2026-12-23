@@ -3,7 +3,7 @@
 # threads: peritia-awesome-skills-org-survey-20261101
 --- a/scripts/recall.py
 +++ b/scripts/recall.py
-@@ -2,18 +2,22 @@
+@@ -2,29 +2,43 @@
  """Search past Claude Code and Codex sessions using FTS5 full-text search."""
  
  import argparse
@@ -29,7 +29,19 @@
  
  SCRIPT_DIR = Path(__file__).resolve().parent
  if str(SCRIPT_DIR) not in sys.path:
-@@ -25,6 +29,9 @@
+     sys.path.insert(0, str(SCRIPT_DIR))
+ 
+-from recall_common import extract_claude_content, extract_text, is_noise
++from recall_common import (
++    entry_payload,
++    extract_claude_content,
++    extract_text,
++    is_noise,
++    parse_entry,
++    text_field,
++)
+ 
+ SKILL_NAME = "memex"
  SKILL_OWNER = "awesome-skills"
  SKILL_VERSION = "0.4.0"
  SCHEMA_VERSION = 1
@@ -39,7 +51,15 @@
  
  CLAUDE_DIR = Path.home() / ".claude"
  CODEX_DIR = Path.home() / ".codex"
-@@ -46,8 +53,10 @@
+@@ -37,6 +51,7 @@
+ CANDIDATE_OVERFETCH_FACTOR = 3  # fetch N× limit to allow recency re-ranking
+ RECENCY_WEIGHT = 0.2            # blended rank = bm25 * (1 + weight * boost)
+ RECENCY_HALF_LIFE_DAYS = 30     # exponential decay half-life
++MAX_TIMESTAMP_MS = 253402214400000  # 9999-12-31, the last day that a date can show
+ LN2 = 0.693147                  # math.log(2), used in decay formula
+ 
+ SearchResult = namedtuple('SearchResult', [
+@@ -46,8 +61,10 @@
  
  
  def create_schema(conn):
@@ -50,7 +70,7 @@
      conn.execute("""
          CREATE TABLE IF NOT EXISTS sessions (
              session_id TEXT PRIMARY KEY,
-@@ -88,41 +97,37 @@
+@@ -88,41 +105,37 @@
              value TEXT
          )
      """)
@@ -105,7 +125,7 @@
      # Ensure metadata table exists for databases created before it was added
      try:
          conn.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
-@@ -143,17 +148,21 @@
+@@ -143,17 +156,21 @@
  
  def detect_commit_sha():
      """Best-effort git commit detection for local/source installs."""
@@ -129,7 +149,7 @@
              continue
      return "unknown"
  
-@@ -202,46 +211,170 @@
+@@ -202,46 +219,165 @@
      print(f"db: {payload['db_path']}")
  
  
@@ -210,39 +230,32 @@
 +
  def migrate_db_location():
 -    """Move DB from legacy locations to current DB_PATH."""
-+    """Stop startup if a legacy database cannot be moved safely, and keep one that stays behind private."""
++    """Make every legacy database private, then stop startup if one cannot be moved safely."""
      legacy_paths = [
          CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
          Path.home() / ".recall.db",     # v0.3-v0.4 location
      ]
++    # This comes first so that no later failure can leave old transcripts readable by other users.
++    found = [path for path in legacy_paths if _secure_db_files(path, missing_ok=True)]
++    # Moving a symbolic link removes only the link, so its target has to be named as well.
++    targets = [Path(os.path.realpath(path)) for path in found if path.is_symlink()]
 +    if not DB_PATH.exists():
-+        try:
-+            _migrate_first_legacy_db(legacy_paths)
-+        except StartupError as exc:
-+            # A failed move leaves the legacy file, which must be private all the same; report the cause first.
-+            try:
-+                _secure_leftover_dbs(legacy_paths)
-+            except StartupError as leftover:
-+                raise StartupError(f"{exc}\n{leftover}") from exc
-+            raise
-+    _secure_leftover_dbs(legacy_paths)
++        _migrate_first_legacy_db(legacy_paths)
++    _report_leftover_dbs(dict.fromkeys(found + targets))
 +
 +
-+def _secure_leftover_dbs(legacy_paths):
-+    """Restrict legacy databases, and tell the user about one that the current database replaced."""
-+    for old_path in legacy_paths:
++def _report_leftover_dbs(paths):
++    """Tell the user about each old database that remains beside the current one."""
++    for old_path in paths:
 +        try:
 +            if old_path.samefile(DB_PATH):
 +                continue
-+            replaced = True
 +        except FileNotFoundError:
-+            # Without a current database the legacy one is still in use; without a legacy one, sidecars can remain.
-+            replaced = False
++            continue
 +        except OSError as exc:
-+            raise StartupError(f"Error: cannot secure database {old_path}: {exc}") from exc
-+        if _secure_db_files(old_path, missing_ok=True) and replaced:
-+            print(f"Notice: {old_path} is an old index that memex no longer reads. "
-+                  "Delete it once no older version uses it.", file=sys.stderr)
++            raise StartupError(f"Error: cannot check database {old_path}: {exc}") from exc
++        print(f"Notice: {old_path} is an old index that memex no longer reads. It still holds old transcripts. "
++              "Delete it once no older version uses it.", file=sys.stderr)
 +
 +
 +def _migrate_first_legacy_db(legacy_paths):
@@ -266,8 +279,10 @@
 +
 +
 +def _secure_db_files(path, missing_ok=False):
-+    """Restrict a database and any existing WAL sidecars; return False if a database that may be missing is."""
++    """Restrict a database and any sidecars; return False if a database that may be missing is."""
 +    found = True
++    # SQLite keeps the sidecars of a symbolic link beside its target.
++    names = dict.fromkeys((str(path), os.path.realpath(path)))
 +    try:
          try:
 -            os.link(str(old_path), str(DB_PATH))
@@ -283,12 +298,12 @@
 +            if not missing_ok:
 +                raise
 +            found = False
-+        for suffix in ("-wal", "-shm"):
++        for sidecar in [name + suffix for name in names for suffix in ("-wal", "-shm", "-journal")]:
              try:
 -                old_path.rename(DB_PATH)
 -            except OSError as e:
 -                print(f"Warning: could not migrate {old_path} to {DB_PATH}: {e}", file=sys.stderr)
-+                os.chmod(str(path) + suffix, 0o600)
++                os.chmod(sidecar, 0o600)
 +            except FileNotFoundError:
                  continue
 -        # Clean up residual WAL/SHM files.
@@ -328,7 +343,7 @@
  
  
  CJK_CHAR_CLASS = (
-@@ -258,6 +391,8 @@
+@@ -258,6 +394,8 @@
  CJK_SEGMENT_RE = re.compile(rf"[{CJK_CHAR_CLASS}]+")
  FTS_SPECIAL_QUERY_RE = re.compile(r'["*():]|(^|\s)(AND|OR|NOT)(\s|$)', re.IGNORECASE)
  CLAUDE_SUBAGENT_RE = re.compile(r"/([^/]+)/subagents/agent-[^/]+\.jsonl$")
@@ -337,7 +352,15 @@
  CLAUDE_PROJECT_DIR_RE = re.compile(r"/\.claude/projects/(-[^/]+)")
  LIKE_ESCAPE = "\\"
  # Characters that are FTS5 operators and need quoting when used literally
-@@ -284,6 +419,11 @@
+@@ -277,13 +415,18 @@
+     if path is None:
+         return ""
+     value = str(path).strip()
+-    if not value:
++    if not value or "\0" in value:
+         return ""
+     expanded = os.path.expanduser(value)
+     resolved = os.path.realpath(expanded)
      return os.path.normpath(resolved)
  
  
@@ -349,7 +372,7 @@
  def build_resume_command(source, project, session_id):
      """Build a source-appropriate resume command for a session."""
      if not session_id:
-@@ -345,6 +485,7 @@
+@@ -345,6 +488,7 @@
      """Convert a SearchResult to a serializable dict."""
      session_id, source, file_path, project, slug, timestamp, excerpt, rank, summary = row
      parent_sid = subagent_parent_session_id(file_path)
@@ -357,7 +380,34 @@
      summary_value = truncate_summary(summary or "", summary_len) if include_summary else ""
      return {
          "session_id": session_id,
-@@ -418,9 +559,20 @@
+@@ -365,17 +509,17 @@
+ 
+ def parse_iso_timestamp(ts_str):
+     """Parse ISO 8601 timestamp string to epoch milliseconds."""
+-    if not ts_str or not isinstance(ts_str, str):
+-        if isinstance(ts_str, (int, float)):
+-            return int(ts_str)
+-        return None
+     try:
+-        # Handle "2026-03-03T00:26:57.352Z" format
+-        ts_str = ts_str.replace("Z", "+00:00")
+-        dt = datetime.fromisoformat(ts_str)
+-        return int(dt.timestamp() * 1000)
+-    except (ValueError, TypeError):
++        if isinstance(ts_str, (int, float)):
++            timestamp = int(ts_str)
++        elif isinstance(ts_str, str):
++            # Handle "2026-03-03T00:26:57.352Z" format
++            timestamp = int(datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp() * 1000)
++        else:
++            return None
++    except (ValueError, OverflowError, OSError):
+         return None
++    return timestamp if 0 <= timestamp <= MAX_TIMESTAMP_MS else None
+ 
+ 
+ def contains_cjk(text):
+@@ -418,9 +562,20 @@
      return clean[:max_len] + ("..." if len(clean) > max_len else "")
  
  
@@ -379,7 +429,7 @@
  
  
  def _collect_visible_rows(fetch_rows, build_result, limit, offset, file_path_index=2):
-@@ -437,7 +589,7 @@
+@@ -437,7 +592,7 @@
  
          for row in rows:
              file_path = row[file_path_index]
@@ -388,7 +438,7 @@
                  visible.append(build_result(row))
  
          raw_offset += len(rows)
-@@ -533,22 +685,44 @@
+@@ -533,22 +688,44 @@
      return " ".join(safe_tokens)
  
  
@@ -445,7 +495,34 @@
      project = None
      slug = None
      earliest_ts = None
-@@ -584,29 +758,10 @@
+@@ -561,22 +738,21 @@
+                 line = line.strip()
+                 if not line:
+                     continue
+-                try:
+-                    entry = json.loads(line)
+-                except json.JSONDecodeError:
++                entry = parse_entry(line)
++                if entry is None:
+                     continue
+ 
+                 etype = entry.get("type", "")
+ 
+                 # Extract cwd from any entry
+                 if not project:
+-                    cwd = entry.get("cwd", "")
++                    cwd = text_field(entry, "cwd")
+                     if cwd:
+                         project = normalize_project_path(cwd)
+ 
+                 # Extract slug from any entry
+                 if not slug:
+-                    slug = entry.get("slug", "") or entry.get("leafName", "")
++                    slug = text_field(entry, "slug") or text_field(entry, "leafName")
+ 
+                 # Parse timestamp
+                 ts_raw = entry.get("timestamp")
+@@ -584,29 +760,10 @@
                  if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                      earliest_ts = ts_ms
  
@@ -466,19 +543,19 @@
 -
 -                text = extract_text(content)
 -                if not text:
--                    continue
--
--                # Filter noise (same as Codex parser)
--                if is_noise(text):
 +                message = _claude_message(entry, etype)
 +                if message is None:
                      continue
+-
+-                # Filter noise (same as Codex parser)
+-                if is_noise(text):
+-                    continue
 -
 +                role, text = message
                  messages.append((role, text))
  
                  # Capture first meaningful user message as summary
-@@ -616,6 +771,16 @@
+@@ -616,6 +773,16 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -495,7 +572,7 @@
  
      if not slug:
          slug = session_id[:12]
-@@ -645,31 +810,64 @@
+@@ -645,40 +812,72 @@
  
  # — Codex session parser ———————————————————————————————————————————————————
  
@@ -514,18 +591,18 @@
 +
 +    # Current format: {type: "session_meta", payload: {id, cwd, ...}}
 +    if etype == "session_meta":
-+        payload = entry.get("payload", {})
-+        entry_id = payload.get("id", "")
++        payload = entry_payload(entry)
++        entry_id = text_field(payload, "id")
 +        if entry_id and session_id.startswith("rollout-"):
 +            session_id = entry_id
 +        if not project:
-+            project = normalize_project_path(payload.get("cwd", ""))
++            project = normalize_project_path(text_field(payload, "cwd"))
 +        return session_id, project, None, None
 +
 +    # Current format: {type: "response_item", payload: {role, content, ...}}
 +    # Legacy format: {role, content, ...} (no type or type="message")
 +    if etype == "response_item":
-+        payload = entry.get("payload", {})
++        payload = entry_payload(entry)
 +        role = payload.get("role", "")
 +        content = payload.get("content", "")
 +    elif etype in ("event_msg", "turn_context"):
@@ -533,7 +610,7 @@
 +    else:
 +        # Legacy format — session metadata in first entry
 +        if not project and "id" in entry and "instructions" in entry:
-+            entry_id = entry.get("id", "")
++            entry_id = text_field(entry, "id")
 +            if entry_id and session_id.startswith("rollout-"):
 +                session_id = entry_id
 +            return session_id, project, None, None
@@ -551,7 +628,7 @@
 +    """Extract the working directory from legacy environment context blocks."""
 +    for block in content:
 +        if isinstance(block, dict):
-+            text = block.get("text", "")
++            text = text_field(block, "text")
 +            if "Current working directory:" in text:
 +                cwd_match = re.search(r"Current working directory:\s*(.+)", text)
 +                if cwd_match:
@@ -580,7 +657,18 @@
      try:
          with open(path, "r", encoding="utf-8", errors="replace") as f:
              for line in f:
-@@ -692,48 +890,7 @@
+                 line = line.strip()
+                 if not line:
+                     continue
+-                try:
+-                    entry = json.loads(line)
+-                except json.JSONDecodeError:
++                entry = parse_entry(line)
++                if entry is None:
+                     continue
+ 
+                 # Skip state snapshots (legacy format)
+@@ -692,48 +891,7 @@
                      if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
                          earliest_ts = ts_ms
  
@@ -630,7 +718,7 @@
  
                  # Only index user and assistant messages (skip developer/system)
                  if role not in ("user", "assistant"):
-@@ -756,6 +913,31 @@
+@@ -756,6 +914,31 @@
      except (OSError, PermissionError) as e:
          print(f"Warning: skipping {path}: {e}", file=sys.stderr)
          return None
@@ -662,7 +750,7 @@
  
      if not slug:
          short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
-@@ -775,24 +957,11 @@
+@@ -775,24 +958,11 @@
      return metadata, messages
  
  
@@ -692,7 +780,7 @@
  
  
  _PRUNE_INTERVAL_SECONDS = 3600  # rate-limit orphan pruning to once per hour
-@@ -828,14 +997,9 @@
+@@ -828,14 +998,9 @@
      Always performs a full scan.  Callers that want rate-limiting (e.g.
      ``index_sessions``) should check ``_should_skip_prune`` beforehand.
      """
@@ -710,7 +798,7 @@
  
      _record_prune_timestamp(conn)
      return len(to_delete)
-@@ -843,14 +1007,19 @@
+@@ -843,14 +1008,19 @@
  
  # — Indexing ———————————————————————————————————————————————————————————————
  
@@ -734,7 +822,7 @@
  
      # Load existing directory checkpoints
      dir_mtimes = {}
-@@ -867,10 +1036,11 @@
+@@ -867,10 +1037,11 @@
  
      files = []
      updated_dirs = []
@@ -748,7 +836,7 @@
              continue
  
          # Skip directory if mtime unchanged (no files added/removed)
-@@ -893,17 +1063,15 @@
+@@ -893,17 +1064,15 @@
      return files
  
  
@@ -773,7 +861,7 @@
          conn.execute("DELETE FROM dir_checkpoints")
  
      orphaned = 0
-@@ -911,23 +1079,24 @@
+@@ -911,23 +1080,24 @@
          orphaned = prune_orphan_sessions(conn)
  
      # Get existing mtimes keyed by file_path (stable across session_id changes)
@@ -811,12 +899,12 @@
              if file_path not in collected_paths:
                  try:
                      current_mtime = os.path.getmtime(file_path)
-@@ -935,15 +1104,59 @@
+@@ -935,15 +1105,59 @@
                      continue
                  if current_mtime != stored_mtime:
                      sources.append((file_path, src))
 +    return orphaned, existing, sources, unread
- 
++
 +
 +def _read_index_file(conn, fpath, source):
 +    """Retry unindexed files even when their directory mtime stays unchanged."""
@@ -838,7 +926,7 @@
 +    if not conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone():
 +        return session_id
 +    return f"{session_id}/{hashlib.sha256(os.fsencode(file_path)).hexdigest()[:16]}"
-+
+ 
 +
 +def _insert_transcript(conn, mtime, metadata, messages):
 +    """Add one transcript under its own row, so that its project, path and messages stay together."""
@@ -873,7 +961,7 @@
              continue
  
          if (
-@@ -955,45 +1168,50 @@
+@@ -955,45 +1169,50 @@
              skipped += 1
              continue
  
@@ -954,7 +1042,7 @@
  
      # Merge all FTS5 segments into one and restore automerge
      if indexed > 0:
-@@ -1009,47 +1227,46 @@
+@@ -1009,47 +1228,46 @@
  
  # — Search —————————————————————————————————————————————————————————————————
  
@@ -981,6 +1069,12 @@
 -
 -        def fetch_rows(batch_limit, batch_offset):
 -            return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
+-
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
+-        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +        def fetch_sessions(batch_limit, batch_offset):
 +            """Return sessions in recency order without filtering message text."""
 +            return conn.execute("""
@@ -994,12 +1088,6 @@
 +
 +        return _collect_visible_rows(fetch_sessions, _list_result, limit, offset)
  
--        def build_result(row):
--            sid, src, fpath, proj, slug, ts, summ = row
--            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
--
--        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
--
 -    # Query-filtered list mode: match text, then sort by recency.
      safe_query = sanitize_fts_query(query)
 -    query_sql = "SELECT s.session_id, s.source, s.file_path, s.project, s.slug, s.timestamp, s.summary FROM sessions s WHERE "
@@ -1007,12 +1095,12 @@
 -        query_sql += " AND ".join(conds) + " AND "
 -    query_sql += "s.session_id IN (SELECT session_id FROM messages WHERE messages MATCH ?) "
 -    query_sql += "ORDER BY s.timestamp DESC, s.session_id DESC LIMIT ? OFFSET ?"
--
+ 
 -    try:
 -        def fetch_rows(batch_limit, batch_offset):
 -            query_params = params + [safe_query, batch_limit, batch_offset]
 -            return conn.execute(query_sql, query_params).fetchall()
- 
+-
 -        def build_result(row):
 -            sid, src, fpath, proj, slug, ts, summ = row
 -            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
@@ -1034,7 +1122,7 @@
      except sqlite3.OperationalError as e:
          print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
          return search_like_fallback(
-@@ -1069,55 +1286,57 @@
+@@ -1069,55 +1287,57 @@
              source=source,
              limit=limit,
              include_subagents=include_subagents,
@@ -1121,7 +1209,7 @@
  
      results = []
      now_ms = time.time() * 1000
-@@ -1136,50 +1355,22 @@
+@@ -1136,50 +1356,22 @@
          blended_rank = -RECENCY_WEIGHT * recency_boost
          results.append(SearchResult(session_id, src, file_path, project_value, slug, timestamp, excerpt, blended_rank, summary or ""))
  
@@ -1176,7 +1264,7 @@
      results = []
      now_ms = time.time() * 1000
      for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
-@@ -1196,25 +1387,13 @@
+@@ -1196,25 +1388,13 @@
      return _filter_deleted(results)[offset:offset + limit]
  
  
@@ -1205,7 +1293,7 @@
  
      # Over-fetch candidates so recency re-ranking can surface recent results
      # that pure BM25 might have ranked just outside the cutoff.
-@@ -1223,41 +1402,30 @@
+@@ -1223,41 +1403,30 @@
  
      # First find best-ranking session_ids.
      # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
@@ -1263,7 +1351,7 @@
      ).fetchall()
      meta_map = {row[0]: row[1:] for row in meta_rows}
  
-@@ -1269,7 +1437,7 @@
+@@ -1269,7 +1438,7 @@
          if not meta:
              continue
          file_path = meta[1]
@@ -1272,7 +1360,7 @@
              continue
  
          # Apply recency bias: blend BM25 score with a time-decay boost.
-@@ -1288,6 +1456,35 @@
+@@ -1288,6 +1457,35 @@
      # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
      candidates.sort(key=lambda c: c[2])
      page = candidates[offset:offset + limit]
@@ -1308,7 +1396,7 @@
  
      # Second pass: fetch snippets only for the final result page.
      results = []
-@@ -1356,35 +1553,16 @@
+@@ -1356,35 +1554,16 @@
      return suggestions
  
  
@@ -1351,7 +1439,7 @@
      db_exists = DB_PATH.exists()
      db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
      wal_path = Path(str(DB_PATH) + "-wal")
-@@ -1412,6 +1590,35 @@
+@@ -1412,6 +1591,35 @@
          warnings.append("Neither Claude nor Codex session directory exists.")
      if total_sessions == 0:
          warnings.append("Index is empty. Run a search/list once to trigger indexing.")
@@ -1387,7 +1475,7 @@
  
      payload = {
          "name": SKILL_NAME,
-@@ -1523,7 +1730,8 @@
+@@ -1523,7 +1731,8 @@
              print(f"  - {suggestion}")
  
  
@@ -1397,7 +1485,7 @@
      parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
      parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
      parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
-@@ -1551,70 +1759,94 @@
+@@ -1551,70 +1760,94 @@
      if args.fix and not args.doctor:
          parser.error("--fix requires --doctor")
      if args.version:
@@ -1545,7 +1633,7 @@
                  conn,
                  project=args.project,
                  days=args.days,
-@@ -1624,44 +1856,19 @@
+@@ -1624,44 +1857,19 @@
                  include_subagents=inc_sub,
                  offset=args.offset,
              )
@@ -1601,7 +1689,7 @@
          if args.json:
              payload = {
                  "mode": "list" if args.list else "search",
-@@ -1682,53 +1889,76 @@
+@@ -1682,53 +1890,79 @@
                      "summary_len": args.summary_len,
                      "summary_enabled": show_summary,
                  },
@@ -1709,11 +1797,14 @@
 +
 +
 +def cli():
-+    """Run main and return 1 when the database cannot be migrated or secured."""
++    """Run main and return 1 when the database cannot be migrated, secured, read or updated."""
 +    try:
 +        main()
 +    except StartupError as exc:
 +        print(exc, file=sys.stderr)
++        return 1
++    except sqlite3.Error as exc:
++        print(f"Error: cannot read or update the index {DB_PATH}: {exc}", file=sys.stderr)
 +        return 1
 +    return 0
  

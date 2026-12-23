@@ -2338,6 +2338,36 @@ class AdoptionTests(unittest.TestCase):
         document.write_text('run.py is required.', encoding='utf-8')
         self.assertTrue(adopt.names_file(document, 'scripts/run.py'))
 
+    def test_names_file_reads_through_emphasis(self):
+        """Emphasis marks around a name are no part of it, but underscores inside a name are."""
+        document = self.root / 'SKILL.md'
+        for text, rel, expected in (('Run _scripts/run.py_ first.', 'scripts/run.py', True),
+                                    ('Run __scripts/run.py__ first.', 'scripts/run.py', True),
+                                    ('Run _python scripts/run.py_ first.', 'scripts/run.py', True),
+                                    ('Import __init__.py first.', 'scripts/__init__.py', True),
+                                    ('Run _scripts/other.py_ first.', 'scripts/run.py', False)):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, rel), expected)
+
+    def test_refused_file_named_by_another_kept_document_refuses_the_skill(self):
+        """A dead reference is as bad in a reference document as in SKILL.md, unless its document goes as well."""
+        skill = self.root / 'skill'
+        texts = {'SKILL.md': 'Read the guide.', 'ORIGIN.md': 'changes: reference/bad.md (MD032)',
+                 'reference/bad.md': 'This is bad.md.', 'reference/worse.md': 'See [bad](bad.md).'}
+        for message, extra, expected in (('markdown: MD018 in reference/bad.md; MD018 in reference/worse.md', '', True),
+                                         ('markdown: MD018 in reference/bad.md', '', False),
+                                         ('markdown: MD018 in reference/worse.md', '', True),
+                                         ('markdown: MD018 in reference/worse.md', 'See worse.md.', False)):
+            with self.subTest(message=message, extra=extra):
+                shutil.rmtree(skill, ignore_errors=True)
+                for rel, text in {**texts, 'docs/guide.md': extra}.items():
+                    (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (skill / rel).write_text(text, encoding='utf-8')
+                dropped = {}
+                self.assertEqual(adopt.drop_gate_refused(skill, message, dropped), expected)
+                self.assertEqual((skill / 'reference/bad.md').exists(), 'reference/bad.md' not in dropped)
+
     def test_refused_script_at_long_path_refuses_the_skill(self):
         """Refuse the skill without dropping the script named by its full path."""
         with patch.object(adopt, 'drop_file', wraps=adopt.drop_file) as drop:
