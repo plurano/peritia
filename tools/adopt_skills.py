@@ -694,36 +694,16 @@ WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*', re.IGNORECASE)
 MARKDOWN = MarkdownIt('commonmark', {'maxNesting': 100}).disable('text_join')
 
 
-class LinkTargets:
-    """Resolve a document's links as a reader follows them, and record the skill's files they lead to."""
-
-    def __init__(self, document: Path, skill: Path) -> None:
-        self.folder, self.skill = document.parent, skill
-        self.files: set[str] = set()
-
-    def file(self, target: str) -> str:
-        """Name the existing file of the skill that the link leads to, or nothing."""
-        local = urllib.parse.unquote(re.split('[?#]', target.strip(), maxsplit=1)[0]).replace('\\', '/')
-        resolved = Path(os.path.normpath(self.folder / local))
-        if not resolved.is_relative_to(self.skill) or not os.path.isfile(resolved):
-            return ''
-        rel = resolved.relative_to(self.skill).as_posix()
-        self.files.add(rel)
-        return rel
-
-
 class HtmlSource(HTMLParser):
     """Collect HTML as a reader sees it: entities decoded everywhere, percent escapes only in URI attributes."""
 
-    def __init__(self, links: LinkTargets) -> None:
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.links = links
         self.parts: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Keep attribute values other than known links, and the tag as written unless it holds such a link."""
-        local = [(name, value) for name, value in attrs if value and not WEB_ADDRESS.match(value.strip())
-                 and not (name in ('href', 'src') and self.links.file(value))]
+        """Keep local attribute values, and the tag as written unless it holds a web address."""
+        local = [(name, value) for name, value in attrs if value and not WEB_ADDRESS.match(value.strip())]
         if len(local) == sum(bool(value) for _, value in attrs):
             self.parts.append(self.get_starttag_text() or '')  # A placeholder such as <scripts/run.py> parses as a tag.
         self.parts.extend(f' "{urllib.parse.unquote(value) if name in ("href", "src") else value}" '
@@ -744,9 +724,9 @@ class HtmlSource(HTMLParser):
     handle_decl = handle_pi = unknown_decl = handle_comment
 
 
-def html_source(text: str, links: LinkTargets) -> str:
-    """Decode raw HTML without the known links in its attributes."""
-    parser = HtmlSource(links)
+def html_source(text: str) -> str:
+    """Decode raw HTML without its web addresses in attributes."""
+    parser = HtmlSource()
     parser.feed(text)
     parser.close()
     return ''.join(parser.parts)
@@ -755,40 +735,28 @@ def html_source(text: str, links: LinkTargets) -> str:
 EMPHASIS = {'em_open', 'em_close', 'strong_open', 'strong_close'}
 
 
-def is_link_label(label: str, target: str) -> bool:
-    """Whether a link's text is only its target's name, so that it names no other file."""
-    return len(label.split()) == 1 and text_names_file(label, target)
-
-
-def inline_source(tokens: list[Token], links: LinkTargets, emphasis: bool) -> str:
-    """Rebuild inline Markdown without its known links and images, and with or without its emphasis marks."""
+def inline_source(tokens: list[Token], emphasis: bool) -> str:
+    """Rebuild inline Markdown without its web links and images, and with or without its emphasis marks."""
     parts: list[str] = []
-    opened: tuple[int, str] | None = None  # Where the text of a known link starts, and the file it leads to.
     in_web_link = False
     for token in tokens:
         if token.type == 'link_close':
             in_web_link = False
-            if opened and is_link_label(''.join(parts[opened[0]:]), opened[1]):
-                del parts[opened[0]:]
-            opened = None
             continue  # An autolink's closing token carries markup that is not part of the text.
         if in_web_link:
             continue
         if token.type in ('link_open', 'image'):
             target = str(token.attrGet('href') or token.attrGet('src') or '')
-            is_web, file = WEB_ADDRESS.match(target) is not None, links.file(target)
-            title = token.attrGet('title') or ''
-            parts.append(' ' if is_web else f' "{title}" ' if file else f' ({urllib.parse.unquote(target)} "{title}") ')
-            if token.type == 'link_open':
-                in_web_link, opened = is_web, (len(parts), file) if file else None
-            elif not is_web and not (file and is_link_label(token.content, file)):
-                parts.append(token.content)
+            is_web = WEB_ADDRESS.match(target) is not None
+            in_web_link = is_web and token.type == 'link_open'
+            parts.append(' ' if is_web else f' ({urllib.parse.unquote(target)} "{token.attrGet("title") or ""}") ')
+            parts.append('' if is_web else token.content)
         elif token.type in ('softbreak', 'hardbreak'):
             parts.append('\n')
         elif token.type == 'code_inline':
             parts.append(f'`{token.content}`')
         elif token.type == 'html_inline':
-            parts.append(html_source(token.content, links))
+            parts.append(html_source(token.content))
         elif token.type == 'text_special' and token.info == 'escape':
             parts.append(token.markup)
         elif emphasis or token.type not in EMPHASIS:
@@ -796,34 +764,32 @@ def inline_source(tokens: list[Token], links: LinkTargets, emphasis: bool) -> st
     return ''.join(parts)
 
 
-def without_known_links(text: str, links: LinkTargets, emphasis: bool = True) -> str:
-    """Keep the text, code and unresolved links of a Markdown document, but no link to a known place."""
+def without_web_links(text: str, emphasis: bool = True) -> str:
+    """Keep the text, code and local links of a Markdown document, but no link to the web."""
     env: dict = {}
     parts: list[str] = []
     for token in MARKDOWN.parse(text, env):
         if token.type == 'inline':
-            parts.append(inline_source(token.children or [], links, emphasis))
+            parts.append(inline_source(token.children or [], emphasis))
         elif token.type == 'html_block':
-            parts.append(html_source(token.content, links))
+            parts.append(html_source(token.content))
         else:
             parts.append(f'{token.info} {token.content}')
     parts.extend(urllib.parse.unquote(link['href']) for link in env.get('references', {}).values()
-                 if not WEB_ADDRESS.match(link['href']) and not links.file(link['href']))
+                 if not WEB_ADDRESS.match(link['href']))
     return WEB_ADDRESS.sub(' ', '\n'.join(parts))
 
 
-def names_file(document: Path, rel: str, skill: Path | None = None) -> bool:
-    """Whether the document names the skill's file; a link to the web or to another existing file does not.
+def names_file(document: Path, rel: str) -> bool:
+    """Whether the document names its own copy of the file, which a link to the web does not.
 
-    A document without a given skill folder lies at the top of its skill, as SKILL.md does.
+    A link to another file whose path ends the same way counts too. That refuses a skill that could be adopted, which the
+    report shows. Ruling such links out could miss a name and drop a file that the skill needs.
     """
-    links = LinkTargets(document, skill or document.parent)
     text = document.read_text(encoding='utf-8', errors='replace')
     # Emphasis marks can be part of a name, as in __init__.py, or surround one, as in _scripts/run.py_.
-    readings = [without_known_links(text, links), without_known_links(text, links, emphasis=False)]
-    if rel in links.files:
-        return True
-    if not links.files and '://' not in html.unescape(text):
+    readings = [without_web_links(text), without_web_links(text, emphasis=False)]
+    if '://' not in html.unescape(text):
         readings.append(text)
     return any(text_names_file(reading, rel) for reading in readings)
 
@@ -898,7 +864,7 @@ def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> boo
             return False
         if not (skill / rel).is_file():
             return False
-        if any(names_file(document, rel, skill) for document in kept):
+        if any(names_file(document, rel) for document in kept):
             return False
         drop_file(skill, rel)
         dropped[rel] = rules.strip()
@@ -1210,11 +1176,8 @@ def write_index(root: Path, adopted_map: dict[str, dict] | None = None,
     return True
 
 
-def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
-    """Read the skill at the census pin, up to MAX_BYTES, whether or not the working tree holds it."""
-    if not pin or not checkout.is_dir():
-        return ''
-    spec = f'{pin}:{path}'
+def read_blob_text(checkout: Path, spec: str) -> str:
+    """Read the start of a blob of up to MAX_BYTES from the checkout's history, or nothing if it is not there."""
     try:
         size = int(git(checkout, 'cat-file', '-s', spec).decode('utf-8').strip())
         if size < 0 or size > MAX_BYTES:
@@ -1223,6 +1186,13 @@ def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
         return data.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')[:overlap.MAX_SKILL_CHARS]
     except (Refused, OSError, ValueError, subprocess.SubprocessError):
         return ''
+
+
+def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
+    """Read the skill at the census pin, up to MAX_BYTES, whether or not the working tree holds it."""
+    if not pin or not checkout.is_dir():
+        return ''
+    return read_blob_text(checkout, f'{pin}:{path}')
 
 
 def _adopted_member_text(skills_dir: Path, source: str, path: str) -> str:

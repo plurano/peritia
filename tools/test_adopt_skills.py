@@ -2349,42 +2349,33 @@ class AdoptionTests(unittest.TestCase):
                 document.write_text(text, encoding='utf-8')
                 self.assertEqual(adopt.names_file(document, rel), expected)
 
-    def test_names_file_resolves_links_from_the_document(self):
-        """A link names the file it opens, or if it opens none, each file whose path ends the same way."""
-        skill = self.root / 'skill'
-        for rel in ('scripts/tool.py', 'docs/scripts/tool.py', 'docs/notes.md'):
-            (skill / rel).parent.mkdir(parents=True, exist_ok=True)
-            (skill / rel).write_text('text', encoding='utf-8')
-        document = skill / 'docs/guide.md'
-        for text, root, nested in (('[tool](scripts/tool.py)', False, True),
-                                   ('[scripts/tool.py](scripts/tool.py#usage)', False, True),
-                                   ('[`tool.py`](./scripts/tool%2Epy)', False, True),
-                                   ('![tool.py](scripts/tool.py)', False, True),
-                                   ('[tool][t]\n\n[t]: scripts/tool.py', False, True),
-                                   ('<a href="scripts/tool.py">tool</a>', False, True),
-                                   ('[tool](../scripts/tool.py)', True, False),
-                                   ('<img src="../scripts/tool.py">', True, False),
-                                   ('[tool](scripts/tool.py) or `python3 scripts/tool.py`', True, True),
-                                   ('[run scripts/tool.py](notes.md)', True, True),
-                                   ('[scripts/tool.py](notes.md)', True, True),
-                                   ('[tool](/scripts/tool.py)', True, True),
-                                   ('[tool](missing/scripts/tool.py)', True, False)):
-            for web in ('', '\n\nhttps://example.org/x'):
-                with self.subTest(text=text, web=web):
-                    document.write_text(text + web, encoding='utf-8')
-                    self.assertEqual((adopt.names_file(document, 'scripts/tool.py', skill),
-                                      adopt.names_file(document, 'docs/scripts/tool.py', skill)), (root, nested))
+    def test_name_beside_a_removed_link_or_image_refuses_the_skill(self):
+        """A name that starts where a link or an image ends still names the refused file."""
+        for text in ('Required<img src="assets/icon.png">scripts/tool.py',
+                     '<div>\nRequired<img src="assets/icon.png">scripts/tool.py\n</div>',
+                     'Required![icon](assets/icon.png)scripts/tool.py',
+                     'Required[icon](assets/icon.png)scripts/tool.py',
+                     '<a href="assets/icon.png">scripts/tool.py</a>'):
+            with self.subTest(text=text):
+                self.assert_refused_without_a_drop({'SKILL.md': text, 'assets/icon.png': 'icon', 'scripts/tool.py': '#'},
+                                                   'scripts/tool.py')
 
-    def test_refused_file_is_dropped_if_a_document_links_its_namesake(self):
-        """A document that links the file beside it does not name the refused file with the same path ending."""
+    def test_link_to_a_namesake_refuses_the_skill(self):
+        """A link to a file with the same path ending counts as a name, so the skill is refused with every file kept."""
+        self.assert_refused_without_a_drop(
+            {'SKILL.md': 'Read the guide.', 'docs/guide.md': 'See [notes](reference/bad.md).',
+             'reference/bad.md': '#Refused', 'docs/reference/bad.md': 'Kept.'}, 'reference/bad.md')
+
+    def assert_refused_without_a_drop(self, texts, rel):
+        """Check that a gate finding in the file refuses the skill and removes nothing."""
         skill = self.root / 'skill'
-        for rel, text in {'SKILL.md': 'Read the guide.', 'docs/guide.md': 'See [notes](reference/bad.md).',
-                          'reference/bad.md': '#Refused', 'docs/reference/bad.md': 'Kept.'}.items():
-            (skill / rel).parent.mkdir(parents=True, exist_ok=True)
-            (skill / rel).write_text(text, encoding='utf-8')
+        shutil.rmtree(skill, ignore_errors=True)
+        for name, text in texts.items():
+            (skill / name).parent.mkdir(parents=True, exist_ok=True)
+            (skill / name).write_text(text, encoding='utf-8')
         dropped = {}
-        self.assertTrue(adopt.drop_gate_refused(skill, 'markdown: MD018 in reference/bad.md', dropped))
-        self.assertEqual((dropped, (skill / 'docs/reference/bad.md').is_file()), ({'reference/bad.md': 'MD018'}, True))
+        self.assertFalse(adopt.drop_gate_refused(skill, f'markdown: MD018 in {rel}', dropped))
+        self.assertEqual((dropped, (skill / rel).is_file()), ({}, True))
 
     def test_refused_file_named_by_another_kept_document_refuses_the_skill(self):
         """A dead reference is as bad in a reference document as in SKILL.md, unless its document goes as well."""

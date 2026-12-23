@@ -916,9 +916,10 @@ class GenerationCopyTests(unittest.TestCase):
         write_skill_file(self.root, "CREDITS.md", "")
         rows = []
         for source in ("anthropics/skills", "ComposioHQ/awesome-claude-skills"):
-            write_skill_file(self.checkouts, source.replace("/", "__") + "/SKILL.md",
-                             f"---\nname: demo\ndescription: Read {source}\n---\n")
-            rows.append(dict(source=source, path="SKILL.md", skill_name="demo", blob_id=source, verdict="candidate"))
+            text = f"---\nname: demo\ndescription: Read {source}\n---\n"
+            write_skill_file(self.checkouts, source.replace("/", "__") + "/SKILL.md", text)
+            rows.append(dict(source=source, path="SKILL.md", skill_name="demo", blob_id=git_blob_id(text.encode()),
+                             verdict="candidate"))
         self.candidates = write_candidates(self.root, rows)
         self.original, self.copy = [adopt_skills.candidate_id(row) for row in rows]
 

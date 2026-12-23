@@ -7,6 +7,7 @@ import io
 import json
 import math
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -19,10 +20,12 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+import adopt_skills
 import classify
 import input_identity
 import judge_groups
 import overlap
+from git_blob import git_blob_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -279,7 +282,8 @@ def setup_copy_env(tmp, *, descriptions=None, vectors=None, judge="http://127.0.
         skill.parent.mkdir(parents=True)
         description = descriptions[len(rows)] if descriptions else blob
         skill.write_text(f"---\nname: pdf\ndescription: {description}\n---\n{blob} content\n")
-        rows.append({"source": source, "path": "pdf/SKILL.md", "skill_name": "pdf", "blob_id": blob,
+        rows.append({"source": source, "path": "pdf/SKILL.md", "skill_name": "pdf",
+                     "blob_id": git_blob_id(skill.read_bytes()),
                      "functions": function, "verdict": "candidate"})
     with candidates.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t")
@@ -392,6 +396,28 @@ class EndToEndAndResumeTests(unittest.TestCase):
                     )[0]
                     copies = {members[1]: f"copy-of:{members[0]}"} if expected else {}
                     self.assertEqual(json.loads(row["copies"]), copies)
+
+    def test_edited_checkout_does_not_change_the_judged_version(self):
+        """Judge the version that the census recorded, or stop if the checkout does not hold it."""
+        with tempfile.TemporaryDirectory() as folder:
+            paths, members, _ = setup_copy_env(Path(folder), judge="https://chat.test")
+            groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+            first, second = (checkouts / member.replace("/", "__", 1).replace(":", "/") for member in members)
+            checkout = second.parents[1]
+            adopt_skills.git(checkout, "init", "--quiet")
+            adopt_skills.git(checkout, "add", "--force", "--all")
+            second.write_text(first.read_text())
+            chat = Mock(return_value="hello")
+            run = partial(judge_groups.run, groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                          chat_fn=chat, judge_fn=Mock(return_value=8.0), k=1)
+            self.assertEqual(json.loads(run()[0]["copies"]), {})
+            records = [json.loads(line) for line in trials.read_text().splitlines()]
+            self.assertEqual({record["member"] for record in records}, set(members))
+            self.assertTrue(any("copy content" in call.args[0] for call in chat.call_args_list))
+
+            shutil.rmtree(checkout / ".git")
+            with self.assertRaisesRegex(ValueError, f"{re.escape(members[1])}: the checkout lacks the version"):
+                run()
 
     def test_description_copies_ignore_an_unusable_cache(self):
         """A missing, invalid or incomplete cache stops only a run whose vectors decide copies."""

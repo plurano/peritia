@@ -2410,6 +2410,31 @@ class TestSearchCJKFallbackIntegration(DBTestCase):
         self.assertEqual(results[0].session_id, "s1")
 
 
+    def assert_pages_match_one_long_page(self, count, limit=2):
+        """Check that short pages list the same sessions in the same order as one page that holds them all."""
+        whole = [row.session_id for row in recall.search(self.conn, "数据库", limit=count)]
+        paged = [row.session_id for offset in range(0, count + limit, limit)
+                 for row in recall.search(self.conn, "数据库", limit=limit, offset=offset)]
+        self.assertEqual(sorted(whole), sorted(f"s{i}" for i in range(count)))
+        self.assertEqual(paged, whole)
+
+    def test_pages_cover_full_text_and_substring_matches_once(self):
+        """Verify that paging over both kinds of match neither skips nor repeats a session."""
+        now_ms = int(time.time() * 1000)
+        for i, text in enumerate(("数据库 迁移", "讨论数据库迁移", "数据库 索引", "关于数据库", "数据库 备份", "修复数据库", "优化数据库")):
+            self._insert_session(f"s{i}", timestamp=now_ms - i * 86_400_000)
+            self._insert_messages(f"s{i}", [("user", text)])
+        self.assert_pages_match_one_long_page(7)
+
+    def test_pages_keep_their_order_if_recency_reorders_many_matches(self):
+        """Verify that a recent session with a weak match keeps its place on every page."""
+        now_ms = int(time.time() * 1000)
+        for i in range(20):
+            self._insert_session(f"s{i}", timestamp=now_ms - (0 if i == 19 else 400) * 86_400_000)
+            self._insert_messages(f"s{i}", [("user", "数据库 " + "填充 " * (12 if i == 19 else 10))])
+        self.assert_pages_match_one_long_page(20)
+
+
 # ── Deleted file filtering ──────────────────────────────────────────────
 
 class TestListFilterDeletedFiles(DBTestCase):

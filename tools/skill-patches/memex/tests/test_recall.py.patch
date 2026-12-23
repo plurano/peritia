@@ -1788,7 +1788,38 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms)
          self._insert_messages("s1", [("user", "カタカナ検索の話")])
-@@ -1354,6 +2416,7 @@
+@@ -1348,12 +2410,38 @@
+         self.assertEqual(results[0].session_id, "s1")
+ 
+ 
++    def assert_pages_match_one_long_page(self, count, limit=2):
++        """Check that short pages list the same sessions in the same order as one page that holds them all."""
++        whole = [row.session_id for row in recall.search(self.conn, "数据库", limit=count)]
++        paged = [row.session_id for offset in range(0, count + limit, limit)
++                 for row in recall.search(self.conn, "数据库", limit=limit, offset=offset)]
++        self.assertEqual(sorted(whole), sorted(f"s{i}" for i in range(count)))
++        self.assertEqual(paged, whole)
++
++    def test_pages_cover_full_text_and_substring_matches_once(self):
++        """Verify that paging over both kinds of match neither skips nor repeats a session."""
++        now_ms = int(time.time() * 1000)
++        for i, text in enumerate(("数据库 迁移", "讨论数据库迁移", "数据库 索引", "关于数据库", "数据库 备份", "修复数据库", "优化数据库")):
++            self._insert_session(f"s{i}", timestamp=now_ms - i * 86_400_000)
++            self._insert_messages(f"s{i}", [("user", text)])
++        self.assert_pages_match_one_long_page(7)
++
++    def test_pages_keep_their_order_if_recency_reorders_many_matches(self):
++        """Verify that a recent session with a weak match keeps its place on every page."""
++        now_ms = int(time.time() * 1000)
++        for i in range(20):
++            self._insert_session(f"s{i}", timestamp=now_ms - (0 if i == 19 else 400) * 86_400_000)
++            self._insert_messages(f"s{i}", [("user", "数据库 " + "填充 " * (12 if i == 19 else 10))])
++        self.assert_pages_match_one_long_page(20)
++
++
+ # ── Deleted file filtering ──────────────────────────────────────────────
+ 
+ class TestListFilterDeletedFiles(DBTestCase):
      """list_sessions() should exclude sessions whose source file no longer exists."""
  
      def test_list_excludes_deleted_file(self):
@@ -1796,7 +1827,7 @@
          import tempfile
          now_ms = int(time.time() * 1000)
  
-@@ -1377,6 +2440,7 @@
+@@ -1377,6 +2465,7 @@
          os.unlink(existing_path)
  
      def test_list_backfills_page_after_deleted_rows(self):
@@ -1804,7 +1835,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
          self._insert_messages("gone", [("user", "deleted session")])
-@@ -1389,6 +2453,7 @@
+@@ -1389,6 +2478,7 @@
          self.assertEqual([r.session_id for r in results], ["live1", "live2"])
  
      def test_search_backfills_page_after_deleted_rows(self):
@@ -1812,7 +1843,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("gone", timestamp=now_ms + 3000, file_path="/nonexistent/gone.jsonl")
          self._insert_messages("gone", [("user", "hello world")])
-@@ -1405,6 +2470,7 @@
+@@ -1405,6 +2495,7 @@
      """Noise-only transcripts should not create empty sessions."""
  
      def test_noise_only_file_not_indexed(self):
@@ -1820,7 +1851,7 @@
          with tempfile.TemporaryDirectory() as tmpdir:
              claude_dir = Path(tmpdir)
              session_path = claude_dir / "noise.jsonl"
-@@ -1412,7 +2478,7 @@
+@@ -1412,7 +2503,7 @@
                  json.dumps({
                      "type": "user",
                      "role": "user",
@@ -1829,7 +1860,7 @@
                      "message": {"content": "<system-reminder>noise"},
                      "timestamp": "2026-03-05T10:00:00Z",
                  }) + "\n",
-@@ -1438,22 +2504,27 @@
+@@ -1438,22 +2529,27 @@
      """sanitize_fts_query should handle unbalanced double quotes gracefully."""
  
      def test_unbalanced_opening_quote(self):
@@ -1857,7 +1888,7 @@
          # "hello world" foo" — the valid phrase should be preserved, trailing quote closed
          result = recall.sanitize_fts_query('"hello world" foo"')
          self.assertIn('"hello world"', result)
-@@ -1466,6 +2537,7 @@
+@@ -1466,6 +2562,7 @@
      """search_like_fallback should apply recency-based ranking."""
  
      def test_results_have_nonzero_rank(self):
@@ -1865,7 +1896,7 @@
          now_ms = int(time.time() * 1000)
          self._insert_session("s1", timestamp=now_ms - 1 * 86_400_000)
          self._insert_messages("s1", [("user", "special-chars-query test")])
-@@ -1486,10 +2558,12 @@
+@@ -1486,10 +2583,12 @@
      """--doctor should include a db_integrity check."""
  
      def test_integrity_check_present(self):
@@ -1878,7 +1909,7 @@
          payload = recall.build_doctor_payload(self.conn)
          self.assertTrue(payload["checks"]["db_integrity"])
  
-@@ -1500,13 +2574,15 @@
+@@ -1500,13 +2599,15 @@
      """SearchResult should support both named and positional access."""
  
      def test_named_access(self):

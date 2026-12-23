@@ -1069,12 +1069,6 @@
 -
 -        def fetch_rows(batch_limit, batch_offset):
 -            return conn.execute(sql, params + [batch_limit, batch_offset]).fetchall()
--
--        def build_result(row):
--            sid, src, fpath, proj, slug, ts, summ = row
--            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
--
--        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +        def fetch_sessions(batch_limit, batch_offset):
 +            """Return sessions in recency order without filtering message text."""
 +            return conn.execute("""
@@ -1088,6 +1082,12 @@
 +
 +        return _collect_visible_rows(fetch_sessions, _list_result, limit, offset)
  
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
+-        return _collect_visible_rows(fetch_rows, build_result, limit, offset)
+-
 -    # Query-filtered list mode: match text, then sort by recency.
      safe_query = sanitize_fts_query(query)
 -    query_sql = "SELECT s.session_id, s.source, s.file_path, s.project, s.slug, s.timestamp, s.summary FROM sessions s WHERE "
@@ -1100,10 +1100,6 @@
 -        def fetch_rows(batch_limit, batch_offset):
 -            query_params = params + [safe_query, batch_limit, batch_offset]
 -            return conn.execute(query_sql, query_params).fetchall()
--
--        def build_result(row):
--            sid, src, fpath, proj, slug, ts, summ = row
--            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
 +    def fetch_matches(batch_limit, batch_offset):
 +        """Return sessions matching the full-text query, newest first."""
 +        return conn.execute("""
@@ -1116,6 +1112,10 @@
 +            ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
 +        """, [safe_query] + params + [batch_limit, batch_offset]).fetchall()
  
+-        def build_result(row):
+-            sid, src, fpath, proj, slug, ts, summ = row
+-            return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+-
 -        results = _collect_visible_rows(fetch_rows, build_result, limit, offset)
 +    try:
 +        results = _collect_visible_rows(fetch_matches, _list_result, limit, offset)
@@ -1264,7 +1264,7 @@
      results = []
      now_ms = time.time() * 1000
      for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
-@@ -1196,25 +1388,13 @@
+@@ -1196,68 +1388,47 @@
      return _filter_deleted(results)[offset:offset + limit]
  
  
@@ -1293,7 +1293,11 @@
  
      # Over-fetch candidates so recency re-ranking can surface recent results
      # that pure BM25 might have ranked just outside the cutoff.
-@@ -1223,41 +1403,30 @@
+-    candidate_limit = (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
++    # A CJK query ranks all matches: substring matches follow them, so every page must see the same order.
++    rank_all = contains_cjk(query) and is_simple_query(query)
++    candidate_limit = -1 if rank_all else (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
+     fts_params.append(candidate_limit)
  
      # First find best-ranking session_ids.
      # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
@@ -1351,7 +1355,7 @@
      ).fetchall()
      meta_map = {row[0]: row[1:] for row in meta_rows}
  
-@@ -1269,7 +1438,7 @@
+@@ -1269,7 +1440,7 @@
          if not meta:
              continue
          file_path = meta[1]
@@ -1360,7 +1364,7 @@
              continue
  
          # Apply recency bias: blend BM25 score with a time-decay boost.
-@@ -1288,6 +1457,35 @@
+@@ -1288,6 +1459,36 @@
      # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
      candidates.sort(key=lambda c: c[2])
      page = candidates[offset:offset + limit]
@@ -1392,11 +1396,35 @@
 +            ))
 +        return []
 +
-+    page = _ranked_page(conn, ranked, offset, limit)
++    visible = _ranked_page(conn, ranked, 0, offset + limit)
++    page = visible[offset:]
  
      # Second pass: fetch snippets only for the final result page.
      results = []
-@@ -1356,35 +1554,16 @@
+@@ -1301,16 +1502,15 @@
+ 
+     # Augment sparse FTS results with CJK fallback if query contains CJK.
+     if contains_cjk(query) and is_simple_query(query) and len(results) < limit:
++        # Substring-only matches follow all FTS matches, so that every page continues the same order.
+         fallback = search_cjk_fallback(
+             conn, query, project=project, days=days, source=source,
+-            limit=limit, include_subagents=include_subagents, offset=offset,
++            limit=offset + limit, include_subagents=include_subagents,
+         )
+-        existing_ids = {r.session_id for r in results}
+-        for row in fallback:
+-            if row.session_id not in existing_ids:
+-                results.append(row)
+-        results.sort(key=lambda r: r.rank)
+-        results = results[:limit]
++        fts_ids = {session_id for session_id, _, _ in visible}
++        extra = [row for row in fallback if row.session_id not in fts_ids]
++        start = max(offset - len(visible), 0)
++        results.extend(extra[start:start + limit - len(results)])
+ 
+     return results
+ 
+@@ -1356,35 +1556,16 @@
      return suggestions
  
  
@@ -1439,7 +1467,7 @@
      db_exists = DB_PATH.exists()
      db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
      wal_path = Path(str(DB_PATH) + "-wal")
-@@ -1412,6 +1591,35 @@
+@@ -1412,6 +1593,35 @@
          warnings.append("Neither Claude nor Codex session directory exists.")
      if total_sessions == 0:
          warnings.append("Index is empty. Run a search/list once to trigger indexing.")
@@ -1475,7 +1503,7 @@
  
      payload = {
          "name": SKILL_NAME,
-@@ -1523,7 +1731,8 @@
+@@ -1523,7 +1733,8 @@
              print(f"  - {suggestion}")
  
  
@@ -1485,7 +1513,7 @@
      parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
      parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
      parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
-@@ -1551,70 +1760,94 @@
+@@ -1551,70 +1762,94 @@
      if args.fix and not args.doctor:
          parser.error("--fix requires --doctor")
      if args.version:
@@ -1633,7 +1661,7 @@
                  conn,
                  project=args.project,
                  days=args.days,
-@@ -1624,44 +1857,19 @@
+@@ -1624,44 +1859,19 @@
                  include_subagents=inc_sub,
                  offset=args.offset,
              )
@@ -1689,7 +1717,7 @@
          if args.json:
              payload = {
                  "mode": "list" if args.list else "search",
-@@ -1682,53 +1890,79 @@
+@@ -1682,53 +1892,79 @@
                      "summary_len": args.summary_len,
                      "summary_enabled": show_summary,
                  },

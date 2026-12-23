@@ -48,11 +48,13 @@ from input_identity import (
     write_tsv,
 )
 from llm_client import LLMClient, structured_request_parameters
+from overlap import MAX_SKILL_CHARS as MAX_COPY_CHARS
 from overlap import (
     Item,
     OverlapEndpoints,
+    _read_candidate_skill,
     cosine_similarity,
-    load_candidates,
+    item_from_skill,
     load_embeddings,
     load_existing_skills,
     normalize_name,
@@ -65,6 +67,7 @@ DEFAULT_K = 3
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TIMEOUT = 300.0
 MAX_SKILL_CHARS = 6000
+BLOB_ID = re.compile(r"[0-9a-f]{40}")
 ATTEMPTS = 2
 GRADER_FLAGS = re.IGNORECASE
 GRADER_VERSION = f"regex-search-v1:{GRADER_FLAGS.name}"
@@ -264,6 +267,52 @@ def load_member_functions(
     return mapping
 
 
+def _checkout_file(member: str, checkouts: Path) -> tuple[Path, Path]:
+    """Resolve a candidate's checkout and its skill file, which must lie inside."""
+    source, separator, path = member.partition(":")
+    if not separator:
+        source, path = "", member
+    root = (checkouts / source.replace("/", "__")).resolve()
+    target = (root / path).resolve()
+    if root not in target.parents and target != root:
+        raise ValueError(f"{member}: path leaves checkout")
+    return root, target
+
+
+def get_census_text(member: str, blob_id: str, checkouts: Path) -> str:
+    """Read the version of a candidate that the census recorded, even if the checkout was edited since."""
+    root, target = _checkout_file(member, checkouts)
+    if target.is_file():
+        text, current = _read_candidate_skill(target)
+        if current == blob_id:
+            return text
+    from adopt_skills import read_blob_text  # adopt_skills imports this module.
+
+    text = read_blob_text(root, blob_id) if BLOB_ID.fullmatch(blob_id) else ""
+    if not text:
+        raise ValueError(f"{member}: the checkout lacks the version that the census recorded (blob {blob_id}); "
+                         "check out the census pin, or rerun the census, candidate and overlap steps")
+    return text
+
+
+def load_members(
+    groups: list[dict[str, Any]], candidates_tsv: Path | None, checkouts: Path, skills_dir: Path,
+) -> tuple[dict[str, str], dict[str, Item]]:
+    """Read each member's text and copy input, for candidates as the census recorded them."""
+    rows = {f"{row['source']}:{row['path']}": row for row in _function_rows(candidates_tsv, None)
+            if row.get("verdict") == "candidate" and row.get("blob_id")}
+    items = {item.item_id: item for item in load_existing_skills(skills_dir)}
+    texts: dict[str, str] = {}
+    for member in sorted({member for group in groups for member in group["members"]}):
+        row = rows.get(member)
+        if row is None:
+            texts[member] = get_skill_text(member, checkouts, skills_dir, MAX_COPY_CHARS)
+            continue
+        texts[member] = get_census_text(member, row["blob_id"], checkouts)
+        items[member] = item_from_skill(member, row["blob_id"], row.get("skill_name", ""), texts[member])
+    return texts, items
+
+
 def get_skill_text(member: str, checkouts: Path, skills_dir: Path, max_chars: int | None = None) -> str:
     """Read the member's skill text up to the requested length within its checkout."""
     max_chars = MAX_SKILL_CHARS if max_chars is None else max_chars
@@ -282,14 +331,7 @@ def get_skill_text(member: str, checkouts: Path, skills_dir: Path, max_chars: in
                 return f.read(max_chars)
         return ""
     else:
-        if ":" in member:
-            source, path_str = member.split(":", 1)
-        else:
-            source, path_str = "", member
-        root = (checkouts / source.replace("/", "__")).resolve()
-        target = (root / path_str).resolve()
-        if root not in target.parents and target != root:
-            raise ValueError(f"{member}: path leaves checkout")
+        _, target = _checkout_file(member, checkouts)
         if target.is_file():
             with target.open(encoding="utf-8", errors="replace") as f:
                 return f.read(max_chars)
@@ -638,7 +680,7 @@ def _run_single_group(
     g: dict[str, Any],
     eval_tasks: dict[str, list[Task]],
     member_funcs: dict[str, set[str]],
-    checkouts: Path, skills_dir: Path, trials: TrialRunner, k: int,
+    texts: dict[str, str], trials: TrialRunner, k: int,
     items: dict[str, Item],
     embeddings: dict[str, list[float]],
     ranks: dict[str, int],
@@ -646,8 +688,7 @@ def _run_single_group(
 ) -> dict[str, Any]:
     """Evaluate a group using current trial evidence and return its verdict row."""
     group_id, members = g["group_id"], g["members"]
-    texts = {m: get_skill_text(m, checkouts, skills_dir) for m in members}
-    metadata = {m: front_matter_or_empty(text) for m, text in texts.items()}
+    metadata = {m: front_matter_or_empty(texts[m]) for m in members}
     members, copies = collapse_copies(members, items, metadata, embeddings, ranks, use_vectors=use_vectors)
     primary = primary_class(members, member_funcs)
     group_tasks = eval_tasks.get(primary, [])
@@ -655,7 +696,7 @@ def _run_single_group(
         raise ValueError(f"{primary}: expected exactly three evaluation tasks")
 
     group_trials = [
-        trials.evaluate(group_id, member, texts[member], task, seed)
+        trials.evaluate(group_id, member, texts[member][:MAX_SKILL_CHARS], task, seed)
         for member in members
         for task in group_tasks
         for seed in range(1, k + 1)
@@ -756,8 +797,7 @@ def run(
         log = open_jsonl_history(trials_out, MAX_TRIAL_ROWS)
         done_trials = load_done_trials(trials_out)
         ranks = {s.repository: s.rank for s in load_sources(sources_path)}
-        candidates = load_candidates(candidates_tsv, checkouts) if candidates_tsv is not None else []
-        items = {item.item_id: item for item in candidates + load_existing_skills(skills_dir)}
+        texts, items = load_members(groups, candidates_tsv, checkouts, skills_dir)
 
         provider = provider_id(base_url)
         use_vectors = _use_copy_vectors(groups_tsv, endpoints, embed_base_url, warn=bool(groups and cache_path))
@@ -771,7 +811,7 @@ def run(
         chat_fn, judge_fn = _init_callables(base_url, model_str, judge_model_str, timeout, chat_fn, judge_fn)
         trials = TrialRunner(log, done_trials, chat_fn, judge_fn, model_str, judge_model_str, provider, temperature)
         verdicts_rows = [
-            _run_single_group(g, eval_tasks, member_funcs, checkouts, skills_dir, trials, k, items,
+            _run_single_group(g, eval_tasks, member_funcs, texts, trials, k, items,
                               embeddings, ranks, use_vectors=use_vectors)
             for g in groups
         ]

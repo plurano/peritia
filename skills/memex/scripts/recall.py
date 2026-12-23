@@ -1398,7 +1398,9 @@ def _build_fts_query(query, project, days, source, limit, include_subagents, off
 
     # Over-fetch candidates so recency re-ranking can surface recent results
     # that pure BM25 might have ranked just outside the cutoff.
-    candidate_limit = (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
+    # A CJK query ranks all matches: substring matches follow them, so every page must see the same order.
+    rank_all = contains_cjk(query) and is_simple_query(query)
+    candidate_limit = -1 if rank_all else (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
     fts_params.append(candidate_limit)
 
     # First find best-ranking session_ids.
@@ -1485,7 +1487,8 @@ def search(conn, query, project=None, days=None, source=None, limit=10, include_
             ))
         return []
 
-    page = _ranked_page(conn, ranked, offset, limit)
+    visible = _ranked_page(conn, ranked, 0, offset + limit)
+    page = visible[offset:]
 
     # Second pass: fetch snippets only for the final result page.
     results = []
@@ -1499,16 +1502,15 @@ def search(conn, query, project=None, days=None, source=None, limit=10, include_
 
     # Augment sparse FTS results with CJK fallback if query contains CJK.
     if contains_cjk(query) and is_simple_query(query) and len(results) < limit:
+        # Substring-only matches follow all FTS matches, so that every page continues the same order.
         fallback = search_cjk_fallback(
             conn, query, project=project, days=days, source=source,
-            limit=limit, include_subagents=include_subagents, offset=offset,
+            limit=offset + limit, include_subagents=include_subagents,
         )
-        existing_ids = {r.session_id for r in results}
-        for row in fallback:
-            if row.session_id not in existing_ids:
-                results.append(row)
-        results.sort(key=lambda r: r.rank)
-        results = results[:limit]
+        fts_ids = {session_id for session_id, _, _ in visible}
+        extra = [row for row in fallback if row.session_id not in fts_ids]
+        start = max(offset - len(visible), 0)
+        results.extend(extra[start:start + limit - len(results)])
 
     return results
 

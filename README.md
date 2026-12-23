@@ -271,6 +271,9 @@ one `--base-url` names, so changing the judge's endpoint changes both; pass
 Otherwise, the full parsed descriptions must be nonempty and equal after
 Unicode NFKC normalisation, case folding and whitespace collapse. This
 comparison reads no cache, and a run that uses it says so on stderr.
+Group judging compares and tries each candidate in the version whose blob ID
+`candidates.tsv` records. If the checkout was edited since, it reads that
+version from the Git history of the checkout, and stops if it is not there.
 Version 1 manifests and older inputs lack endpoint IDs. Group judging then
 warns and compares descriptions, and `--include-grouped` stops. Rerun overlap
 with the original endpoints to record them. The overlap command that grouped
