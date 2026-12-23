@@ -49,6 +49,8 @@ COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:-->|\Z))")
 TASK = re.compile(r"\[[ xX]\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000})
+MARKUP = re.compile(r"[*_:`]")
+WORDS = re.compile(r"\w(?s:.*\w)?")
 LABEL_LEVEL = 7  # a label line ranks below every heading
 ARROW = re.compile(r"->|→")
 EVIDENCE = re.compile(r"`[^`]+`|https?://[^\s<>]+")
@@ -105,22 +107,28 @@ def rendered(token: Token) -> Iterator[str]:
     yield "".join(addresses)
 
 
+def is_known(title: str) -> bool:
+    """Whether a normalised title opens a section this check reads."""
+    return title in REQUIREMENT_TITLES or title.startswith("covers #")
+
+
 def title_of(line: str) -> str:
-    """Normalise a heading or label line: no bold markers, no colon, one case, no remark in brackets after a known title."""
-    bare = line.strip().strip("*_ ").rstrip(": ").strip("*_ ")
-    title = " ".join(bare.split()).casefold()
+    """Normalise a heading or label line: words only at both ends, one case, no remark in brackets after a known title."""
+    words = WORDS.search(MARKUP.sub("", line))
+    title = " ".join(words[0].split()).casefold() if words else ""
     known = title.partition(" (")[0]
-    return known if known in REQUIREMENT_TITLES else title
+    return known if is_known(known) else title
 
 
 def list_items(text: str) -> list[Item]:
-    """Return every list item with its section; a heading of a lower level stays in the section above it."""
+    """Return every list item with its section; a deeper or quoted heading does not end a section this check reads."""
     items: list[Item] = []
     open_items: list[Item] = []
-    section, level, heading = "", LABEL_LEVEL, 0
+    section, level, heading, quoted = "", LABEL_LEVEL, 0, False
     for token in parse(text):
         if token.type == "heading_open":
             heading = int(token.tag[1:])
+            quoted = token.level > 0
         elif token.type == "list_item_open":
             open_items.append(Item(section))
             items.append(open_items[-1])
@@ -130,12 +138,15 @@ def list_items(text: str) -> list[Item]:
             add_text(open_items[-1], visible(token))
         elif token.type == "inline" and heading:
             title = title_of(visible(token))
-            if heading <= level or title in REQUIREMENT_TITLES or title.startswith("covers #"):
+            ends = heading <= level and not (quoted and is_known(section))
+            if ends or (is_known(title) and not is_known(section)):
                 section, level = title, heading
         elif token.type == "inline":
             title = title_of(visible(token).rpartition("\n")[2])
-            if title in REQUIREMENT_TITLES:
+            if title in REQUIREMENT_TITLES and not is_known(section):
                 section, level = title, LABEL_LEVEL
+        elif token.type in ("fence", "code_block") and open_items and not open_items[-1].text:
+            open_items[-1].text = token.content.strip()
         if token.type == "heading_close":
             heading = 0
     return items

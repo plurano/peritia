@@ -10,6 +10,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import check_closing
 
@@ -188,11 +189,39 @@ class ClosingTests(unittest.TestCase):
         """A deeper heading stays in the section, one of the same level ends it."""
         issue = "## Done when\n- a\n### Docs\n- b\n## Notes\n- c\n### More\n- d\n"
         self.assertEqual(check_closing.requirements(issue), ["a", "b"])
+        issue = "## Done when\n- a\n### Acceptance\n- b\n### Docs\n- c\n\n> ## Quoted\n\n- d\n"
+        self.assertEqual(check_closing.requirements(issue), ["a", "b", "c", "d"])
+
+    def test_requirement_shown_as_code_counts(self):
+        """An item that holds only a code block is a requirement too."""
+        self.assertEqual(check_closing.requirements("Done when\n- a\n- ```\n  make x\n  ```\n"), ["a", "make x"])
+
+    def test_covers_section_forms(self):
+        """A remark, a colon, a deeper level and headings inside the section keep it a "Covers" section."""
+        items = BOTH.partition("\n\n")[2]
+        first, second = items.splitlines()
+        for section in (f"## Covers #33 (parser)\n{items}", f"## Covers: #33\n{items}", f"## What\n### Covers #33\n{items}",
+                        f"## Covers #33\n### Done when\n{first}\n\nAcceptance criteria:\n\n{second}\n"):
+            with self.subTest(section=section):
+                self.assertEqual(self.run_tool("Closes #33\n\n" + section), (0, ""))
+
+    def test_evidence_in_a_comment_does_not_count(self):
+        """Evidence must be visible to a reviewer."""
+        body = "Closes #4\n## Covers #4\n- a -> done <!-- `x` -->\n"
+        self.assertEqual(self.run_tool(body, FakeGh({4: {"body": "Done when\n- a\n"}}))[0], 1)
+
+    def test_too_large_input_fails_closed(self):
+        """An input above the limit is refused, not cut."""
+        with patch.object(check_closing, "MAX_INPUT_BYTES", 10):
+            self.assertEqual(self.run_tool("a" * 10)[0], 0)
+            self.assertEqual(self.run_tool("a" * 11)[0], 2)
 
     def test_heading_forms(self):
         """Underlined headings end a section, and a remark in brackets does not hide one."""
         self.assertEqual(check_closing.requirements("Done when\n---------\n- a\n\nNotes\n-----\n- b\n"), ["a"])
         self.assertEqual(check_closing.requirements("## Acceptance criteria (docs)\n- a\n"), ["a"])
+        self.assertEqual(check_closing.requirements("## \u2705 Done when\n- a\n"), ["a"])
+        self.assertEqual(check_closing.requirements("**Done when** (all):\n- a\n"), ["a"])
 
     def test_indented_code_is_no_coverage(self):
         """A list shown as code covers nothing."""
