@@ -260,6 +260,7 @@ def is_script(path: str) -> str | None:
 
 
 def rows_for_source(source: Source, pin: str, repository_license: str, entries: list[dict[str, Any]], limit: int | None) -> list[Row]:
+    """Return one row per selected SKILL.md with script types and licence eligibility."""
     selected = [entry for entry in entries if Path(entry["path"]).name == "SKILL.md"]
     if limit is not None:
         selected = selected[:limit]
@@ -269,6 +270,7 @@ def rows_for_source(source: Source, pin: str, repository_license: str, entries: 
         path = skill["path"]
         folder = str(Path(path).parent)
         prefix = "" if folder == "." else folder + "/"
+        folder_name = Path(folder).name if folder != "." else source.repository.rsplit("/", 1)[-1]
         folder_entries = [entry for entry in entries if entry["path"].startswith(prefix)]
         extensions = sorted({extension for entry in folder_entries if (extension := is_script(entry["path"]))})
         has_license = any(
@@ -278,7 +280,7 @@ def rows_for_source(source: Source, pin: str, repository_license: str, entries: 
         )
         ineligible = "" if repository_is_osi or has_license else "licence:none"
         rows.append(Row(
-            source=source.repository, pin=pin, path=path, skill_name=Path(folder).name if folder != "." else "SKILL",
+            source=source.repository, pin=pin, path=path, skill_name=folder_name,
             blob_id=str(skill.get("sha", "")), size=int(skill.get("size", 0)), folder_file_count=len(folder_entries),
             scripts_present=extensions, folder_license="y" if has_license else "n", repository_license=repository_license,
             ineligible=ineligible,

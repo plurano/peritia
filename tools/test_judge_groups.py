@@ -7,10 +7,12 @@ import io
 import json
 import math
 import re
+import shutil
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -18,10 +20,12 @@ _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+import adopt_skills
 import classify
 import input_identity
 import judge_groups
 import overlap
+from git_blob import git_blob_id
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -164,9 +168,10 @@ class CopyCollapseTests(unittest.TestCase):
         self.ranks = {s.repository: s.rank for s in judge_groups.load_sources(judge_groups.DEFAULT_SOURCES)}
 
     def collapse(self, cosine=0.99, metadata=None, ranks=None, members=None):
+        """Exercise vector matching at a chosen cosine."""
         embeddings = {self.original: [1, 0], self.copy: [cosine, math.sqrt(1 - cosine ** 2)]}
         return judge_groups.collapse_copies(members or [self.copy, self.original], self.items,
-                                            metadata or {}, embeddings, ranks or self.ranks)
+                                            metadata or {}, embeddings, ranks or self.ranks, use_vectors=True)
 
     def test_anthropics_original_beats_composio_copy(self):
         kept, copies = self.collapse()
@@ -175,10 +180,11 @@ class CopyCollapseTests(unittest.TestCase):
         self.assertEqual(self.collapse(members=[self.original, self.copy]), (kept, copies))
 
     def test_source_repo_overrides_rank_without_name_or_embedding(self):
+        """Explicit provenance outranks similarity."""
         kept, copies = judge_groups.collapse_copies(
             [self.copy, self.original], {},
             {self.original: {"source_repo": "https://github.com/ComposioHQ/awesome-claude-skills.git"}},
-            {}, self.ranks)
+            {}, self.ranks, use_vectors=False)
         self.assertEqual(kept, [self.copy])
         self.assertEqual(copies, {self.original: f"copy-of:{self.copy}"})
 
@@ -198,7 +204,10 @@ class CopyCollapseTests(unittest.TestCase):
         self.assertEqual(self.collapse(ranks={key: 1 for key in self.ranks})[0], [self.copy])
 
     def test_missing_cache_does_not_infer_copy(self):
-        self.assertEqual(judge_groups.collapse_copies([self.copy, self.original], self.items, {}, {}, self.ranks)[1], {})
+        """Missing vector evidence cannot establish a copy in vector mode."""
+        _, copies = judge_groups.collapse_copies([self.copy, self.original], self.items, {}, {}, self.ranks,
+                                                 use_vectors=True)
+        self.assertEqual(copies, {})
 
     def test_provenance_must_match_whole_repository(self):
         for source in ("anthropics/skills-extra", "other/skills"):
@@ -262,7 +271,7 @@ def _setup_resume_env(tmp: Path) -> tuple[Path, Path, Path, Path, Path, Path, Pa
     return groups_tsv, eval_tasks_json, candidates_tsv, verdicts_tsv, trials_jsonl, checkouts, skills_dir
 
 
-def setup_copy_env(tmp):
+def setup_copy_env(tmp, *, descriptions=None, vectors=None, judge="http://127.0.0.1:9999/v1"):
     """Build two near copies and a validated cache at their serving endpoint."""
     paths = _setup_resume_env(tmp)
     groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
@@ -271,19 +280,21 @@ def setup_copy_env(tmp):
                                    ("ComposioHQ/awesome-claude-skills", "copy", "testing")):
         skill = checkouts / source.replace("/", "__") / "pdf" / "SKILL.md"
         skill.parent.mkdir(parents=True)
-        skill.write_text(f"---\nname: pdf\ndescription: {blob}\n---\n{blob} content\n")
-        rows.append({"source": source, "path": "pdf/SKILL.md", "skill_name": "pdf", "blob_id": blob,
+        description = descriptions[len(rows)] if descriptions else blob
+        skill.write_text(f"---\nname: pdf\ndescription: {description}\n---\n{blob} content\n")
+        rows.append({"source": source, "path": "pdf/SKILL.md", "skill_name": "pdf",
+                     "blob_id": git_blob_id(skill.read_bytes()),
                      "functions": function, "verdict": "candidate"})
     with candidates.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
     members = [f"{row['source']}:{row['path']}" for row in rows]
-    groups.write_text("group_id\tmembers\n1\t" + ",".join(members) + "\n")
     cache = tmp / "cache.json"
-    overlap.get_embeddings(overlap.load_candidates(candidates, checkouts),
-                           lambda texts: [[1, 0], [0.99, math.sqrt(1 - 0.99 ** 2)]],
-                           cache, model="embed-model", provider="http://127.0.0.1:9999/v1")
+    overlap.run(candidates, checkouts, skills, tmp / "overlap.tsv", groups,
+                lambda texts: vectors or [[1, 0], [0.99, math.sqrt(1 - 0.99 ** 2)]],
+                lambda _: {"same_use": True, "reason": "demo"}, "judge", cache_path=cache,
+                embed_model="embed-model", provider=judge, embed_provider="http://127.0.0.1:9999/v1")
     return paths, members, cache
 
 
@@ -336,7 +347,10 @@ class EndToEndAndResumeTests(unittest.TestCase):
             existing = skills / "pdf"
             existing.mkdir()
             (existing / "SKILL.md").write_text("---\nname: pdf\nsource_repo: anthropics/skills\n---\nExisting content\n")
-            groups.write_text("group_id\tmembers\n1\t" + members[0] + ",skills/pdf\n")
+            overlap._write_overlap_generation(
+                groups, [{"group_id": "1", "members": members[0] + ",skills/pdf"}], [],
+                overlap.OverlapEndpoints(candidates_sha256=overlap.candidates_sha256(members[:1])),
+            )
             chat = Mock(return_value="hello")
             row = judge_groups.run(groups, tasks, checkouts, skills, verdicts, trials, candidates,
                                    chat_fn=chat, judge_fn=lambda prompt: 8, cache_path=cache,
@@ -347,19 +361,87 @@ class EndToEndAndResumeTests(unittest.TestCase):
             self.assertTrue((existing / "SKILL.md").exists())
             self.assertEqual(chat.call_count, 9)
 
-    def test_distinct_embed_endpoint_selects_cached_copies(self):
-        """Resolve embeddings at a separate endpoint for direct and CLI callers."""
+    def test_distinct_embed_endpoint_ignores_cached_similarity(self):
+        """A separate endpoint cannot turn different descriptions into copies."""
         with tempfile.TemporaryDirectory() as folder:
-            paths, members, cache = setup_copy_env(Path(folder))
+            paths, _, cache = setup_copy_env(Path(folder), judge="https://chat.test/v1")
             groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
             row = judge_groups.run(groups, tasks, checkouts, skills, verdicts, trials, candidates,
                                    chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0),
                                    cache_path=cache, embed_model="embed-model", base_url="https://chat.test/v1",
                                    embed_base_url="http://127.0.0.1:9999/v1")[0]
-            self.assertEqual(json.loads(row["copies"]), {members[1]: f"copy-of:{members[0]}"})
+            self.assertEqual(json.loads(row["copies"]), {})
             args = judge_groups.parse_args(["run", "--base-url", "https://chat.test/v1", "--model", "answer",
                                             "--judge-model", "judge", "--embed-base-url", "https://embed.test/v1"])
             self.assertEqual(args.embed_base_url, "https://embed.test/v1")
+
+    def test_copy_rule_uses_full_description_only_for_separate_endpoint(self):
+        """Check both vector attacks, Unicode equivalence and missing descriptions."""
+        endpoint = "http://127.0.0.1:9999/v1"
+        prefix = "x" * 6100
+        for descriptions, vectors, local_copy in (
+            ((prefix + " one", prefix + " two"), [[1, 0]], False),
+            (("Straße   file", "\uff33TRASSE file"), [[1, 0], [0, 1]], True),
+            (('""', '""'), [[1, 0]], False),
+        ):
+            for judge, expected in ((endpoint + "/", not local_copy), ("https://chat.test", local_copy)):
+                with self.subTest(case=descriptions[0][-10:], judge=judge), tempfile.TemporaryDirectory() as folder:
+                    paths, members, cache = setup_copy_env(Path(folder), descriptions=descriptions,
+                                                           vectors=vectors, judge=judge)
+                    groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+                    row = judge_groups.run(
+                        groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                        chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0), k=1,
+                        cache_path=cache, embed_model="embed-model", base_url=endpoint, embed_base_url=endpoint,
+                    )[0]
+                    copies = {members[1]: f"copy-of:{members[0]}"} if expected else {}
+                    self.assertEqual(json.loads(row["copies"]), copies)
+
+    def test_edited_checkout_does_not_change_the_judged_version(self):
+        """Judge the version that the census recorded, or stop if the checkout does not hold it."""
+        with tempfile.TemporaryDirectory() as folder:
+            paths, members, _ = setup_copy_env(Path(folder), judge="https://chat.test")
+            groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+            first, second = (checkouts / member.replace("/", "__", 1).replace(":", "/") for member in members)
+            checkout = second.parents[1]
+            adopt_skills.git(checkout, "init", "--quiet")
+            adopt_skills.git(checkout, "add", "--force", "--all")
+            second.write_text(first.read_text())
+            chat = Mock(return_value="hello")
+            run = partial(judge_groups.run, groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                          chat_fn=chat, judge_fn=Mock(return_value=8.0), k=1)
+            self.assertEqual(json.loads(run()[0]["copies"]), {})
+            records = [json.loads(line) for line in trials.read_text().splitlines()]
+            self.assertEqual({record["member"] for record in records}, set(members))
+            self.assertTrue(any("copy content" in call.args[0] for call in chat.call_args_list))
+
+            shutil.rmtree(checkout / ".git")
+            with self.assertRaisesRegex(ValueError, f"{re.escape(members[1])}: the checkout lacks the version"):
+                run()
+
+    def test_description_copies_ignore_an_unusable_cache(self):
+        """A missing, invalid or incomplete cache stops only a run whose vectors decide copies."""
+        endpoint = "http://127.0.0.1:9999/v1"
+        for judge in ("https://chat.test", endpoint):
+            for damage in ("absent", "invalid", "partial"):
+                with (self.subTest(judge=judge, damage=damage), tempfile.TemporaryDirectory() as folder,
+                      redirect_stderr(io.StringIO()) as stderr):
+                    paths, members, cache = setup_copy_env(Path(folder), descriptions=("Same", "same"), judge=judge)
+                    groups, tasks, candidates, verdicts, trials, checkouts, skills = paths
+                    if damage == "absent":
+                        cache.unlink()
+                    else:
+                        cache.write_text("{" if damage == "invalid" else '{"version": 2, "namespaces": {}}')
+                    run = partial(judge_groups.run, groups, tasks, checkouts, skills, verdicts, trials, candidates,
+                                  chat_fn=Mock(return_value="hello"), judge_fn=Mock(return_value=8.0), k=1,
+                                  cache_path=cache, embed_model="embed-model", base_url=endpoint)
+                    if judge == endpoint and damage != "partial":
+                        self.assertRaises(ValueError, run)
+                        continue
+                    copies = {} if judge == endpoint else {members[1]: f"copy-of:{members[0]}"}
+                    self.assertEqual(json.loads(run()[0]["copies"]), copies)
+                    if judge != endpoint:
+                        self.assertIn("comparing descriptions instead of vectors", stderr.getvalue())
 
     def test_cli_reports_malformed_cached_vector(self):
         """Return the cache path and input hash for a malformed vector."""
@@ -398,14 +480,24 @@ class EndToEndAndResumeTests(unittest.TestCase):
             self.assertIn("other-model", stderr.getvalue())
             self.assertIn(str(cache), stderr.getvalue())
 
-    def test_cache_cli_requires_model(self):
-        """Reject a cache without a specified embedding model."""
-        stderr = io.StringIO()
-        with (patch.dict("os.environ", {"PERITIA_LLM_EMBED_MODEL": ""}),
-              redirect_stderr(stderr), self.assertRaises(SystemExit) as error):
-            judge_groups.parse_args(["run", "--cache", "cache.json"])
-        self.assertEqual(error.exception.code, 2)
-        self.assertIn("--cache requires --embed-model", stderr.getvalue())
+    def test_cache_cli_requires_model_only_for_vectors(self):
+        """Ask for an embedding model only if the generation's vectors decide copies."""
+        shared = "http://127.0.0.1:9999/v1"
+        for judge, status in ((shared, 1), ("http://127.0.0.1:9998/v1", 0)):
+            with (self.subTest(judge=judge), tempfile.TemporaryDirectory() as folder,
+                  patch.dict("os.environ", {"PERITIA_LLM_EMBED_MODEL": ""}),
+                  patch.object(judge_groups.JudgeHarness, "chat", return_value="hello"),
+                  patch.object(judge_groups.JudgeHarness, "judge", return_value=9.0),
+                  redirect_stderr(io.StringIO()) as stderr):
+                (groups, tasks, candidates, verdicts, trials, checkouts, skills), _, cache = setup_copy_env(
+                    Path(folder), judge=judge)
+                self.assertEqual(judge_groups.main([
+                    "run", "--groups", str(groups), "--eval-tasks", str(tasks), "--candidates", str(candidates),
+                    "--classified", str(Path(folder) / "absent"), "--checkouts", str(checkouts),
+                    "--skills-dir", str(skills), "--out", str(verdicts), "--trials-out", str(trials),
+                    "--cache", str(cache), "--base-url", shared, "--model", "answer", "--judge-model", "judge"]), status)
+                self.assertEqual("--cache requires --embed-model" in stderr.getvalue(), status == 1)
+                self.assertEqual(verdicts.is_file(), status == 0)
 
 
 class TrialIdentityTests(unittest.TestCase):

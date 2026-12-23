@@ -159,6 +159,17 @@ class CensusTests(unittest.TestCase):
         self.assertEqual("n", result.rows[1].folder_license)
         self.assertEqual("licence:none", result.rows[1].ineligible)
 
+    def test_root_level_skills_are_named_after_their_repository(self):
+        """Verify that root skills take repository names and nested skills take folder names."""
+        trees = {
+            f"a/{name}": {"pin": pin * 40, "license": "MIT", "tree": {"truncated": False, "tree": [
+                entry("SKILL.md", pin * 40), entry(f"nested/in-{name}/SKILL.md", blob * 40)]}}
+            for name, pin, blob in (("one", "a", "1"), ("two", "b", "2"))
+        }
+        result = census.collect([source("a/one"), source("a/two")], FakeReader(trees))
+        self.assertEqual(["one", "in-one", "two", "in-two"], [row.skill_name for row in result.rows])
+        self.assertEqual([], [row.path for row in result.rows if row.dup_of_name])
+
     def test_is_folder_license_naming_rules(self):
         self.assertTrue(census.is_folder_license("LICENSE"))
         self.assertTrue(census.is_folder_license("LICENCE"))

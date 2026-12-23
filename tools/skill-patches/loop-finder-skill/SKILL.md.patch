@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -2,9 +2,12 @@
+ name: loop-finder-skill
+ description: Scan my AI coding agent chat history to discover recurring patterns, then grill me into precise, implementable workflow specs.
+ disable-model-invocation: true
+-argument-hint: "Optionally specify an agent type (pi/codex/claude-code/opencode/hermes), or leave blank to auto-discover all"
++argument-hint: "Optionally specify an agent type (pi/codex/claude-code/opencode/hermes), or leave blank to choose from the agents found"
++author: awesome-skills
+ ---
+ 
++# Loop Finder
++
+ ## Phase 1: Discover Sessions
+ 
+ Search for chat history files in these common locations, in priority order:
+@@ -14,16 +17,20 @@
+ | pi | `~/.pi/agent/sessions/` — `*.jsonl` files |
+ | Codex | `~/.codex/sessions/` — `*.jsonl` files |
+ | Claude Code | `~/.claude/sessions/` or `~/.claude/projects/` — `*.jsonl` files |
+-| opencode | `~/.opencode/` or `~/.config/opencode/` — session files |
++| opencode | `~/.local/share/opencode/opencode.db` — a SQLite database (print its path with `opencode debug paths db` in version 2, `opencode db path` in version 1); export each session as JSON with `opencode session export <sessionID>` in version 2, `opencode export <sessionID>` in version 1 |
+ | Hermes | `~/.hermes/` — session files |
+ 
+ If the user specifies an agent, search only that one.
+ 
+-**Completion criterion**: every known path for the targeted agent(s) has been checked. If no session files are found anywhere, ask the user: "I couldn't find session files at: [list paths tried]. Where does your AI assistant store chat history?"
++Do not read or export any message yet. List the agents found, their workspaces, and the number of sessions in each. Take the workspaces from folder names or session metadata. Point out which workspace is the current one, and mark workspaces you cannot identify as unknown.
++
++Tell the user that you will read the messages in the sessions they choose, and that chat history can hold credentials, personal data and details of other projects. Ask which agents and workspaces to read, and wait for the answer. Recommend the current workspace only.
++
++**Completion criterion**: every known path for the targeted agent(s) has been checked, and the user has chosen the agents and workspaces to read. If no session files are found anywhere, ask the user: "I couldn't find session files at: [list paths tried]. Where does your AI assistant store chat history?"
+ 
+ ## Phase 2: Extract User Messages
+ 
+-Read every session file found. The JSONL format varies by agent — read the first few lines of each file to detect its structure before parsing. Typical formats:
++Read every session file in the agents and workspaces the user chose, and no other. The JSONL format varies by agent — read the first few lines of each file to detect its structure before parsing. Typical formats:
+ 
+ - `{"type":"message","message":{"role":"user","content":[...]}}` (pi)
+ - `{"role":"user","content":"..."}` (simpler agents)
+@@ -33,7 +40,7 @@
+ 
+ **Deduplicate**: merge semantically identical or near-identical messages (e.g. five consecutive "继续" counts as one pattern, not five).
+ 
+-**Completion criterion**: every line of every discovered session file has been read and classified. Confirm: "Read X sessions, Y user messages across Z workspaces."
++**Completion criterion**: every line of every chosen session file has been read and classified. Confirm: "Read X sessions, Y user messages across Z workspaces."
+ 
+ ## Phase 3: Identify Loops
+ 
+@@ -93,11 +100,17 @@
+ 
+ ## Phase 6: Write Artifacts
+ 
+-When the spec is complete, write these files relative to the current workspace:
++When the spec is complete, prepare the workflow and notes for the current workspace. Leave out credentials, personal data, and names or paths of other projects unless the user asks to keep them.
++
++Before writing either workspace file, show the user its exact destination path. Show the full workflow text and the exact lines to append to `NOTES.md`. Point out which lines come from sessions in other workspaces. Tell the user that anyone who can read this workspace can read those lines.
++
++Write each file only after the user approves its path and text. Without approval, leave the file unchanged and give the user the text in chat.
++
++The outputs are:
+ 
+ 1. `workflows/[workflow-name].md` — the full workflow spec (source of truth)
+ 2. `NOTES.md` — append new terms and patterns surfaced during this session
+-3. If the current agent supports a system-instruction file, append the core rules:
++3. If the current agent supports a system-instruction file, show the user the exact target file and the exact lines, and append the core rules only after the user approves that change. Prefer a project-level file: a user-level file changes every later session.
+    - pi → `~/.pi/agent/AGENTS.md`
+    - Codex → `~/.codex/AGENTS.md`
+    - Claude Code → `~/.claude/CLAUDE.md` or project-level `CLAUDE.md`

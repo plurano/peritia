@@ -1684,3 +1684,39 @@ path = ["skills/code-review-skill/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/align-goals/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/create-html-deck/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/first-principles-skill/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2025 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/github-repo-insights/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/loop-finder-skill/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["skills/memex/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 awesome-skills and contributors"
+SPDX-License-Identifier = "MIT"

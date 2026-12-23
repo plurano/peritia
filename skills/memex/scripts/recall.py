@@ -1,0 +1,1963 @@
+#!/usr/bin/env python3
+"""Search past Claude Code and Codex sessions using FTS5 full-text search."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from collections import namedtuple
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from recall_common import (
+    entry_payload,
+    extract_claude_content,
+    extract_text,
+    is_noise,
+    parse_entry,
+    text_field,
+)
+
+SKILL_NAME = "memex"
+SKILL_OWNER = "awesome-skills"
+SKILL_VERSION = "0.4.0"
+SCHEMA_VERSION = 1
+SET_SCHEMA_VERSION = "PRAGMA user_version = 1"
+# Marks an index with one row per transcript. Older indexes mix the transcripts that share a session ID.
+SET_ROW_PER_FILE = "INSERT OR REPLACE INTO metadata (key, value) VALUES ('_row_per_file', '1')"
+
+CLAUDE_DIR = Path.home() / ".claude"
+CODEX_DIR = Path.home() / ".codex"
+DB_PATH = Path.home() / ".memex.db"
+CLAUDE_PROJECTS_DIR = CLAUDE_DIR / "projects"
+CODEX_SESSIONS_DIR = CODEX_DIR / "sessions"
+
+# — Tuning constants ————————————————————————————————————————————————————————
+SUMMARY_MAX_LEN = 120           # max chars stored per session summary
+CANDIDATE_OVERFETCH_FACTOR = 3  # fetch N× limit to allow recency re-ranking
+RECENCY_WEIGHT = 0.2            # blended rank = bm25 * (1 + weight * boost)
+RECENCY_HALF_LIFE_DAYS = 30     # exponential decay half-life
+MAX_TIMESTAMP_MS = 253402214400000  # 9999-12-31, the last day that a date can show
+LN2 = 0.693147                  # math.log(2), used in decay formula
+
+SearchResult = namedtuple('SearchResult', [
+    'session_id', 'source', 'file_path', 'project', 'slug',
+    'timestamp', 'excerpt', 'rank', 'summary',
+])
+
+
+def create_schema(conn):
+    """Create missing tables without committing the caller's transaction."""
+    # Use individual execute() calls (not executescript) so the caller's
+    # transaction context is preserved if one exists.
+    is_new = not conn.execute("SELECT 1 FROM sqlite_master WHERE name IN ('sessions', 'messages')").fetchone()
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            session_id TEXT PRIMARY KEY,
+            source TEXT,
+            file_path TEXT,
+            project TEXT,
+            slug TEXT,
+            timestamp INTEGER,
+            mtime REAL,
+            summary TEXT DEFAULT '',
+            is_subagent INTEGER DEFAULT 0,
+            parent_session_id TEXT DEFAULT ''
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS dir_checkpoints (
+            dir_path TEXT PRIMARY KEY,
+            mtime REAL
+        )
+    """)
+    # FTS5 virtual tables cannot use IF NOT EXISTS with execute() in all
+    # SQLite builds; guard with a table-existence check instead.
+    existing = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    )}
+    if "messages" not in existing:
+        conn.execute("""
+            CREATE VIRTUAL TABLE messages USING fts5(
+                session_id UNINDEXED,
+                role,
+                text,
+                tokenize='porter unicode61'
+            )
+        """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS metadata (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+    if is_new:
+        conn.execute(SET_ROW_PER_FILE)
+
+
+def migrate_schema(conn):
+    """Add columns if upgrading from an older schema."""
+    altered = False
+    for check, alter in (
+        ("SELECT source FROM sessions LIMIT 1", "ALTER TABLE sessions ADD COLUMN source TEXT DEFAULT 'claude'"),
+        ("SELECT file_path FROM sessions LIMIT 1", "ALTER TABLE sessions ADD COLUMN file_path TEXT DEFAULT ''"),
+        ("SELECT summary FROM sessions LIMIT 1", "ALTER TABLE sessions ADD COLUMN summary TEXT DEFAULT ''"),
+        ("SELECT is_subagent FROM sessions LIMIT 1", "ALTER TABLE sessions ADD COLUMN is_subagent INTEGER DEFAULT 0"),
+        ("SELECT parent_session_id FROM sessions LIMIT 1", "ALTER TABLE sessions ADD COLUMN parent_session_id TEXT DEFAULT ''"),
+    ):
+        try:
+            conn.execute(check)
+        except sqlite3.OperationalError:
+            conn.execute(alter)
+            altered = True
+    if altered:
+        conn.commit()
+    current_ver = conn.execute("PRAGMA user_version").fetchone()[0]
+    if int(current_ver or 0) < SCHEMA_VERSION:
+        conn.execute(SET_SCHEMA_VERSION)
+    # Ensure indexes exist for databases created before indexes were added
+    for idx_sql in [
+        "CREATE INDEX IF NOT EXISTS idx_sessions_ts ON sessions(timestamp DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_subagent ON sessions(is_subagent)",
+    ]:
+        conn.execute(idx_sql)
+    # Ensure metadata table exists for databases created before it was added
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
+    except sqlite3.OperationalError:
+        pass
+
+
+def get_db_schema_version(conn):
+    """Read SQLite schema version from PRAGMA user_version."""
+    try:
+        row = conn.execute("PRAGMA user_version").fetchone()
+        if row and row[0] is not None:
+            return int(row[0])
+    except (sqlite3.OperationalError, ValueError, TypeError):
+        return None
+    return None
+
+
+def detect_commit_sha():
+    """Best-effort git commit detection for local/source installs."""
+    git = shutil.which("git")
+    if not git:
+        return "unknown"
+    candidates = [SCRIPT_DIR, SCRIPT_DIR.parent]
+    for candidate in candidates:
+        try:
+            commit = subprocess.check_output(
+                [os.path.abspath(git), "-C", str(candidate), "rev-parse", "--short", "HEAD"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=10,
+            ).strip()
+            if commit:
+                return commit
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, PermissionError, OSError):
+            continue
+    return "unknown"
+
+
+def read_db_schema_version(db_path):
+    """Read schema version from an existing DB path without creating a new DB."""
+    if not db_path.exists():
+        return None
+    try:
+        conn = sqlite3.connect(str(db_path))
+        try:
+            return get_db_schema_version(conn)
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def build_version_payload():
+    """Create version payload for CLI/text output."""
+    db_schema = read_db_schema_version(DB_PATH)
+    return {
+        "name": SKILL_NAME,
+        "owner": SKILL_OWNER,
+        "version": SKILL_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "db_schema_version": db_schema,
+        "db_path": str(DB_PATH),
+        "db_exists": DB_PATH.exists(),
+        "commit": detect_commit_sha(),
+    }
+
+
+def print_version(json_mode=False):
+    """Print version details and return."""
+    payload = build_version_payload()
+    if json_mode:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    db_schema = payload["db_schema_version"]
+    db_schema_str = str(db_schema) if db_schema is not None else "none"
+    print(f"{payload['name']} {payload['version']}")
+    print(f"owner: {payload['owner']}")
+    print(f"schema: {payload['schema_version']} (db: {db_schema_str})")
+    print(f"commit: {payload['commit']}")
+    print(f"db: {payload['db_path']}")
+
+
+class StartupError(Exception):
+    """The database cannot be migrated or secured, so nothing may be indexed."""
+
+
+def _require_private_files():
+    """Refuse Windows, where chmod sets only the read-only flag and cannot limit who reads the index."""
+    if sys.platform == "win32":
+        raise StartupError("Error: memex does not run on native Windows because it cannot restrict its transcript "
+                           "index to your account there. Run it in WSL and keep the index on the Linux file system.")
+
+
+def _publish_private_copy(conn):
+    """Upgrade a private 0600 copy before publishing it, returning False if another database won the race.
+
+    A new file keeps later transcripts private from readers that still have the legacy file open.
+    """
+    fd, name = tempfile.mkstemp(prefix=f"{DB_PATH.name}.", dir=DB_PATH.parent)
+    try:
+        os.close(fd)
+        with closing(sqlite3.connect(name)) as copy:
+            conn.backup(copy)
+            # Only the main file is published, so the upgrade must not land in a WAL sidecar.
+            copy.execute("PRAGMA journal_mode=DELETE")
+            create_schema(copy)
+            migrate_schema(copy)
+            # An older version wrote this index last, so it must be rebuilt.
+            copy.execute("DELETE FROM metadata WHERE key = '_row_per_file'")
+            copy.commit()
+        try:
+            os.link(name, DB_PATH)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            raise OSError(
+                f"cannot create a hard link in {DB_PATH.parent} ({exc}). If the folder does not support hard "
+                f"links, close all users of the database, run chmod 600 on the legacy file so that only you can read it, "
+                f"and then move it to {DB_PATH} by hand"
+            ) from exc
+        return True
+    finally:
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(name + suffix).unlink(missing_ok=True)
+
+
+def _move_legacy_db(old_path):
+    """Keep the legacy lock until the published database passes startup and a read."""
+    # Without this option, closing after a failed checkpoint can delete the WAL.
+    no_checkpoint = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+    if no_checkpoint is None:
+        raise sqlite3.OperationalError("safe migration requires Python 3.12+ with SQLite checkpoint control")
+    with closing(sqlite3.connect(old_path.as_uri() + "?mode=rw", uri=True)) as conn:
+        conn.execute("PRAGMA busy_timeout = 1000")
+        conn.setconfig(no_checkpoint, True)
+        # Retain the lock across COMMIT since checkpoint and backup need no active transaction.
+        conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+        conn.execute("BEGIN EXCLUSIVE")
+        if conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise sqlite3.DatabaseError("integrity check failed")
+        conn.commit()
+        busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if busy:
+            raise sqlite3.OperationalError("WAL checkpoint busy")
+        if _publish_private_copy(conn):
+            try:
+                with closing(_open_db()) as published:
+                    published.execute("SELECT session_id FROM sessions LIMIT 1").fetchone()
+                old_path.unlink()
+            except (StartupError, sqlite3.Error, OSError) as exc:
+                # Another process may already be using the published file and its WAL.
+                raise StartupError(f"Error: cannot finish migration from {old_path} to {DB_PATH}: {exc}. "
+                                   f"Fix the reported cause, then run memex again to use {DB_PATH}. "
+                                   "Delete neither file while another memex may be running. "
+                                   "The old index is unchanged and still works with the older version.") from exc
+
+
+def migrate_db_location():
+    """Make every legacy database private, then stop startup if one cannot be moved safely."""
+    legacy_paths = [
+        CLAUDE_DIR / "recall.db",       # v0.1-v0.2 location
+        Path.home() / ".recall.db",     # v0.3-v0.4 location
+    ]
+    # This comes first so that no later failure can leave old transcripts readable by other users.
+    found = [path for path in legacy_paths if _secure_db_files(path, missing_ok=True)]
+    # Moving a symbolic link removes only the link, so its target has to be named as well.
+    targets = [Path(os.path.realpath(path)) for path in found if path.is_symlink()]
+    if not DB_PATH.exists():
+        _migrate_first_legacy_db(legacy_paths)
+    _report_leftover_dbs(dict.fromkeys(found + targets))
+
+
+def _report_leftover_dbs(paths):
+    """Tell the user about each old database that remains beside the current one."""
+    for old_path in paths:
+        try:
+            if old_path.samefile(DB_PATH):
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise StartupError(f"Error: cannot check database {old_path}: {exc}") from exc
+        print(f"Notice: {old_path} is an old index that memex no longer reads. It still holds old transcripts. "
+              "Delete it once no older version uses it.", file=sys.stderr)
+
+
+def _migrate_first_legacy_db(legacy_paths):
+    """Move the first legacy database that exists."""
+    for old_path in legacy_paths:
+        if not old_path.exists() or old_path == DB_PATH:
+            continue
+        try:
+            _move_legacy_db(old_path)
+        except (sqlite3.Error, OSError) as exc:
+            raise StartupError(f"Warning: cannot migrate {old_path}: {exc}. Close other users of the database, "
+                               "repair or restore it if corrupt, then retry.") from exc
+        return
+
+
+def _secure_db_files(path, missing_ok=False):
+    """Restrict a database and any sidecars; return False if a database that may be missing is."""
+    found = True
+    # SQLite keeps the sidecars of a symbolic link beside its target.
+    names = dict.fromkeys((str(path), os.path.realpath(path)))
+    try:
+        try:
+            os.chmod(path, 0o600)
+        except FileNotFoundError:
+            if not missing_ok:
+                raise
+            found = False
+        for sidecar in [name + suffix for name in names for suffix in ("-wal", "-shm", "-journal")]:
+            try:
+                os.chmod(sidecar, 0o600)
+            except FileNotFoundError:
+                continue
+    except OSError as exc:
+        raise StartupError(f"Error: cannot secure database {path}: {exc}") from exc
+    return found
+
+
+def _open_db():
+    """Open and secure the index, closing it if startup fails."""
+    old_umask = os.umask(0o077)
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+    finally:
+        os.umask(old_umask)
+    try:
+        _secure_db_files(DB_PATH)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        create_schema(conn)
+        migrate_schema(conn)
+        conn.commit()
+        _secure_db_files(DB_PATH)
+        return conn
+    except BaseException:
+        conn.close()
+        raise
+
+
+CJK_CHAR_CLASS = (
+    r"\u3400-\u4dbf"
+    r"\u4e00-\u9fff"
+    r"\u3040-\u309f"
+    r"\u30a0-\u30ff"
+    r"\u31f0-\u31ff"
+    r"\u1100-\u11ff"
+    r"\u3130-\u318f"
+    r"\uac00-\ud7af"
+)
+CJK_RE = re.compile(rf"[{CJK_CHAR_CLASS}]")
+CJK_SEGMENT_RE = re.compile(rf"[{CJK_CHAR_CLASS}]+")
+FTS_SPECIAL_QUERY_RE = re.compile(r'["*():]|(^|\s)(AND|OR|NOT)(\s|$)', re.IGNORECASE)
+CLAUDE_SUBAGENT_RE = re.compile(r"/([^/]+)/subagents/agent-[^/]+\.jsonl$")
+CODEX_UUID_RE = re.compile(r"-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})")
+ROW_SUFFIX_RE = re.compile(r"/[0-9a-f]{16}\Z")
+CLAUDE_PROJECT_DIR_RE = re.compile(r"/\.claude/projects/(-[^/]+)")
+LIKE_ESCAPE = "\\"
+# Characters that are FTS5 operators and need quoting when used literally
+FTS_OPERATOR_CHARS = set('(){}[]^~:!@#$&|\\/-.<>=;,\'?')
+
+def escape_like(value):
+    """Escape LIKE wildcards in user-provided terms."""
+    return (
+        value.replace(LIKE_ESCAPE, LIKE_ESCAPE * 2)
+        .replace("%", LIKE_ESCAPE + "%")
+        .replace("_", LIKE_ESCAPE + "_")
+    )
+
+
+def normalize_project_path(path):
+    """Normalize a project path for stable indexing/filtering comparisons."""
+    if path is None:
+        return ""
+    value = str(path).strip()
+    if not value or "\0" in value:
+        return ""
+    expanded = os.path.expanduser(value)
+    resolved = os.path.realpath(expanded)
+    return os.path.normpath(resolved)
+
+
+def public_session_id(row_id):
+    """Return the session ID without the suffix that keeps rows with a shared ID apart."""
+    return ROW_SUFFIX_RE.sub("", row_id)
+
+
+def build_resume_command(source, project, session_id):
+    """Build a source-appropriate resume command for a session."""
+    if not session_id:
+        return ""
+    if source == "claude":
+        resume_cmd = f"claude --resume {shlex.quote(session_id)}"
+    elif source == "codex":
+        resume_cmd = f"codex resume {shlex.quote(session_id)}"
+    else:
+        return ""
+    if project:
+        return f"cd {shlex.quote(project)} && {resume_cmd}"
+    return resume_cmd
+
+
+def truncate_summary(summary, max_len):
+    """Trim summary text to max_len with ellipsis when needed."""
+    if not summary:
+        return ""
+    if max_len is None or max_len <= 0:
+        return summary
+    clean = " ".join(summary.split())
+    if len(clean) <= max_len:
+        return clean
+    if max_len <= 3:
+        return clean[:max_len]
+    return clean[: max_len - 3] + "..."
+
+
+def subagent_parent_session_id(file_path):
+    """Return parent session ID for Claude subagent transcript paths."""
+    match = CLAUDE_SUBAGENT_RE.search(file_path or "")
+    return match.group(1) if match else None
+
+
+def deduplicate_slugs(results):
+    """Return a mapping of session_id -> display_slug with suffixes for duplicates.
+
+    When multiple results share the same slug, append a short session_id suffix
+    (last 8 chars) to make them visually distinct.
+    """
+    slug_counts = {}
+    for row in results:
+        slug = row.slug or ""
+        slug_counts[slug] = slug_counts.get(slug, 0) + 1
+
+    display_slugs = {}
+    for row in results:
+        session_id, slug = row.session_id, row.slug or ""
+        if slug_counts.get(slug, 1) > 1:
+            suffix = session_id[-8:] if len(session_id) >= 8 else session_id
+            display_slugs[session_id] = f"{slug}-{suffix}"
+        else:
+            display_slugs[session_id] = slug
+    return display_slugs
+
+
+def result_to_dict(row, display_slug=None, summary_len=120, include_summary=True):
+    """Convert a SearchResult to a serializable dict."""
+    session_id, source, file_path, project, slug, timestamp, excerpt, rank, summary = row
+    parent_sid = subagent_parent_session_id(file_path)
+    session_id = public_session_id(session_id)
+    summary_value = truncate_summary(summary or "", summary_len) if include_summary else ""
+    return {
+        "session_id": session_id,
+        "source": source,
+        "file_path": file_path,
+        "project": project,
+        "slug": display_slug or slug,
+        "timestamp": timestamp,
+        "date": format_timestamp(timestamp),
+        "summary": summary_value,
+        "excerpt": make_excerpt(excerpt) if excerpt else "",
+        "rank": rank,
+        "is_subagent": bool(parent_sid),
+        "parent_session_id": parent_sid or "",
+        "resume_command": build_resume_command(source, project, session_id),
+    }
+
+
+def parse_iso_timestamp(ts_str):
+    """Parse ISO 8601 timestamp string to epoch milliseconds."""
+    try:
+        if isinstance(ts_str, (int, float)):
+            timestamp = int(ts_str)
+        elif isinstance(ts_str, str):
+            # Handle "2026-03-03T00:26:57.352Z" format
+            timestamp = int(datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp() * 1000)
+        else:
+            return None
+    except (ValueError, OverflowError, OSError):
+        return None
+    return timestamp if 0 <= timestamp <= MAX_TIMESTAMP_MS else None
+
+
+def contains_cjk(text):
+    """Return True if text includes any CJK characters."""
+    return bool(text and CJK_RE.search(text))
+
+
+def is_simple_query(text):
+    """Best-effort check for a plain-text query (no explicit FTS syntax)."""
+    return bool(text and not FTS_SPECIAL_QUERY_RE.search(text))
+
+
+def extract_cjk_terms(text):
+    """Extract distinct CJK terms for LIKE fallback matching."""
+    seen = set()
+    terms = []
+    for segment in CJK_SEGMENT_RE.findall(text or ""):
+        if segment not in seen:
+            seen.add(segment)
+            terms.append(segment)
+    return terms
+
+
+def make_excerpt(text, needle=None, max_len=200):
+    """Create a short readable excerpt, centered around a match when possible."""
+    clean = (text or "").replace("\n", " ").strip()
+    if not clean:
+        return ""
+    if needle:
+        idx = clean.find(needle)
+        if idx >= 0:
+            start = max(idx - 60, 0)
+            end = min(idx + len(needle) + 120, len(clean))
+            excerpt = clean[start:end]
+            if start > 0:
+                excerpt = "..." + excerpt
+            if end < len(clean):
+                excerpt = excerpt + "..."
+            return excerpt
+    return clean[:max_len] + ("..." if len(clean) > max_len else "")
+
+
+def _file_missing(path):
+    """Report whether a transcript is gone, not merely in a folder that cannot be opened."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _filter_deleted(results):
+    """Remove results whose source file no longer exists."""
+    return [r for r in results if not r.file_path or not _file_missing(r.file_path)]
+
+
+def _collect_visible_rows(fetch_rows, build_result, limit, offset, file_path_index=2):
+    """Page over ordered SQL rows while skipping deleted-source sessions."""
+    visible = []
+    target = offset + limit
+    batch_size = max(target * CANDIDATE_OVERFETCH_FACTOR, limit, 10)
+    raw_offset = 0
+
+    while len(visible) < target:
+        rows = fetch_rows(batch_size, raw_offset)
+        if not rows:
+            break
+
+        for row in rows:
+            file_path = row[file_path_index]
+            if not file_path or not _file_missing(file_path):
+                visible.append(build_result(row))
+
+        raw_offset += len(rows)
+        if len(rows) < batch_size:
+            break
+
+    return visible[offset:offset + limit]
+
+
+def infer_project_from_path(file_path):
+    """Infer project path from Claude session file path.
+
+    e.g. ~/.claude/projects/-Users-admin-work/SESSION.jsonl -> /Users/admin/work
+
+    The encoded segment uses dashes for path separators, but real directory
+    names may also contain dashes (e.g. ``my-project`` encodes as ``my-project``).
+    This encoding is lossy: ``/a/b-c`` and ``/a-b/c`` both encode to ``a-b-c``.
+    When ambiguous, we prefer more path segments (shortest-match-first), which
+    is correct for the common case.  When ``cwd`` is present in the session
+    file itself, this fallback is not used.
+    """
+    match = CLAUDE_PROJECT_DIR_RE.search(file_path or "")
+    if not match:
+        return ""
+    encoded = match.group(1)  # e.g. "-Users-admin-work" or "-Users-admin-my-project"
+    parts = encoded.lstrip("-").split("-")
+    if not parts:
+        return ""
+
+    # Greedy reconstruction: try to resolve from left, preferring longer segments
+    # that correspond to real directories.
+    segments = _greedy_decode_segments(parts)
+    inferred = "/" + "/".join(segments)
+    return normalize_project_path(inferred)
+
+
+def _greedy_decode_segments(parts):
+    """Decode dash-separated parts into path segments using filesystem probing.
+
+    Tries shortest match first (single part) so that ``/a/b/c`` is preferred
+    over ``/a/b-c`` when both directories exist.  Only groups consecutive
+    parts with dashes when no single-part directory is found at that level.
+    """
+    segments = []
+    i = 0
+    while i < len(parts):
+        # Try shortest match first (1 part), extending only when needed.
+        best = 0
+        for j in range(i + 1, len(parts) + 1):
+            candidate = "-".join(parts[i:j])
+            test_path = "/" + "/".join(segments + [candidate])
+            if os.path.isdir(test_path):
+                best = j - i
+                break
+        if best == 0:
+            best = 1  # no match at all — consume one part (naive fallback)
+        segments.append("-".join(parts[i:i + best]))
+        i += best
+    return segments
+
+
+def sanitize_fts_query(query):
+    """Make a user query safe for FTS5.
+
+    Wraps tokens containing special characters in double quotes to prevent
+    FTS syntax errors (e.g. "local-command-caveat" has a dash which FTS5
+    interprets as NOT).
+    """
+    if not query:
+        return query
+    # If user explicitly used FTS operators, trust them — but fix unbalanced quotes first.
+    if FTS_SPECIAL_QUERY_RE.search(query):
+        if query.count('"') % 2 != 0:
+            query = query + '"'  # Close the unbalanced quote rather than stripping all
+        return query
+    # Check if any token has operator chars that need quoting
+    tokens = query.split()
+    needs_quoting = False
+    for token in tokens:
+        if any(c in FTS_OPERATOR_CHARS for c in token):
+            needs_quoting = True
+            break
+    if not needs_quoting:
+        return query
+    # Quote each token that contains special chars
+    safe_tokens = []
+    for token in tokens:
+        if any(c in FTS_OPERATOR_CHARS for c in token):
+            # Escape any existing double quotes inside the token
+            safe_tokens.append('"' + token.replace('"', '""') + '"')
+        else:
+            safe_tokens.append(token)
+    return " ".join(safe_tokens)
+
+
+def project_match_clause(project):
+    """Bind the exact project and its escaped descendant pattern."""
+    normalized = normalize_project_path(project) or "/"
+    return normalized, escape_like(normalized.rstrip("/")) + "/%"
+
+
+# — Claude Code session parser —————————————————————————————————————————————
+
+def _claude_message(entry, etype):
+    """Return a role and text, or None for entries excluded from the index."""
+    # Determine role: check both "type" and "role" fields
+    role = entry.get("role", "")
+    if role not in ("user", "assistant"):
+        if etype == "user" or etype == "human":
+            role = "user"
+        elif etype == "assistant":
+            role = "assistant"
+        else:
+            return None
+
+    # Extract text content — handle multiple formats:
+    # 1. {message: {content: "..."}} or {message: {content: [{type:"text",...}]}}
+    # 2. {content: "..."} or {content: [...]}
+    content = extract_claude_content(entry)
+
+    text = extract_text(content)
+    if not text:
+        return None
+
+    # Filter noise (same as Codex parser)
+    if is_noise(text):
+        return None
+
+    return role, text
+
+
+def _read_claude_messages(path):
+    """Read Claude messages and file metadata before applying path fallbacks."""
+    project = None
+    slug = None
+    earliest_ts = None
+    summary = ""
+    messages = []
+
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                entry = parse_entry(line)
+                if entry is None:
+                    continue
+
+                etype = entry.get("type", "")
+
+                # Extract cwd from any entry
+                if not project:
+                    cwd = text_field(entry, "cwd")
+                    if cwd:
+                        project = normalize_project_path(cwd)
+
+                # Extract slug from any entry
+                if not slug:
+                    slug = text_field(entry, "slug") or text_field(entry, "leafName")
+
+                # Parse timestamp
+                ts_raw = entry.get("timestamp")
+                ts_ms = parse_iso_timestamp(ts_raw)
+                if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
+                    earliest_ts = ts_ms
+
+                message = _claude_message(entry, etype)
+                if message is None:
+                    continue
+                role, text = message
+                messages.append((role, text))
+
+                # Capture first meaningful user message as summary
+                if not summary and role == "user":
+                    summary = text.replace("\n", " ").strip()[:SUMMARY_MAX_LEN]
+
+    except (OSError, PermissionError) as e:
+        print(f"Warning: skipping {path}: {e}", file=sys.stderr)
+        return None
+    return project, slug, earliest_ts, summary, messages
+
+
+def parse_claude_session(path):
+    """Parse a Claude Code JSONL session file, returning (metadata, messages)."""
+    session_id = Path(path).stem
+    result = _read_claude_messages(path)
+    if result is None:
+        return None
+    project, slug, earliest_ts, summary, messages = result
+
+    if not slug:
+        slug = session_id[:12]
+
+    # Infer project from file path if cwd was not found
+    if not project:
+        project = infer_project_from_path(path)
+    else:
+        project = normalize_project_path(project)
+
+    # Detect subagent
+    parent_sid = subagent_parent_session_id(path)
+
+    metadata = {
+        "session_id": session_id,
+        "source": "claude",
+        "file_path": path,
+        "project": project or "",
+        "slug": slug,
+        "timestamp": earliest_ts,
+        "summary": summary,
+        "is_subagent": 1 if parent_sid else 0,
+        "parent_session_id": parent_sid or "",
+    }
+    return metadata, messages
+
+
+# — Codex session parser ———————————————————————————————————————————————————
+
+def _codex_entry(entry, session_id, project):
+    """Return the updated session ID and project plus any message role and content."""
+    etype = entry.get("type", "")
+
+    # Current format: {type: "session_meta", payload: {id, cwd, ...}}
+    if etype == "session_meta":
+        payload = entry_payload(entry)
+        entry_id = text_field(payload, "id")
+        if entry_id and session_id.startswith("rollout-"):
+            session_id = entry_id
+        if not project:
+            project = normalize_project_path(text_field(payload, "cwd"))
+        return session_id, project, None, None
+
+    # Current format: {type: "response_item", payload: {role, content, ...}}
+    # Legacy format: {role, content, ...} (no type or type="message")
+    if etype == "response_item":
+        payload = entry_payload(entry)
+        role = payload.get("role", "")
+        content = payload.get("content", "")
+    elif etype in ("event_msg", "turn_context"):
+        return session_id, project, None, None
+    else:
+        # Legacy format — session metadata in first entry
+        if not project and "id" in entry and "instructions" in entry:
+            entry_id = text_field(entry, "id")
+            if entry_id and session_id.startswith("rollout-"):
+                session_id = entry_id
+            return session_id, project, None, None
+
+        role = entry.get("role", "")
+        content = entry.get("content", "")
+
+        # Legacy: extract cwd from <environment_context> blocks
+        if not project and isinstance(content, list):
+            project = _codex_project(content, project)
+    return session_id, project, role, content
+
+
+def _codex_project(content, project):
+    """Extract the working directory from legacy environment context blocks."""
+    for block in content:
+        if isinstance(block, dict):
+            text = text_field(block, "text")
+            if "Current working directory:" in text:
+                cwd_match = re.search(r"Current working directory:\s*(.+)", text)
+                if cwd_match:
+                    project = normalize_project_path(cwd_match.group(1).strip())
+    return project
+
+
+def _read_codex_messages(path, session_id):
+    """Collect Codex messages and metadata, allowing entries to override the filename ID."""
+    project = None
+    earliest_ts = None
+    summary = ""
+    messages = []
+
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                entry = parse_entry(line)
+                if entry is None:
+                    continue
+
+                # Skip state snapshots (legacy format)
+                if entry.get("record_type") == "state":
+                    continue
+
+                # Parse timestamp (present in both formats at top level)
+                ts_raw = entry.get("timestamp")
+                if ts_raw:
+                    ts_ms = parse_iso_timestamp(ts_raw)
+                    if ts_ms and (earliest_ts is None or ts_ms < earliest_ts):
+                        earliest_ts = ts_ms
+
+                session_id, project, role, content = _codex_entry(entry, session_id, project)
+
+                # Only index user and assistant messages (skip developer/system)
+                if role not in ("user", "assistant"):
+                    continue
+
+                text = extract_text(content)
+
+                # Skip system/instruction blocks injected as user messages
+                if not text:
+                    continue
+                if is_noise(text):
+                    continue
+
+                messages.append((role, text))
+
+                # Capture first meaningful user message as summary
+                if not summary and role == "user":
+                    summary = text.replace("\n", " ").strip()[:SUMMARY_MAX_LEN]
+
+    except (OSError, PermissionError) as e:
+        print(f"Warning: skipping {path}: {e}", file=sys.stderr)
+        return None
+    return session_id, project, earliest_ts, summary, messages
+
+
+def parse_codex_session(path):
+    """Parse a Codex JSONL session file, returning (metadata, messages).
+
+    Codex sessions live in ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl.
+    Supports two formats:
+      - Legacy: flat entries with {role, content, record_type, id, ...}
+      - Current: wrapped entries with {timestamp, type, payload: {role, content, ...}}
+    """
+    session_id = Path(path).stem
+    slug = None
+
+    # Extract date from path: sessions/YYYY/MM/DD/rollout-...
+    path_match = re.search(r"sessions/(\d{4}/\d{2}/\d{2})/", path)
+    date_slug = path_match.group(1).replace("/", "-") if path_match else None
+
+    # Extract session UUID from filename: rollout-YYYY-MM-DDTHH-MM-SS-<uuid>.jsonl
+    uuid_match = CODEX_UUID_RE.search(session_id)
+
+    result = _read_codex_messages(path, session_id)
+    if result is None:
+        return None
+    session_id, project, earliest_ts, summary, messages = result
+
+    if not slug:
+        short_id = uuid_match.group(1)[:8] if uuid_match else session_id[:8]
+        slug = f"{date_slug}-{short_id}" if date_slug else short_id
+
+    metadata = {
+        "session_id": session_id,
+        "source": "codex",
+        "file_path": path,
+        "project": project or "",
+        "slug": slug,
+        "timestamp": earliest_ts,
+        "summary": summary,
+        "is_subagent": 0,
+        "parent_session_id": "",
+    }
+    return metadata, messages
+
+
+def build_session_constraints(project=None, days=None, source=None, include_subagents=False):
+    """Bind optional filters for the fixed session queries."""
+    exact, children = project_match_clause(project) if project else (None, None)
+    cutoff = int((time.time() - days * 86400) * 1000) if days else None
+    return [include_subagents, exact, exact, children, cutoff, cutoff, source or None, source or None]
+
+
+_PRUNE_INTERVAL_SECONDS = 3600  # rate-limit orphan pruning to once per hour
+
+
+def _should_skip_prune(conn):
+    """Return True if the last prune ran less than _PRUNE_INTERVAL_SECONDS ago."""
+    try:
+        row = conn.execute(
+            "SELECT value FROM metadata WHERE key = '_prune_last_run'"
+        ).fetchone()
+        if row:
+            return time.time() - float(row[0]) < _PRUNE_INTERVAL_SECONDS
+    except (sqlite3.OperationalError, ValueError, TypeError):
+        pass
+    return False
+
+
+def _record_prune_timestamp(conn):
+    """Record the current time as the last prune timestamp."""
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('_prune_last_run', ?)",
+            (str(time.time()),),
+        )
+    except sqlite3.OperationalError:
+        pass
+
+
+def prune_orphan_sessions(conn):
+    """Remove indexed sessions whose source files no longer exist.
+
+    Always performs a full scan.  Callers that want rate-limiting (e.g.
+    ``index_sessions``) should check ``_should_skip_prune`` beforehand.
+    """
+    to_delete = [row_id for row_id, file_path in conn.execute("SELECT session_id, file_path FROM sessions").fetchall()
+                 if file_path and _file_missing(file_path)]
+    _delete_sessions(conn, to_delete)
+
+    _record_prune_timestamp(conn)
+    return len(to_delete)
+
+
+# — Indexing ———————————————————————————————————————————————————————————————
+
+def _collect_files_with_dir_checkpoint(conn, base_dir, source, force=False, unread=None):
+    """Walk directories under base_dir, skipping unchanged ones via dir_checkpoints.
+
+    Returns list of (file_path, source) for files in new/changed directories,
+    and updates dir_checkpoints for visited directories. Folders that exist but
+    cannot be listed are added to the unread set.
+    """
+    unread = set() if unread is None else unread
+
+    def note_unlisted(error):
+        """Remember a folder that could not be listed, unless it is gone."""
+        if not _file_missing(error.filename):
+            unread.add(error.filename)
+
+    # Load existing directory checkpoints
+    dir_mtimes = {}
+    if not force:
+        try:
+            prefix = str(base_dir)
+            for row in conn.execute(
+                "SELECT dir_path, mtime FROM dir_checkpoints WHERE dir_path LIKE ? ESCAPE '\\'",
+                [escape_like(prefix) + "%"],
+            ):
+                dir_mtimes[row[0]] = row[1]
+        except sqlite3.OperationalError:
+            pass
+
+    files = []
+    updated_dirs = []
+    for dirpath, dirnames, filenames in os.walk(str(base_dir), onerror=note_unlisted):
+        try:
+            current_mtime = os.path.getmtime(dirpath)
+        except OSError as error:
+            note_unlisted(error)
+            continue
+
+        # Skip directory if mtime unchanged (no files added/removed)
+        if not force and dirpath in dir_mtimes and dir_mtimes[dirpath] == current_mtime:
+            continue
+
+        updated_dirs.append((dirpath, current_mtime))
+
+        for fname in filenames:
+            if fname.endswith(".jsonl"):
+                files.append((os.path.join(dirpath, fname), source))
+
+    # Update checkpoints for changed directories
+    if updated_dirs:
+        conn.executemany(
+            "INSERT OR REPLACE INTO dir_checkpoints (dir_path, mtime) VALUES (?, ?)",
+            updated_dirs,
+        )
+
+    return files
+
+
+def _within(path, folders):
+    """Report whether a path is one of the given paths or lies inside one."""
+    return any(path == folder or path.startswith(folder + os.sep) for folder in folders)
+
+
+def _prepare_index(conn, force):
+    """Return the prune count, existing file metadata, files to scan, and folders that cannot be listed."""
+    if force:
+        # Scan every folder. Prior rows stay until each replacement transcript parses successfully.
+        conn.execute("DELETE FROM dir_checkpoints")
+
+    orphaned = 0
+    if not force and not _should_skip_prune(conn):
+        orphaned = prune_orphan_sessions(conn)
+
+    # Get existing mtimes keyed by file_path (stable across session_id changes)
+    rows = conn.execute("SELECT file_path, session_id, mtime, timestamp, source FROM sessions").fetchall()
+    existing = {row[0]: row[1:] for row in rows if row[0]}
+
+    # Collect files from changed directories only (fast path)
+    unread = set()
+    sources = []
+    for base_dir, source in ((CLAUDE_PROJECTS_DIR, "claude"), (CODEX_SESSIONS_DIR, "codex")):
+        sources.extend(_collect_files_with_dir_checkpoint(conn, base_dir, source, force, unread))
+
+    collected_paths = {fpath for fpath, _ in sources}
+    if force:
+        _delete_sessions(conn, [
+            row_id for file_path, row_id, *_ in rows
+            if not file_path or file_path not in collected_paths and not _within(file_path, unread)
+        ])
+    else:
+        # Appending to a JSONL file changes file mtime but not directory mtime.
+        for file_path, (_, stored_mtime, _, src) in existing.items():
+            if file_path not in collected_paths:
+                try:
+                    current_mtime = os.path.getmtime(file_path)
+                except OSError:
+                    continue
+                if current_mtime != stored_mtime:
+                    sources.append((file_path, src))
+    return orphaned, existing, sources, unread
+
+
+def _read_index_file(conn, fpath, source):
+    """Retry unindexed files even when their directory mtime stays unchanged."""
+    result = parse_claude_session(fpath) if source == "claude" else parse_codex_session(fpath)
+    if result is None or not result[1]:
+        conn.execute("DELETE FROM dir_checkpoints WHERE dir_path = ?", (os.path.dirname(fpath),))
+    return result
+
+
+def _delete_sessions(conn, row_ids):
+    """Remove the given index rows and their messages."""
+    for row_id in row_ids:
+        conn.execute("DELETE FROM sessions WHERE session_id = ?", (row_id,))
+        conn.execute("DELETE FROM messages WHERE session_id = ?", (row_id,))
+
+
+def _free_row_id(conn, session_id, file_path):
+    """Return the session ID, with a suffix made from the path if another transcript already uses it."""
+    if not conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (session_id,)).fetchone():
+        return session_id
+    return f"{session_id}/{hashlib.sha256(os.fsencode(file_path)).hexdigest()[:16]}"
+
+
+def _insert_transcript(conn, mtime, metadata, messages):
+    """Add one transcript under its own row, so that its project, path and messages stay together."""
+    row_id = _free_row_id(conn, metadata["session_id"], metadata["file_path"])
+    session_timestamp = metadata["timestamp"] if metadata["timestamp"] else int(mtime * 1000)
+    conn.execute(
+        "INSERT OR REPLACE INTO sessions (session_id, source, file_path, project, slug, timestamp, mtime, summary, is_subagent, parent_session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (row_id, metadata["source"], metadata["file_path"],
+         metadata["project"], metadata["slug"], session_timestamp, mtime,
+         metadata.get("summary", ""), metadata.get("is_subagent", 0),
+         metadata.get("parent_session_id", "")),
+    )
+    conn.executemany(
+        "INSERT INTO messages (session_id, role, text) VALUES (?, ?, ?)",
+        [(row_id, role, text) for role, text in messages],
+    )
+
+
+def _index_files(conn, force, existing, sources, unread):
+    """Index nonempty transcripts, note unreadable ones, and return the counts indexed and skipped."""
+    indexed = 0
+    skipped = 0
+    for fpath, source in sources:
+        try:
+            mtime = os.path.getmtime(fpath)
+        except OSError:
+            conn.execute("DELETE FROM dir_checkpoints WHERE dir_path = ?", (os.path.dirname(fpath),))
+            if not _file_missing(fpath):
+                unread.add(fpath)
+            continue
+
+        if (
+            not force
+            and fpath in existing
+            and existing[fpath][1] == mtime
+            and (existing[fpath][2] or 0) > 0
+        ):
+            skipped += 1
+            continue
+
+        result = _read_index_file(conn, fpath, source)
+        if result is None:
+            unread.add(fpath)
+            continue
+        # A successful empty parse clears stale rows, but a failed read keeps them.
+        if fpath in existing:
+            _delete_sessions(conn, [existing[fpath][0]])
+        if not result[1]:
+            continue
+        # Disable FTS5 automerge only when we know we'll write new rows.
+        if not indexed:
+            conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 0)")
+        _insert_transcript(conn, mtime, *result)
+        indexed += 1
+    return indexed, skipped
+
+
+def _clear_old_index(conn):
+    """Empty an index that mixed transcripts with one session ID, since its messages do not name their file."""
+    conn.execute("DELETE FROM messages")
+    conn.execute("DELETE FROM sessions")
+    conn.execute(SET_ROW_PER_FILE)
+
+
+def _warn_unread(unread):
+    """Say which transcripts a rebuilt index lacks."""
+    if unread:
+        print(f"Warning: memex rebuilt its index but could not read {len(unread)} files or folders, such as "
+              f"{min(unread)}. Their sessions are missing from search until memex can read them.", file=sys.stderr)
+
+
+def index_sessions(conn, force=False):
+    """Scan and index new/changed session files from all sources.
+
+    Caller must wrap this in a transaction (e.g. BEGIN IMMEDIATE) for atomicity.
+    """
+    rebuild = not conn.execute("SELECT 1 FROM metadata WHERE key = '_row_per_file'").fetchone()
+    if rebuild:
+        _clear_old_index(conn)
+        force = True
+    orphaned, existing, sources, unread = _prepare_index(conn, force)
+    indexed, skipped = _index_files(conn, force, existing, sources, unread)
+    if rebuild:
+        _warn_unread(unread)
+
+    # Merge all FTS5 segments into one and restore automerge
+    if indexed > 0:
+        conn.execute("INSERT INTO messages(messages) VALUES('optimize')")
+        conn.execute("INSERT INTO messages(messages, rank) VALUES('automerge', 4)")
+
+    # Get totals
+    total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    total_messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+
+    return indexed, skipped, total_sessions, total_messages, orphaned
+
+
+# — Search —————————————————————————————————————————————————————————————————
+
+def _list_result(row):
+    """Build a list result with an empty excerpt and neutral rank."""
+    sid, src, fpath, proj, slug, ts, summ = row
+    return SearchResult(sid, src, fpath, proj, slug, ts, "", 0.0, summ)
+
+
+def list_sessions(conn, project=None, days=None, source=None, limit=10, query=None,
+                   include_subagents=False, offset=0):
+    """List sessions ordered by recency, optionally filtered by a text query."""
+    params = build_session_constraints(project, days, source, include_subagents)
+    if not query:
+        def fetch_sessions(batch_limit, batch_offset):
+            """Return sessions in recency order without filtering message text."""
+            return conn.execute("""
+                SELECT session_id, source, file_path, project, slug, timestamp, summary FROM sessions s
+                WHERE (? OR s.is_subagent = 0)
+                  AND (? IS NULL OR s.project = ? OR s.project LIKE ? ESCAPE '\\')
+                  AND (? IS NULL OR s.timestamp >= ?)
+                  AND (? IS NULL OR s.source = ?)
+                ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
+            """, params + [batch_limit, batch_offset]).fetchall()
+
+        return _collect_visible_rows(fetch_sessions, _list_result, limit, offset)
+
+    safe_query = sanitize_fts_query(query)
+
+    def fetch_matches(batch_limit, batch_offset):
+        """Return sessions matching the full-text query, newest first."""
+        return conn.execute("""
+            SELECT session_id, source, file_path, project, slug, timestamp, summary FROM sessions s
+            WHERE s.session_id IN (SELECT session_id FROM messages WHERE messages MATCH ?)
+              AND (? OR s.is_subagent = 0)
+              AND (? IS NULL OR s.project = ? OR s.project LIKE ? ESCAPE '\\')
+              AND (? IS NULL OR s.timestamp >= ?)
+              AND (? IS NULL OR s.source = ?)
+            ORDER BY timestamp DESC, session_id DESC LIMIT ? OFFSET ?
+        """, [safe_query] + params + [batch_limit, batch_offset]).fetchall()
+
+    try:
+        results = _collect_visible_rows(fetch_matches, _list_result, limit, offset)
+    except sqlite3.OperationalError as e:
+        print(f"List query error, falling back to LIKE: {e}", file=sys.stderr)
+        return search_like_fallback(
+            conn, query, project=project, days=days, source=source,
+            limit=limit, include_subagents=include_subagents, offset=offset,
+        )
+    if results:
+        return results
+
+    # If FTS under-recalls for simple CJK query, use substring fallback and keep recency order.
+    if contains_cjk(query) and is_simple_query(query):
+        return search_cjk_fallback(
+            conn,
+            query,
+            project=project,
+            days=days,
+            source=source,
+            limit=limit,
+            include_subagents=include_subagents,
+            offset=offset,
+        )
+    return results
+
+
+def _cjk_excerpt_texts(conn, matched):
+    """Map matching message row IDs to their full text."""
+    # Batch fetch excerpt texts (eliminates N per-row queries)
+    rowids = [row[1] for row in matched]
+    return dict(conn.execute(
+        "SELECT rowid, text FROM messages WHERE rowid IN (SELECT value FROM json_each(?))",
+        (json.dumps(rowids),),
+    ))
+
+
+def _fallback_matches(conn, terms, params, candidate_limit):
+    """Select the latest message per session containing every literal term."""
+    patterns = [f"%{escape_like(term)}%" for term in terms]
+    return conn.execute("""
+        SELECT m.session_id, MAX(m.rowid) as match_rowid,
+               s.source, s.file_path, s.project, s.slug, s.timestamp, s.summary
+        FROM messages m
+        JOIN sessions s ON s.session_id = m.session_id
+        WHERE m.text IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM json_each(?) AS t WHERE m.text NOT LIKE t.value ESCAPE '\\')
+          AND (? OR s.is_subagent = 0)
+          AND (? IS NULL OR s.project = ? OR s.project LIKE ? ESCAPE '\\')
+          AND (? IS NULL OR s.timestamp >= ?)
+          AND (? IS NULL OR s.source = ?)
+        GROUP BY m.session_id
+        ORDER BY s.timestamp DESC, match_rowid DESC
+        LIMIT ?
+    """, [json.dumps(patterns)] + params + [candidate_limit]).fetchall()
+
+
+def search_cjk_fallback(conn, query, project=None, days=None, source=None, limit=10,
+                        include_subagents=False, offset=0):
+    """Fallback search for simple CJK queries using escaped substring matching."""
+    terms = extract_cjk_terms(query)
+    if not terms:
+        return []
+    terms.extend(re.findall(r"\w+", CJK_SEGMENT_RE.sub(" ", query)))
+    params = build_session_constraints(project, days, source, include_subagents)
+    candidate_limit = (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
+    try:
+        matched = _fallback_matches(conn, terms, params, candidate_limit)
+    except sqlite3.OperationalError as e:
+        print(f"CJK fallback search error: {e}", file=sys.stderr)
+        return []
+
+    text_map = _cjk_excerpt_texts(conn, matched)
+
+    results = []
+    now_ms = time.time() * 1000
+    highlight_term = terms[0]
+    for session_id, rowid, src, file_path, project_value, slug, timestamp, summary in matched:
+        excerpt = make_excerpt(text_map.get(rowid, ""), highlight_term)
+
+        if timestamp:
+            age_days = max((now_ms - timestamp) / 86_400_000, 0)
+            recency_boost = math.exp(-LN2 * age_days / RECENCY_HALF_LIFE_DAYS)
+        else:
+            recency_boost = 0.0
+
+        # No BM25 score available in fallback — use a fixed base and subtract
+        # recency boost so recent results sort ahead (more-negative = better).
+        blended_rank = -RECENCY_WEIGHT * recency_boost
+        results.append(SearchResult(session_id, src, file_path, project_value, slug, timestamp, excerpt, blended_rank, summary or ""))
+
+    # Rank is monotonic in timestamp, so SQL already supplies recency order.
+    return _filter_deleted(results)[offset:offset + limit]
+
+
+def search_like_fallback(conn, query, project=None, days=None, source=None, limit=10,
+                         include_subagents=False, offset=0):
+    """Fallback search using LIKE when FTS query fails (e.g. special characters)."""
+    params = build_session_constraints(project, days, source, include_subagents)
+    candidate_limit = (offset + limit) * CANDIDATE_OVERFETCH_FACTOR
+    try:
+        matched = _fallback_matches(conn, [query], params, candidate_limit)
+    except sqlite3.OperationalError as e:
+        print(f"LIKE fallback search error: {e}", file=sys.stderr)
+        return []
+
+    text_map = _cjk_excerpt_texts(conn, matched)
+    results = []
+    now_ms = time.time() * 1000
+    for session_id, rowid, src, file_path, project_value, slug_val, timestamp, summary in matched:
+        excerpt = make_excerpt(text_map.get(rowid, ""), query)
+        if timestamp:
+            age_days = max((now_ms - timestamp) / 86_400_000, 0)
+            recency_boost = math.exp(-LN2 * age_days / RECENCY_HALF_LIFE_DAYS)
+        else:
+            recency_boost = 0.0
+        blended_rank = -RECENCY_WEIGHT * recency_boost
+        results.append(SearchResult(session_id, src, file_path, project_value, slug_val, timestamp, excerpt, blended_rank, summary or ""))
+    # Sort by rank (more negative = better), then by timestamp desc as tiebreaker.
+    results.sort(key=lambda r: (r.rank, -(r.timestamp or 0)))
+    return _filter_deleted(results)[offset:offset + limit]
+
+
+def _build_fts_query(query, project, days, source, include_subagents):
+    """Return the sanitized query, candidate SQL, and bound parameters."""
+    safe_query = sanitize_fts_query(query)
+
+    # FTS5 auxiliary functions (bm25, snippet) don't work with GROUP BY.
+    # Use a subquery to get the best-ranking rowid per session, then fetch snippets.
+    fts_params = [safe_query] + build_session_constraints(project, days, source, include_subagents)
+
+    # First find the best rank of every matching session. There is no LIMIT: recency reorders the matches
+    # afterwards, so a cutoff that grows with the offset would repeat or skip sessions between pages.
+    # FTS5's rank column is auto-populated with bm25 when using ORDER BY rank.
+    inner_sql = """
+        SELECT m.session_id, MIN(m.rank) as best_rank
+        FROM messages m
+        JOIN sessions s ON s.session_id = m.session_id
+        WHERE messages MATCH ?
+          AND (? OR s.is_subagent = 0)
+          AND (? IS NULL OR s.project = ? OR s.project LIKE ? ESCAPE '\\')
+          AND (? IS NULL OR s.timestamp >= ?)
+          AND (? IS NULL OR s.source = ?)
+        GROUP BY m.session_id
+        ORDER BY best_rank
+    """
+    return safe_query, inner_sql, fts_params
+
+
+def _ranked_page(conn, ranked, offset, limit):
+    """Rank visible sessions by relevance and recency before pagination."""
+    # Batch fetch session metadata (eliminates N per-session queries)
+    session_ids = [sid for sid, _ in ranked]
+    meta_rows = conn.execute(
+        "SELECT session_id, source, file_path, project, slug, timestamp, summary "
+        "FROM sessions WHERE session_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(session_ids),),
+    ).fetchall()
+    meta_map = {row[0]: row[1:] for row in meta_rows}
+
+    # First pass: compute blended ranks WITHOUT fetching snippets.
+    candidates = []
+    now_ms = time.time() * 1000
+    for session_id, rank in ranked:
+        meta = meta_map.get(session_id)
+        if not meta:
+            continue
+        file_path = meta[1]
+        if file_path and _file_missing(file_path):
+            continue
+
+        # Apply recency bias: blend BM25 score with a time-decay boost.
+        # BM25 rank is negative (more negative = better match).
+        # Recency boost: 1.0 for today, decaying with a half-life of 30 days.
+        # Multiplying negative rank by (1 + boost) makes it MORE negative = better.
+        timestamp = meta[4]
+        if timestamp:
+            age_days = max((now_ms - timestamp) / 86_400_000, 0)
+            recency_boost = math.exp(-LN2 * age_days / RECENCY_HALF_LIFE_DAYS)
+        else:
+            recency_boost = 0.0
+        blended_rank = rank * (1 + RECENCY_WEIGHT * recency_boost)
+        candidates.append((session_id, meta, blended_rank))
+
+    # Sort and slice BEFORE fetching snippets (reduces snippet queries to ≤ limit).
+    candidates.sort(key=lambda c: c[2])
+    page = candidates[offset:offset + limit]
+    return page
+
+
+def search(conn, query, project=None, days=None, source=None, limit=10, include_subagents=False, offset=0):
+    """Search indexed sessions."""
+    safe_query, inner_sql, fts_params = _build_fts_query(
+        query, project, days, source, include_subagents
+    )
+
+    try:
+        # Two-pass: first get sessions+ranks, then fetch snippets individually
+        ranked = conn.execute(inner_sql, fts_params).fetchall()
+    except sqlite3.OperationalError as e:
+        print(f"FTS search error, falling back to LIKE: {e}", file=sys.stderr)
+        return _filter_deleted(search_like_fallback(
+            conn, query, project=project, days=days, source=source,
+            limit=limit, include_subagents=include_subagents, offset=offset,
+        ))
+
+    if not ranked:
+        # FTS returned nothing — try CJK substring fallback for CJK queries.
+        if contains_cjk(query) and is_simple_query(query):
+            return _filter_deleted(search_cjk_fallback(
+                conn, query, project=project, days=days, source=source,
+                limit=limit, include_subagents=include_subagents, offset=offset,
+            ))
+        return []
+
+    visible = _ranked_page(conn, ranked, 0, offset + limit)
+    page = visible[offset:]
+
+    # Second pass: fetch snippets only for the final result page.
+    results = []
+    for session_id, meta, blended_rank in page:
+        snippet_row = conn.execute(
+            "SELECT snippet(messages, 2, '**', '**', '...', 20) FROM messages WHERE messages MATCH ? AND session_id = ? LIMIT 1",
+            (safe_query, session_id),
+        ).fetchone()
+        excerpt = snippet_row[0] if snippet_row else ""
+        results.append(SearchResult(session_id, meta[0], meta[1], meta[2], meta[3], meta[4], excerpt, blended_rank, meta[5] or ""))
+
+    # Augment sparse FTS results with CJK fallback if query contains CJK.
+    if contains_cjk(query) and is_simple_query(query) and len(results) < limit:
+        # Substring-only matches follow all FTS matches, so that every page continues the same order.
+        fallback = search_cjk_fallback(
+            conn, query, project=project, days=days, source=source,
+            limit=offset + limit, include_subagents=include_subagents,
+        )
+        fts_ids = {session_id for session_id, _, _ in visible}
+        extra = [row for row in fallback if row.session_id not in fts_ids]
+        start = max(offset - len(visible), 0)
+        results.extend(extra[start:start + limit - len(results)])
+
+    return results
+
+
+def format_timestamp(ts_ms, precise=False):
+    """Format millisecond timestamp to date string."""
+    if ts_ms is None or ts_ms <= 0:
+        return "unknown"
+    try:
+        ts = float(ts_ms) / 1000  # epoch ms to seconds
+        fmt = "%Y-%m-%d %H:%M" if precise else "%Y-%m-%d"
+        return time.strftime(fmt, time.localtime(ts))
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+
+
+def format_epoch_seconds(ts_seconds, precise=True):
+    """Format epoch seconds to a local time string."""
+    if ts_seconds is None:
+        return "unknown"
+    try:
+        fmt = "%Y-%m-%d %H:%M:%S" if precise else "%Y-%m-%d"
+        return time.strftime(fmt, time.localtime(float(ts_seconds)))
+    except (OSError, ValueError, TypeError):
+        return "unknown"
+
+
+def build_doctor_suggestions(payload):
+    """Generate actionable next-step suggestions for doctor output."""
+    suggestions = []
+    checks = payload.get("checks", {})
+    index = payload.get("index", {})
+    warnings = payload.get("warnings", [])
+
+    if not checks.get("db_writable", True):
+        suggestions.append("Verify write permissions for ~/.memex.db and parent directory.")
+    if not checks.get("claude_projects_dir_exists", False) and not checks.get("codex_sessions_dir_exists", False):
+        suggestions.append("Ensure ~/.claude/projects or ~/.codex/sessions exists and contains session JSONL files.")
+    if index.get("total_sessions", 0) == 0:
+        suggestions.append("Run: python3 scripts/recall.py --reindex --list --limit 5")
+    if warnings and not suggestions:
+        suggestions.append("Run: python3 scripts/recall.py --doctor --json")
+    return suggestions
+
+
+def _safe_size(p):
+    """Return the file size in bytes or zero if the operating system cannot report it."""
+    try:
+        return p.stat().st_size
+    except OSError:
+        return 0
+
+
+def _doctor_storage(conn, can_write, write_error, total_sessions):
+    """Return health checks, warnings, and database, WAL, and SHM sizes."""
+    db_exists = DB_PATH.exists()
+    db_size_bytes = _safe_size(DB_PATH) if db_exists else 0
+    wal_path = Path(str(DB_PATH) + "-wal")
+    shm_path = Path(str(DB_PATH) + "-shm")
+    wal_size_bytes = _safe_size(wal_path)
+    shm_size_bytes = _safe_size(shm_path)
+
+    try:
+        integrity_result = conn.execute("PRAGMA integrity_check").fetchone()
+        db_integrity = integrity_result[0] == "ok"
+    except sqlite3.Error:
+        db_integrity = False
+
+    checks = {
+        "db_exists": db_exists,
+        "db_writable": can_write,
+        "db_integrity": db_integrity,
+        "claude_projects_dir_exists": CLAUDE_PROJECTS_DIR.is_dir(),
+        "codex_sessions_dir_exists": CODEX_SESSIONS_DIR.is_dir(),
+    }
+    warnings = []
+    if not checks["db_writable"]:
+        warnings.append(f"DB not writable: {write_error}")
+    if not checks["claude_projects_dir_exists"] and not checks["codex_sessions_dir_exists"]:
+        warnings.append("Neither Claude nor Codex session directory exists.")
+    if total_sessions == 0:
+        warnings.append("Index is empty. Run a search/list once to trigger indexing.")
+    return checks, warnings, db_size_bytes, wal_size_bytes, shm_size_bytes
+
+
+def build_doctor_payload(conn, fix_applied=False, actions=None):
+    """Collect health diagnostics for the local recall index."""
+    can_write = True
+    write_error = ""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.rollback()
+    except sqlite3.Error as e:
+        can_write = False
+        write_error = str(e)
+
+    total_sessions = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    total_messages = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+    subagent_sessions = conn.execute(
+        "SELECT COUNT(*) FROM sessions WHERE COALESCE(is_subagent, 0) = 1"
+    ).fetchone()[0]
+    source_rows = conn.execute(
+        "SELECT source, COUNT(*) FROM sessions GROUP BY source ORDER BY source"
+    ).fetchall()
+    by_source = {source: count for source, count in source_rows}
+    latest_session_ts = conn.execute("SELECT MAX(timestamp) FROM sessions").fetchone()[0]
+    latest_mtime = conn.execute("SELECT MAX(mtime) FROM sessions").fetchone()[0]
+
+    checks, warnings, db_size_bytes, wal_size_bytes, shm_size_bytes = _doctor_storage(
+        conn, can_write, write_error, total_sessions
+    )
+
+    payload = {
+        "name": SKILL_NAME,
+        "owner": SKILL_OWNER,
+        "version": SKILL_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "db_schema_version": get_db_schema_version(conn),
+        "commit": detect_commit_sha(),
+        "checks": checks,
+        "paths": {
+            "db": str(DB_PATH),
+            "claude_projects": str(CLAUDE_PROJECTS_DIR),
+            "codex_sessions": str(CODEX_SESSIONS_DIR),
+        },
+        "sizes": {
+            "db_bytes": db_size_bytes,
+            "wal_bytes": wal_size_bytes,
+            "shm_bytes": shm_size_bytes,
+        },
+        "index": {
+            "total_sessions": total_sessions,
+            "total_messages": total_messages,
+            "subagent_sessions": subagent_sessions,
+            "sessions_by_source": by_source,
+            "latest_session_at": format_timestamp(latest_session_ts, precise=True),
+            "latest_indexed_file_mtime": format_epoch_seconds(latest_mtime, precise=True),
+        },
+        "warnings": warnings,
+        "fix_applied": bool(fix_applied),
+        "actions": actions or [],
+    }
+    payload["suggestions"] = build_doctor_suggestions(payload)
+    return payload
+
+
+def apply_doctor_fixes(conn, payload):
+    """Apply safe, automatic fixes for common doctor findings."""
+    actions = []
+    checks = payload.get("checks", {})
+    index = payload.get("index", {})
+
+    if not checks.get("db_writable", False):
+        actions.append("Skipped auto-fix: database is not writable.")
+        return actions
+
+    if index.get("total_sessions", 0) == 0:
+        if not checks.get("claude_projects_dir_exists", False) and not checks.get("codex_sessions_dir_exists", False):
+            actions.append("Skipped auto-fix: no source session directories found.")
+            return actions
+        t0 = time.time()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            indexed, skipped, total_sessions, total_messages, orphaned = index_sessions(conn, force=True)
+            conn.commit()
+            elapsed = time.time() - t0
+            actions.append(
+                f"Indexed {indexed} sessions (skipped {skipped}, pruned {orphaned}) in {elapsed:.1f}s "
+                f"-> total {total_sessions} sessions / {total_messages} messages."
+            )
+        except Exception as exc:
+            conn.rollback()
+            actions.append(f"Auto-fix failed while indexing: {exc}")
+        return actions
+
+    actions.append("No automatic fixes were needed.")
+    return actions
+
+
+def print_doctor(payload, json_mode=False):
+    """Print doctor diagnostics in text or JSON form."""
+    if json_mode:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    checks = payload["checks"]
+    status = "OK" if not payload["warnings"] else "WARN"
+    print(f"{payload['name']} doctor: {status}")
+    print(f"version: {payload['version']}  commit: {payload['commit']}")
+    print(
+        "schema: "
+        f"{payload['schema_version']} (db: {payload['db_schema_version'] if payload['db_schema_version'] is not None else 'none'})"
+    )
+    print(f"db: {payload['paths']['db']}")
+    print(f"db writable: {'yes' if checks['db_writable'] else 'no'}")
+    print(f"claude dir exists: {'yes' if checks['claude_projects_dir_exists'] else 'no'}")
+    print(f"codex dir exists: {'yes' if checks['codex_sessions_dir_exists'] else 'no'}")
+    print(
+        "index: "
+        f"{payload['index']['total_sessions']} sessions, "
+        f"{payload['index']['total_messages']} messages, "
+        f"{payload['index']['subagent_sessions']} subagents"
+    )
+    print(
+        "latest: "
+        f"session={payload['index']['latest_session_at']}, "
+        f"indexed_file_mtime={payload['index']['latest_indexed_file_mtime']}"
+    )
+    if payload["warnings"]:
+        print("warnings:")
+        for warning in payload["warnings"]:
+            print(f"  - {warning}")
+    if payload.get("actions"):
+        print("actions:")
+        for action in payload["actions"]:
+            print(f"  - {action}")
+    if payload.get("suggestions"):
+        print("next:")
+        for suggestion in payload["suggestions"]:
+            print(f"  - {suggestion}")
+
+
+def _parse_args():
+    """Validate CLI arguments and return None after printing version information."""
+    parser = argparse.ArgumentParser(description="Search past Claude Code and Codex sessions")
+    parser.add_argument("query", nargs="?", help="Search query; optional in --list mode to filter listed sessions")
+    parser.add_argument("--list", action="store_true", help="List recent sessions; optional QUERY filters the list")
+    parser.add_argument("--project", help="Filter to sessions from an exact project path or its child paths")
+    parser.add_argument("--days", type=int, help="Only sessions from last N days")
+    parser.add_argument("--source", choices=["claude", "codex"], help="Filter by source (claude or codex)")
+    parser.add_argument("--limit", type=int, default=10, help="Max results (default: 10)")
+    parser.add_argument("--offset", type=int, default=0, help="Skip first N results (for pagination)")
+    parser.add_argument("--summary-len", type=int, default=120, help="Max summary length in output (default: 120)")
+    parser.add_argument("--no-summary", action="store_true", help="Hide per-session summary lines")
+    parser.add_argument("--include-subagents", action="store_true", help="Include subagent sessions in results")
+    parser.add_argument("--reindex", action="store_true", help="Force full rebuild of the index")
+    parser.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    parser.add_argument("--version", action="store_true", help="Show skill/version metadata and exit")
+    parser.add_argument("--doctor", action="store_true", help="Run local health checks and exit")
+    parser.add_argument("--fix", action="store_true", help="Apply safe auto-fixes (requires --doctor)")
+
+    args = parser.parse_args()
+    if args.limit <= 0:
+        parser.error("--limit must be > 0")
+    if args.offset < 0:
+        parser.error("--offset must be >= 0")
+    if args.summary_len <= 0:
+        parser.error("--summary-len must be > 0")
+    if args.fix and not args.doctor:
+        parser.error("--fix requires --doctor")
+    if args.version:
+        if any((args.list, args.query, args.doctor, args.reindex, args.fix)):
+            parser.error("--version cannot be combined with search/list/doctor options")
+        print_version(json_mode=args.json)
+        return
+    if args.doctor and any((args.list, args.query)):
+        parser.error("--doctor cannot be combined with search/list query arguments")
+    if args.doctor and args.reindex:
+        parser.error("--reindex cannot be combined with --doctor")
+    if not any((args.list, args.query, args.doctor)):
+        parser.error("QUERY is required unless --list or --doctor is used")
+    return args
+
+
+def _print_json_results(args, inc_sub, show_summary, total_sessions, total_messages, results, display_slugs):
+    """Print a nonempty result page with its filters and index totals."""
+    payload = {
+        "mode": "list" if args.list else "search",
+        "query": args.query,
+        "filters": {
+            "project": args.project,
+            "days": args.days,
+            "source": args.source,
+            "limit": args.limit,
+            "offset": args.offset,
+            "include_subagents": inc_sub,
+        },
+        "index": {
+            "total_sessions": total_sessions,
+            "total_messages": total_messages,
+        },
+        "output": {
+            "summary_len": args.summary_len,
+            "summary_enabled": show_summary,
+        },
+    }
+    payload["results"] = [
+        result_to_dict(
+            row,
+            display_slugs.get(row.session_id),
+            summary_len=args.summary_len,
+            include_summary=show_summary,
+        )
+        for row in results
+    ]
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def _print_text_results(args, show_summary, total_sessions, total_messages, results, display_slugs):
+    """Print numbered sessions with summaries, resume commands, and excerpts."""
+    verb = "Listed" if args.list else "Found"
+    print(f"{verb} {len(results)} sessions (index: {total_sessions} sessions, {total_messages} messages):\n")
+
+    for i, (session_id, source, file_path, project, slug, timestamp, excerpt, rank, summary) in enumerate(results, 1):
+        date = format_timestamp(timestamp, precise=True)
+        src_tag = f"[{source}]" if source else ""
+        parent_sid = subagent_parent_session_id(file_path)
+        subagent_tag = f" [subagent of {parent_sid}]" if parent_sid else ""
+        proj_name = Path(project).name if project else "unknown"
+        display_slug = display_slugs.get(session_id, slug)
+        session_id = public_session_id(session_id)
+        print(f"[{i}] {date} | {proj_name} {src_tag}{subagent_tag}")
+        summary_display = truncate_summary(summary, args.summary_len) if show_summary else ""
+        if summary_display:
+            print(f"    {summary_display}")
+        if project:
+            print(f"    Project: {project}")
+        print(f"    ID: {session_id}")
+        if display_slug and display_slug != session_id:
+            print(f"    Slug: {display_slug}")
+        if parent_sid:
+            print(f"    Parent: {parent_sid}")
+        if file_path:
+            print(f"    File: {file_path}")
+        resume_cmd = build_resume_command(source, project, session_id)
+        if resume_cmd:
+            print(f"    Resume: {resume_cmd}")
+        if excerpt:
+            excerpt_clean = make_excerpt(excerpt)
+            print(f"    > {excerpt_clean}")
+        print()
+
+
+def _read_results(conn, args, inc_sub):
+    """Read a result page from one snapshot, so a refresh by another process cannot change it halfway."""
+    conn.execute("BEGIN")
+    try:
+        if args.list:
+            return list_sessions(
+                conn,
+                project=args.project,
+                days=args.days,
+                source=args.source,
+                limit=args.limit,
+                query=args.query,
+                include_subagents=inc_sub,
+                offset=args.offset,
+            )
+        return search(
+            conn, args.query, project=args.project, days=args.days,
+            source=args.source, limit=args.limit, include_subagents=inc_sub,
+            offset=args.offset,
+        )
+    finally:
+        conn.rollback()
+
+
+def _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages):
+    """Run the requested search or listing and print the result page."""
+    results = _read_results(conn, args, inc_sub)
+    if not results:
+        if args.json:
+            payload = {
+                "mode": "list" if args.list else "search",
+                "query": args.query,
+                "filters": {
+                    "project": args.project,
+                    "days": args.days,
+                    "source": args.source,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "include_subagents": inc_sub,
+                },
+                "index": {
+                    "total_sessions": total_sessions,
+                    "total_messages": total_messages,
+                },
+                "output": {
+                    "summary_len": args.summary_len,
+                    "summary_enabled": show_summary,
+                },
+                "results": [],
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print("No sessions found." if args.list else "No matching sessions found.")
+        return
+
+    # Deduplicate slugs across results
+    display_slugs = deduplicate_slugs(results)
+
+    if args.json:
+        _print_json_results(args, inc_sub, show_summary, total_sessions, total_messages, results, display_slugs)
+        return
+
+    _print_text_results(args, show_summary, total_sessions, total_messages, results, display_slugs)
+
+
+def main():
+    """Run diagnostics or refresh and query the index, exiting with 1 on database open errors."""
+    _require_private_files()  # Even --version reads the database.
+    args = _parse_args()
+    if args is None:
+        return
+
+    inc_sub = args.include_subagents
+    show_summary = not args.no_summary
+
+    migrate_db_location()
+    try:
+        conn = _open_db()
+    except sqlite3.Error as e:
+        print(f"Error: cannot open database {DB_PATH}: {e}", file=sys.stderr)
+        sys.exit(1)
+    with closing(conn):
+        if args.doctor:
+            payload = build_doctor_payload(conn)
+            if args.fix:
+                actions = apply_doctor_fixes(conn, payload)
+                payload = build_doctor_payload(conn, fix_applied=True, actions=actions)
+            print_doctor(payload, json_mode=args.json)
+            return
+
+        # Index (single writer transaction for better concurrent safety)
+        t0 = time.time()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            indexed, skipped, total_sessions, total_messages, orphaned = index_sessions(conn, force=args.reindex)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        index_time = time.time() - t0
+
+        if indexed > 0:
+            print(f"Indexed {indexed} sessions in {index_time:.1f}s", file=sys.stderr)
+        if orphaned > 0:
+            print(f"Pruned {orphaned} orphaned sessions", file=sys.stderr)
+
+        _run_query(conn, args, inc_sub, show_summary, total_sessions, total_messages)
+
+
+def cli():
+    """Run main and return 1 when the database cannot be migrated, secured, read or updated."""
+    try:
+        main()
+    except StartupError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        print(f"Error: cannot read or update the index {DB_PATH}: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

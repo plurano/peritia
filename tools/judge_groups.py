@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.error
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -47,10 +48,13 @@ from input_identity import (
     write_tsv,
 )
 from llm_client import LLMClient, structured_request_parameters
+from overlap import MAX_SKILL_CHARS as MAX_COPY_CHARS
 from overlap import (
     Item,
+    OverlapEndpoints,
+    _read_candidate_skill,
     cosine_similarity,
-    load_candidates,
+    item_from_skill,
     load_embeddings,
     load_existing_skills,
     normalize_name,
@@ -63,6 +67,7 @@ DEFAULT_K = 3
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TIMEOUT = 300.0
 MAX_SKILL_CHARS = 6000
+BLOB_ID = re.compile(r"[0-9a-f]{40}")
 ATTEMPTS = 2
 GRADER_FLAGS = re.IGNORECASE
 GRADER_VERSION = f"regex-search-v1:{GRADER_FLAGS.name}"
@@ -114,9 +119,24 @@ def primary_class(members: list[str], member_funcs: dict[str, set[str]]) -> str:
     return max(eligible, key=lambda fn: counts[fn]) if eligible else ""
 
 
+def _copy_description(item: Item) -> str:
+    """Compare the parsed description before truncation for model input."""
+    text = unicodedata.normalize("NFKC", item.full_description or item.description)
+    return " ".join(text.casefold().split())
+
+
+def _copy_match(a: Item, b: Item, embeddings: dict[str, list[float]], use_vectors: bool) -> bool:
+    """Check same-name members against the evidence allowed for these endpoints."""
+    if not use_vectors:
+        description = _copy_description(a)
+        return bool(description) and description == _copy_description(b)
+    va, vb = embeddings.get(a.item_id), embeddings.get(b.item_id)
+    return bool(va and vb and len(va) == len(vb) and cosine_similarity(va, vb) >= 0.97)
+
+
 def _copy_original(
     a: str, b: str, items: dict[str, Item], metadata: dict[str, dict[str, str]],
-    embeddings: dict[str, list[float]], ranks: dict[str, int],
+    embeddings: dict[str, list[float]], ranks: dict[str, int], use_vectors: bool,
 ) -> str | None:
     """Prefer explicit provenance, then source rank, for a cross-source near-copy pair."""
     sources = {m: m.split(":", 1)[0] if ":" in m else "" for m in (a, b)}
@@ -135,8 +155,7 @@ def _copy_original(
     name_a, name_b = normalize_name(items[a].skill_name), normalize_name(items[b].skill_name)
     if not name_a or name_a != name_b:
         return None
-    va, vb = embeddings.get(a), embeddings.get(b)
-    if not va or not vb or len(va) != len(vb) or not cosine_similarity(va, vb) >= 0.97:
+    if not _copy_match(items[a], items[b], embeddings, use_vectors):
         return None
     if any(sources[m] not in ranks for m in (a, b)):
         return None
@@ -145,13 +164,13 @@ def _copy_original(
 
 def collapse_copies(
     members: list[str], items: dict[str, Item], metadata: dict[str, dict[str, str]],
-    embeddings: dict[str, list[float]], ranks: dict[str, int],
+    embeddings: dict[str, list[float]], ranks: dict[str, int], *, use_vectors: bool,
 ) -> tuple[list[str], dict[str, str]]:
     """Resolve copy chains to one upstream; leave conflicts and cycles for evaluation."""
     targets: dict[str, set[str]] = {m: set() for m in members}
     for i, a in enumerate(members):
         for b in members[i + 1:]:
-            original = _copy_original(a, b, items, metadata, embeddings, ranks)
+            original = _copy_original(a, b, items, metadata, embeddings, ranks, use_vectors)
             if original:
                 targets[b if original == a else a].add(original)
     resolved = {m: m for m in members if not targets[m]}
@@ -248,6 +267,52 @@ def load_member_functions(
     return mapping
 
 
+def _checkout_file(member: str, checkouts: Path) -> tuple[Path, Path]:
+    """Resolve a candidate's checkout and its skill file, which must lie inside."""
+    source, separator, path = member.partition(":")
+    if not separator:
+        source, path = "", member
+    root = (checkouts / source.replace("/", "__")).resolve()
+    target = (root / path).resolve()
+    if root not in target.parents and target != root:
+        raise ValueError(f"{member}: path leaves checkout")
+    return root, target
+
+
+def get_census_text(member: str, blob_id: str, checkouts: Path) -> str:
+    """Read the version of a candidate that the census recorded, even if the checkout was edited since."""
+    root, target = _checkout_file(member, checkouts)
+    if target.is_file():
+        text, current = _read_candidate_skill(target)
+        if current == blob_id:
+            return text
+    from adopt_skills import read_blob_text  # adopt_skills imports this module.
+
+    text = read_blob_text(root, blob_id) if BLOB_ID.fullmatch(blob_id) else ""
+    if not text:
+        raise ValueError(f"{member}: the checkout lacks the version that the census recorded (blob {blob_id}); "
+                         "check out the census pin, or rerun the census, candidate and overlap steps")
+    return text
+
+
+def load_members(
+    groups: list[dict[str, Any]], candidates_tsv: Path | None, checkouts: Path, skills_dir: Path,
+) -> tuple[dict[str, str], dict[str, Item]]:
+    """Read each member's text and copy input, for candidates as the census recorded them."""
+    rows = {f"{row['source']}:{row['path']}": row for row in _function_rows(candidates_tsv, None)
+            if row.get("verdict") == "candidate" and row.get("blob_id")}
+    items = {item.item_id: item for item in load_existing_skills(skills_dir)}
+    texts: dict[str, str] = {}
+    for member in sorted({member for group in groups for member in group["members"]}):
+        row = rows.get(member)
+        if row is None:
+            texts[member] = get_skill_text(member, checkouts, skills_dir, MAX_COPY_CHARS)
+            continue
+        texts[member] = get_census_text(member, row["blob_id"], checkouts)
+        items[member] = item_from_skill(member, row["blob_id"], row.get("skill_name", ""), texts[member])
+    return texts, items
+
+
 def get_skill_text(member: str, checkouts: Path, skills_dir: Path, max_chars: int | None = None) -> str:
     """Read the member's skill text up to the requested length within its checkout."""
     max_chars = MAX_SKILL_CHARS if max_chars is None else max_chars
@@ -266,14 +331,7 @@ def get_skill_text(member: str, checkouts: Path, skills_dir: Path, max_chars: in
                 return f.read(max_chars)
         return ""
     else:
-        if ":" in member:
-            source, path_str = member.split(":", 1)
-        else:
-            source, path_str = "", member
-        root = (checkouts / source.replace("/", "__")).resolve()
-        target = (root / path_str).resolve()
-        if root not in target.parents and target != root:
-            raise ValueError(f"{member}: path leaves checkout")
+        _, target = _checkout_file(member, checkouts)
         if target.is_file():
             with target.open(encoding="utf-8", errors="replace") as f:
                 return f.read(max_chars)
@@ -304,11 +362,16 @@ def grade_answer(
 
 def load_groups(groups_tsv: Path) -> list[dict[str, Any]]:
     """Load groups and reject duplicate group/member trial input IDs."""
+    return _load_groups_with_endpoints(groups_tsv)[0]
+
+
+def _load_groups_with_endpoints(groups_tsv: Path) -> tuple[list[dict[str, Any]], OverlapEndpoints]:
+    """Keep the groups and their verified endpoint IDs from one read."""
     groups: list[dict[str, Any]] = []
     seen_members: set[tuple[str, str]] = set()
-    with open_overlap_generation(groups_tsv) as (handle, _):
+    with open_overlap_generation(groups_tsv) as (handle, _, endpoints):
         if handle is None:
-            return groups
+            return groups, endpoints
         for row in csv.DictReader(handle, delimiter="\t"):
             group_id = row.get("group_id", "")
             members = [m.strip() for m in row.get("members", "").split(",") if m.strip()]
@@ -323,7 +386,7 @@ def load_groups(groups_tsv: Path) -> list[dict[str, Any]]:
                 "edges": row.get("edges", ""),
                 "has_existing": row.get("has_existing", "false") == "true",
             })
-    return groups
+    return groups, endpoints
 
 
 TrialSlot = tuple[str, str, str, int]
@@ -617,23 +680,23 @@ def _run_single_group(
     g: dict[str, Any],
     eval_tasks: dict[str, list[Task]],
     member_funcs: dict[str, set[str]],
-    checkouts: Path, skills_dir: Path, trials: TrialRunner, k: int,
+    texts: dict[str, str], trials: TrialRunner, k: int,
     items: dict[str, Item],
     embeddings: dict[str, list[float]],
     ranks: dict[str, int],
+    *, use_vectors: bool,
 ) -> dict[str, Any]:
     """Evaluate a group using current trial evidence and return its verdict row."""
     group_id, members = g["group_id"], g["members"]
-    texts = {m: get_skill_text(m, checkouts, skills_dir) for m in members}
-    metadata = {m: front_matter_or_empty(text) for m, text in texts.items()}
-    members, copies = collapse_copies(members, items, metadata, embeddings, ranks)
+    metadata = {m: front_matter_or_empty(texts[m]) for m in members}
+    members, copies = collapse_copies(members, items, metadata, embeddings, ranks, use_vectors=use_vectors)
     primary = primary_class(members, member_funcs)
     group_tasks = eval_tasks.get(primary, [])
     if primary and len(group_tasks) != 3:
         raise ValueError(f"{primary}: expected exactly three evaluation tasks")
 
     group_trials = [
-        trials.evaluate(group_id, member, texts[member], task, seed)
+        trials.evaluate(group_id, member, texts[member][:MAX_SKILL_CHARS], task, seed)
         for member in members
         for task in group_tasks
         for seed in range(1, k + 1)
@@ -684,6 +747,17 @@ def _write_verdicts(verdicts_out: Path, verdicts_rows: list[dict[str, Any]]) -> 
         os.replace(temporary, verdicts_out)
 
 
+def _use_copy_vectors(groups_tsv: Path, endpoints: OverlapEndpoints, embed_base_url: str, *, warn: bool) -> bool:
+    """Decide whether vectors may identify copies, naming the fallback when a given cache goes unused."""
+    allowed = endpoints.copy_vectors_allowed(embed_base_url)
+    if warn and not allowed:
+        reason = ("was not judged and embedded by the selected embedding endpoint" if endpoints.embed_endpoint
+                  else "does not record its endpoints. Rerun overlap to record them")
+        print(f"judge-groups: warning: comparing descriptions instead of vectors to find copies: "
+              f"{groups_tsv} {reason}.", file=sys.stderr)
+    return allowed
+
+
 def run(
     groups_tsv: Path,
     eval_tasks_json: Path,
@@ -714,7 +788,7 @@ def run(
         if k < 1:
             raise ValueError("k must be positive")
         base_url, embed_base_url = resolve_base_urls(base_url, embed_base_url)
-        groups = load_groups(groups_tsv)
+        groups, endpoints = _load_groups_with_endpoints(groups_tsv)
         if limit is not None:
             groups = groups[:limit]
 
@@ -723,24 +797,24 @@ def run(
         log = open_jsonl_history(trials_out, MAX_TRIAL_ROWS)
         done_trials = load_done_trials(trials_out)
         ranks = {s.repository: s.rank for s in load_sources(sources_path)}
-        if cache_path is not None and not cache_path.is_file():
-            raise ValueError(f"embedding cache not found: {cache_path}")
-        candidates = load_candidates(candidates_tsv, checkouts) if candidates_tsv is not None else []
-        items = {item.item_id: item for item in candidates + load_existing_skills(skills_dir)}
+        texts, items = load_members(groups, candidates_tsv, checkouts, skills_dir)
 
         provider = provider_id(base_url)
+        use_vectors = _use_copy_vectors(groups_tsv, endpoints, embed_base_url, warn=bool(groups and cache_path))
+        if use_vectors and cache_path is not None and not cache_path.is_file():
+            raise ValueError(f"embedding cache not found: {cache_path}")
         embeddings = load_embeddings(cache_path, list(items.values()),
                                      embed_model or os.environ.get("PERITIA_LLM_EMBED_MODEL", ""),
-                                     embed_base_url, embed_dims)
+                                     embed_base_url, embed_dims) if use_vectors else {}
         model_str = model or os.environ.get("PERITIA_LLM_MODEL") or ""
         judge_model_str = judge_model or os.environ.get("PERITIA_LLM_JUDGE_MODEL") or ""
         chat_fn, judge_fn = _init_callables(base_url, model_str, judge_model_str, timeout, chat_fn, judge_fn)
         trials = TrialRunner(log, done_trials, chat_fn, judge_fn, model_str, judge_model_str, provider, temperature)
         verdicts_rows = [
-            _run_single_group(g, eval_tasks, member_funcs, checkouts, skills_dir, trials, k, items, embeddings, ranks)
+            _run_single_group(g, eval_tasks, member_funcs, texts, trials, k, items,
+                              embeddings, ranks, use_vectors=use_vectors)
             for g in groups
         ]
-
         _write_verdicts(verdicts_out, verdicts_rows)
         return verdicts_rows
 
@@ -783,7 +857,7 @@ def summary(verdicts_path: Path) -> str:
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Parse group judging options and require an embedding model when using a cache."""
+    """Parse group judging options and check the endpoints."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -815,8 +889,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     args = parser.parse_args(argv)
     if args.command == "run":
-        if args.cache is not None and not args.embed_model:
-            parser.error("--cache requires --embed-model (or set PERITIA_LLM_EMBED_MODEL)")
         try:
             args.base_url, args.embed_base_url = resolve_base_urls(args.base_url, args.embed_base_url)
         except ValueError as error:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import html
 import io
 import json
 import os
@@ -24,7 +25,8 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 
 # isort: split
@@ -65,6 +67,8 @@ from licence_text import (
     MAX_LICENCE_BYTES,
     unreviewed_licence_notices,
 )
+from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 MAX_FILES = 200
 MAX_BYTES = 2 * 1024 * 1024
@@ -147,10 +151,10 @@ def read_rows(path, required):
 
 def _read_group_rows(path):
     """Use the verified groups snapshot for adoption."""
-    with overlap.open_overlap_generation(path) as (handle, _):
+    with overlap.open_overlap_generation(path) as (handle, _, endpoints):
         if handle is None:
             raise FileNotFoundError(path)
-        return _read_rows(path, handle, {'members'})
+        return _read_rows(path, handle, {'members'}), endpoints
 
 
 def candidate_id(row):
@@ -162,7 +166,8 @@ def inputs(candidates, groups, census):
     candidate_rows = read_rows(candidates, {'source', 'path', 'skill_name', 'verdict',
                                             'licence', 'licence_evidence', 'functions'})
     census = read_rows(census, {'source', 'path', 'pin'})
-    groups = _read_group_rows(groups)
+    groups_path = groups
+    groups, endpoints = _read_group_rows(groups_path)
     order, pins = {}, {}
     for index, row in enumerate(census):
         source, pin = row['source'], row['pin']
@@ -173,6 +178,9 @@ def inputs(candidates, groups, census):
     selected = [row for row in candidate_rows if row['verdict'] == 'candidate']
     if len({candidate_id(row) for row in selected}) != len(selected):
         raise ValueError('duplicate candidate rows')
+    if not endpoints.screened(candidate_id(row) for row in selected):
+        raise ValueError(f'{groups_path}: overlap compared a different set of candidates; rerun overlap.py with this '
+                         'candidate table and without --limit, or remove candidates whose checkout is missing')
     selected.sort(key=lambda row: (order.get(candidate_id(row), MAX_ROWS), candidate_id(row)))
     grouped = {member.strip() for row in groups for member in row['members'].split(',')}
     group_map = {}
@@ -182,7 +190,7 @@ def inputs(candidates, groups, census):
             m = member.strip()
             if m:
                 group_map[m] = gid
-    return selected, grouped, order, pins, groups, group_map, candidate_rows
+    return selected, grouped, order, pins, groups, group_map, candidate_rows, endpoints
 
 
 def safe_path(raw):
@@ -679,15 +687,184 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     return normalized, patched
 
 
+NAME_END = r'[\w.+-]'  # a character that continues a file or folder name
+REFERENCE_DELIMITERS = r'\s`"\'()<>\[\]'
+WEB_ADDRESS = re.compile(rf'https?://[^{REFERENCE_DELIMITERS}]*', re.IGNORECASE)
+# Without text_join, an escaped character keeps its backslash, which can be a Windows path separator.
+MARKDOWN = MarkdownIt('commonmark', {'maxNesting': 100}).disable('text_join')
+
+
+class HtmlSource(HTMLParser):
+    """Collect HTML as a reader sees it: entities decoded everywhere, percent escapes only in URI attributes."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Keep local attribute values, and the tag as written unless it holds a web address."""
+        local = [(name, value) for name, value in attrs if value and not WEB_ADDRESS.match(value.strip())]
+        if len(local) == sum(bool(value) for _, value in attrs):
+            self.parts.append(self.get_starttag_text() or '')  # A placeholder such as <scripts/run.py> parses as a tag.
+        self.parts.extend(f' "{urllib.parse.unquote(value) if name in ("href", "src") else value}" '
+                          for name, value in local)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Keep names on both sides of a closing tag apart."""
+        self.parts.append(f'</{tag}>')
+
+    def handle_data(self, data: str) -> None:
+        """Keep text, which can hold a literal percent sign."""
+        self.parts.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        """Keep a name in a comment or declaration apart from the text around it."""
+        self.parts.append(f' {data} ')
+
+    handle_decl = handle_pi = unknown_decl = handle_comment
+
+
+def html_source(text: str) -> str:
+    """Decode raw HTML without its web addresses in attributes."""
+    parser = HtmlSource()
+    parser.feed(text)
+    parser.close()
+    return ''.join(parser.parts)
+
+
+EMPHASIS = {'em_open', 'em_close', 'strong_open', 'strong_close'}
+
+
+def inline_source(tokens: list[Token], emphasis: bool) -> str:
+    """Rebuild inline Markdown without its web links and images, and with or without its emphasis marks."""
+    parts: list[str] = []
+    in_web_link = False
+    for token in tokens:
+        if token.type == 'link_close':
+            in_web_link = False
+            continue  # An autolink's closing token carries markup that is not part of the text.
+        if in_web_link:
+            continue
+        if token.type in ('link_open', 'image'):
+            target = str(token.attrGet('href') or token.attrGet('src') or '')
+            is_web = WEB_ADDRESS.match(target) is not None
+            in_web_link = is_web and token.type == 'link_open'
+            parts.append(' ' if is_web else f' ({urllib.parse.unquote(target)} "{token.attrGet("title") or ""}") ')
+            parts.append('' if is_web else token.content)
+        elif token.type in ('softbreak', 'hardbreak'):
+            parts.append('\n')
+        elif token.type == 'code_inline':
+            parts.append(f'`{token.content}`')
+        elif token.type == 'html_inline':
+            parts.append(html_source(token.content))
+        elif token.type == 'text_special' and token.info == 'escape':
+            parts.append(token.markup)
+        elif emphasis or token.type not in EMPHASIS:
+            parts.append(token.content or token.markup)
+    return ''.join(parts)
+
+
+def without_web_links(text: str, emphasis: bool = True) -> str:
+    """Keep the text, code and local links of a Markdown document, but no link to the web."""
+    env: dict = {}
+    parts: list[str] = []
+    for token in MARKDOWN.parse(text, env):
+        if token.type == 'inline':
+            parts.append(inline_source(token.children or [], emphasis))
+        elif token.type == 'html_block':
+            parts.append(html_source(token.content))
+        else:
+            parts.append(f'{token.info} {token.content}')
+    parts.extend(urllib.parse.unquote(link['href']) for link in env.get('references', {}).values()
+                 if not WEB_ADDRESS.match(link['href']))
+    return WEB_ADDRESS.sub(' ', '\n'.join(parts))
+
+
+def names_file(document: Path, rel: str) -> bool:
+    """Whether the document names its own copy of the file, which a link to the web does not.
+
+    A link to another file whose path ends the same way counts too. That refuses a skill that could be adopted, which the
+    report shows. Ruling such links out could miss a name and drop a file that the skill needs.
+    """
+    text = document.read_text(encoding='utf-8', errors='replace')
+    # Emphasis marks can be part of a name, as in __init__.py, or surround one, as in _scripts/run.py_.
+    readings = [without_web_links(text), without_web_links(text, emphasis=False)]
+    if '://' not in html.unescape(text):
+        readings.append(text)
+    return any(text_names_file(reading, rel) for reading in readings)
+
+
+def text_names_file(text: str, rel: str) -> bool:
+    """Whether the text contains the file's name, in its own folder if one is given."""
+    text = text.replace('\\', '/')
+    parts = Path(rel).parts
+    wanted, name = parts[:-1], parts[-1]
+    delimiters = re.compile(rf'[{REFERENCE_DELIMITERS}]')
+    slashes = re.compile('/')
+    named: list[str] = []
+    scanned = component_start = 0
+    # Match on the full text so the lookahead sees beyond the current component.
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/+-]|\.\w)', text):
+        pos = found.start()
+        # Skip tokens without a match. Only resolve folders since the last delimiter.
+        for delimiter in delimiters.finditer(text, scanned, pos):
+            named.clear()
+            component_start = delimiter.end()
+        for slash in slashes.finditer(text, max(scanned, component_start), pos):
+            resolve_folder(named, text[component_start:slash.start()])
+            component_start = slash.end()
+        scanned = pos
+        if pos != component_start:  # A joined name ignores folders unless it continues a longer name.
+            if not re.fullmatch(NAME_END, text[pos - 1]):
+                return True
+        elif same_folders(named, wanted):
+            return True
+    return False
+
+
+def resolve_folder(named: list[str], part: str) -> None:
+    """Apply one completed path component to the current token's folder stack."""
+    if part == '..':
+        del named[-1:]
+    elif part not in ('', '.'):
+        named.append(part)
+
+
+def same_folders(named: list[str], wanted: tuple[str, ...]) -> bool:
+    """Allow a wrapper such as 'path=' or a folder cut short at a reference delimiter."""
+    shared = min(len(named), len(wanted))
+    if not shared:
+        return True
+    first, *rest = named[-shared:]
+    if tuple(rest) != wanted[len(wanted) - shared + 1:]:
+        return False
+    target = wanted[-shared]
+    if len(first) == len(target):
+        return first == target
+    if len(named) > shared:
+        return False
+    if len(first) < len(target):
+        boundary = target[-len(first) - 1]
+        return target.endswith(first) and re.fullmatch(rf'[{REFERENCE_DELIMITERS}]', boundary) is not None
+    return first.endswith(target) and not re.fullmatch(NAME_END, first[-len(target) - 1])
+
+
 def drop_gate_refused(skill: Path, message: str, dropped: dict[str, str]) -> bool:
+    """Remove and record rejected files, returning False for missing or protected targets."""
     pairs = re.findall(r'([A-Za-z0-9_,\s-]+) in (\S+)', message)
     if not pairs:
         return False
-    for rules, relpath in pairs[:MAX_FILES]:
-        rel = relpath.rstrip(';')
+    refused = [(rules, relpath.rstrip(';')) for rules, relpath in pairs[:MAX_FILES]]
+    # ORIGIN.md lists files only to record what adoption changed.
+    ignored = {'ORIGIN.md', *(rel for _, rel in refused)} - {'SKILL.md'}
+    kept = [path for path in sorted(skill.rglob('*'))[:MAX_ROWS]
+            if _is_skill_markdown(path, skill) and path.relative_to(skill).as_posix() not in ignored]
+    for rules, rel in refused:
         if rel == 'SKILL.md':
             return False
         if not (skill / rel).is_file():
+            return False
+        if any(names_file(document, rel) for document in kept):
             return False
         drop_file(skill, rel)
         dropped[rel] = rules.strip()
@@ -999,11 +1176,8 @@ def write_index(root: Path, adopted_map: dict[str, dict] | None = None,
     return True
 
 
-def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
-    """Read the pinned skill up to MAX_BYTES when a sparse checkout omits its working-tree file."""
-    if not pin or not checkout.is_dir():
-        return ''
-    spec = f'{pin}:{path}'
+def read_blob_text(checkout: Path, spec: str) -> str:
+    """Read the start of a blob of up to MAX_BYTES from the checkout's history, or nothing if it is not there."""
     try:
         size = int(git(checkout, 'cat-file', '-s', spec).decode('utf-8').strip())
         if size < 0 or size > MAX_BYTES:
@@ -1012,6 +1186,13 @@ def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
         return data.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')[:overlap.MAX_SKILL_CHARS]
     except (Refused, OSError, ValueError, subprocess.SubprocessError):
         return ''
+
+
+def _pinned_member_text(checkout: Path, pin: str | None, path: str) -> str:
+    """Read the skill at the census pin, up to MAX_BYTES, whether or not the working tree holds it."""
+    if not pin or not checkout.is_dir():
+        return ''
+    return read_blob_text(checkout, f'{pin}:{path}')
 
 
 def _adopted_member_text(skills_dir: Path, source: str, path: str) -> str:
@@ -1035,14 +1216,19 @@ def _adopted_member_text(skills_dir: Path, source: str, path: str) -> str:
 
 
 def get_member_skill_text(member: str, checkouts: Path, skills_dir: Path, pins: dict[str, str] | None = None) -> str:
-    """Read the member's overlap input from its checkout, pinned blob, or adopted copy."""
+    """Read the member's overlap input at its census pin, or nothing if the pin cannot be read.
+
+    Edits in the working tree do not count, and an adopted copy may have been renamed. Both are read only
+    for a member without a census pin.
+    """
+    source, separator, path = member.partition(':')
+    pin = (pins or {}).get(source) if separator else None
+    if pin:
+        return _pinned_member_text(checkouts / source.replace('/', '__'), pin, path)
     text = get_skill_text(member, checkouts, skills_dir, max_chars=overlap.MAX_SKILL_CHARS)
-    if text or ':' not in member:
+    if text or not separator:
         return text
-    source, path = member.split(':', 1)
-    checkout = checkouts / source.replace('/', '__')
-    pinned_text = _pinned_member_text(checkout, (pins or {}).get(source), path)
-    return pinned_text or _adopted_member_text(skills_dir, source, path)
+    return _adopted_member_text(skills_dir, source, path)
 
 
 def _copy_ranks(sources):
@@ -1078,13 +1264,16 @@ class CopyEmbeddingInputs:
     dims: int | None
     refill_paths: tuple[Path, Path, Path] | None = None
     judge_model: str = ''
+    producer: overlap.OverlapEndpoints = overlap.OverlapEndpoints()
 
     def refill_command(self) -> str:
-        """Show which overlap command populates the needed cache."""
+        """Show the overlap command that fills the cache, with only the endpoint the adopter selected.
+
+        The groups may be a copy from someone else, so a recorded endpoint is never filled in: the command
+        sends skill descriptions to both endpoints and the judge API key to the judge.
+        """
         args = ['python3', 'tools/overlap.py', 'run', '--cache', str(self.cache or 'embed-cache.json'),
                 '--embed-model', self.model or 'MODEL']
-        if self.endpoint:
-            args += ['--base-url', provider_id(self.endpoint)]
         if self.dims is not None:
             args += ['--embed-dims', str(self.dims)]
         if self.refill_paths is not None:
@@ -1093,57 +1282,108 @@ class CopyEmbeddingInputs:
         env_judge = os.environ.get('PERITIA_LLM_JUDGE_MODEL', '')
         if self.judge_model and not env_judge:
             args += ['--judge-model', self.judge_model]
-        cmd = shlex.join(args)
+        cmd = shlex.join(args) + ' --base-url <judge-url>'
+        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
+        if not judge or embed != judge:
+            cmd += f' --embed-base-url {shlex.quote(embed) if self.selected_producer() else "<embed-url>"}'
         if not self.judge_model and not env_judge:
             cmd += ' --judge-model <model>'
         return cmd
 
+    def selected_producer(self) -> bool:
+        """Whether the adopter selected the embedding endpoint that the generation records."""
+        return bool(self.producer.embed_endpoint) and provider_id(self.endpoint) == self.producer.embed_endpoint
+
+    def refill_hint(self) -> str:
+        """Name the recorded endpoints and leave the choice to send data to them with the adopter."""
+        judge, embed = self.producer.judge_endpoint, self.producer.embed_endpoint
+        command = self.refill_command()
+        hint = (f'run {command} after replacing <judge-url> with the judge endpoint of the original overlap run '
+                f'({"recorded as " + shlex.quote(judge) if judge else "not recorded"}); it receives skill names, '
+                'descriptions and PERITIA_LLM_API_KEY, so check that you trust it with them')
+        if '<embed-url>' in command:
+            hint += (f'; replace <embed-url> with its embedding endpoint '
+                     f'({"recorded as " + shlex.quote(embed) if embed else "not recorded"}), '
+                     'which receives names and descriptions')
+        if embed and not self.selected_producer():
+            hint += f'; then adopt with --embed-base-url {shlex.quote(embed)}'
+        return hint
+
     def require_cache(self) -> Path:
-        """Require a cache and model only when grouped adoption reads embeddings."""
+        """Require a cache and model when vectors decide copies."""
         if self.cache is None or not self.model:
-            raise ValueError(f'--include-grouped requires --cache and --embed-model; run {self.refill_command()}')
+            raise ValueError('--include-grouped requires --cache and --embed-model: '
+                             'pass the cache and model of the overlap run that wrote the groups file')
         return self.cache
 
 
 def _copy_embedding_inputs(cache, model, base_url, embed_base_url, dims, include_grouped, *, refill_paths=None):
-    """Resolve the embedding endpoint only for grouped adoption or explicit options."""
+    """Validate the endpoint that selects the cache, ignoring an unused inherited judge."""
     if base_url == '':
         validate_base_url(base_url, '--base-url')
-    _, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped and embed_base_url is None)
-    embedding = CopyEmbeddingInputs(Path(cache) if cache is not None else None,
-                                    model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
-                                    endpoint, dims, refill_paths)
-    if include_grouped:
-        embedding.require_cache()
-    return embedding
+    if include_grouped and base_url is None and embed_base_url is not None:
+        endpoint = validate_base_url(embed_base_url, '--embed-base-url')
+    else:
+        _, endpoint = resolve_base_urls(base_url, embed_base_url, inherit=include_grouped)
+    # Whether a cache and model are needed is known only once the generation is read.
+    return CopyEmbeddingInputs(Path(cache) if cache is not None else None,
+                               model or os.environ.get('PERITIA_LLM_EMBED_MODEL', ''),
+                               endpoint, dims, refill_paths)
 
 
-def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs):
-    """Defer adoption where current vectors or explicit provenance cannot support it."""
+def _group_copy_decisions(group, items, metadata, embeddings, ranks, embedding: CopyEmbeddingInputs, *, use_vectors):
+    """Decide the copies in a group, and defer the rest if a member cannot be compared.
+
+    A member that looks like an original may copy the one that is missing. Only an original that another
+    member names in its front matter is certain without it.
+    """
     members = [m.strip() for m in group['members'].split(',') if m.strip()]
-    missing = [m for m in members if m not in embeddings]
-    if not missing:
-        return collapse_copies(members, items, metadata, embeddings, ranks)[1]
+    _, copies = collapse_copies(members, items, metadata, embeddings, ranks, use_vectors=use_vectors)
+    unread = [m for m in members if m not in items]
+    missing = [m for m in members if m in items and m not in embeddings] if use_vectors else []
+    if not unread and not missing:
+        return copies
 
     group_id = group.get('group_id', '')
-    print(
-        f"group {group_id}: missing embedding vectors for {', '.join(missing)}; "
-        f"run {embedding.refill_command()} "
-        "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
-        "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
-        "rerunning; checkouts that contain the files can run the printed command unchanged)",
-        file=sys.stderr,
-    )
-    _, copies = collapse_copies(members, items, metadata, {}, ranks)
-    originals = {reason.removeprefix('copy-of:') for reason in copies.values()}
-    return {**dict.fromkeys((m for m in members if m not in originals), 'missing-embedding-vector'), **copies}
+    if unread:
+        print(f"group {group_id}: cannot read the skill text of {', '.join(unread)}; fetch the census pin into the "
+              'checkout, or rerun the census if the skill is gone', file=sys.stderr)
+    if missing:
+        print(
+            f"group {group_id}: missing embedding vectors for {', '.join(missing)}; "
+            f"{embedding.refill_hint()} "
+            "(files absent from the working tree are skipped by overlap; restore only the listed member path at the "
+            "census pin, e.g. git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>, before "
+            "rerunning; checkouts that contain the files need no restore)",
+            file=sys.stderr,
+        )
+    _, named = collapse_copies(members, {}, metadata, {}, ranks, use_vectors=use_vectors)
+    originals = {reason.removeprefix('copy-of:') for reason in named.values()}
+    reason = 'missing-skill-text' if unread else 'missing-embedding-vector'
+    return {**dict.fromkeys((m for m in members if m not in originals), reason), **copies}
 
 
-def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs):
-    """Resolve grouped copies using provenance and embeddings bound to the current inputs."""
+def _copy_vectors(items: list[overlap.Item], embedding: CopyEmbeddingInputs) -> dict[str, list[float]]:
+    """Read the vectors that decide copies, naming the command that fills an unusable cache."""
     cache_path = embedding.require_cache()
     if not cache_path.is_file():
-        raise ValueError(f'embedding cache not found: {cache_path}; run {embedding.refill_command()}')
+        raise ValueError(f'embedding cache not found: {cache_path}; {embedding.refill_hint()}')
+    try:
+        return overlap.load_embeddings(cache_path, items, embedding.model, embedding.endpoint, embedding.dims,
+                                       require_namespace=True)
+    except overlap.MissingEmbeddingNamespace as error:
+        raise ValueError(f'{error}; {embedding.refill_hint()}') from error
+
+
+def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, embedding: CopyEmbeddingInputs,
+                   *, endpoints: overlap.OverlapEndpoints):
+    """Resolve grouped copies using provenance, then vectors or local descriptions."""
+    if group_rows and not endpoints.embed_endpoint:
+        raise ValueError('the groups file does not record which endpoints produced it, so --include-grouped cannot '
+                         'repeat its copy decisions; rerun python3 tools/overlap.py run with the endpoints of the '
+                         'original run')
+    embedding = replace(embedding, producer=endpoints)
+    use_vectors = endpoints.copy_vectors_allowed(embedding.endpoint)
     ranks = _copy_ranks(sources)
     cand_by_cid = {candidate_id(r): r for r in all_candidates}
     all_members = {m.strip() for grow in group_rows for m in grow['members'].split(',') if m.strip()}
@@ -1155,15 +1395,15 @@ def resolve_copies(group_rows, checkouts, root, pins, all_candidates, sources, e
         metadata[m] = front_matter_or_empty(text)
         if text:
             items[m] = _copy_item(m, cand_by_cid.get(m), text, skills_dir)
-    try:
-        embeddings = overlap.load_embeddings(cache_path, list(items.values()), embedding.model, embedding.endpoint,
-                                             embedding.dims, require_namespace=True)
-    except overlap.MissingEmbeddingNamespace as error:
-        raise ValueError(f'{error}; run {embedding.refill_command()}') from error
+    embeddings = _copy_vectors(list(items.values()), embedding) if use_vectors else {}
+    if group_rows and not use_vectors:
+        print('adopt-skills: comparing descriptions instead of vectors to find copies, because the selected '
+              'embedding endpoint did not both judge and embed these groups', file=sys.stderr)
 
     copies_map = {}
     for grow in group_rows:
-        copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding))
+        copies_map.update(_group_copy_decisions(grow, items, metadata, embeddings, ranks, embedding,
+                                                use_vectors=use_vectors))
     return copies_map
 
 
@@ -1972,21 +2212,23 @@ def run(candidates, groups, census, checkouts, root=Path('.'), *, apply=False,
         include_grouped=False, cache=None, sources=None, embed_model=None, base_url=None, embed_dims=None,
         embed_base_url=None):
     """Preview adoption with the selected overlap cache namespace, or reconcile and publish when applying."""
-    embedding = _copy_embedding_inputs(cache, embed_model, base_url, embed_base_url, embed_dims, include_grouped,
-                                       refill_paths=(candidates, checkouts, root / 'skills'))
+    refill_paths = (candidates, checkouts, root / 'skills')
     if download_runner is not None:
         runner = download_runner
     if runner is None:
         runner = default_download_runner
     root, checkouts = root.resolve(), checkouts.resolve()
     report_file = resolve_report_path(report, root)
-    parsed = inputs(candidates, groups, census)
     if (report is not None and Path(report).is_symlink()) or (
         report_file is not None and report_file.is_symlink()
     ):
         raise _output_symlink_error('report')
     with output_lock(root / APPLY_LOCK_PREFIX) if apply else nullcontext():
+        # Undoing an interrupted run must not depend on the inputs of the next one.
         _reconcile_publish_journal(root, apply=apply)
+        embedding = _copy_embedding_inputs(cache, embed_model, base_url, embed_base_url, embed_dims, include_grouped,
+                                           refill_paths=refill_paths)
+        parsed = inputs(candidates, groups, census)
         _check_output_symlinks(root, report_file, raw_report=report)
         opts = _RunOptions(
             apply=apply, reader=reader, gates=GateOptions(gate=gate, hiss_gate=hiss_gate),
@@ -2027,8 +2269,9 @@ def _check_output_symlinks(
 
 def _evaluate_and_publish(root: Path, checkouts: Path, parsed: tuple, opts: _RunOptions) -> list[dict]:
     """Read current root state, stage selected skills, and publish when applying."""
-    selected, grouped, order, pins, group_rows, group_map, all_candidates = parsed
-    copies_map = (resolve_copies(group_rows, checkouts, root, pins, all_candidates, opts.sources, opts.embedding)
+    selected, grouped, order, pins, group_rows, group_map, all_candidates, endpoints = parsed
+    copies_map = (resolve_copies(group_rows, checkouts, root, pins, all_candidates, opts.sources, opts.embedding,
+                                 endpoints=endpoints)
                   if opts.include_grouped else {})
     metadata = initial_metadata(root)
     skills_dir = root / SKILLS_DIR
@@ -2063,7 +2306,7 @@ def main(argv=None):
     parser.add_argument('--apply', action='store_true', help='write accepted skills and attribution')
     parser.add_argument('--report', help=f'write {DEFAULT_REPORT_FILE} to this path')
     parser.add_argument('--include-grouped', action='store_true', help='adopt overlap-group members except collapsed copies')
-    parser.add_argument('--cache', type=Path, default=None, help='embedding cache JSON path (required by --include-grouped)')
+    parser.add_argument('--cache', type=Path, default=None, help='embedding cache JSON path (required by --include-grouped when vectors decide copies)')
     parser.add_argument('--embed-model', default=os.environ.get('PERITIA_LLM_EMBED_MODEL'),
                         help='model for cached embeddings (PERITIA_LLM_EMBED_MODEL)')
     parser.add_argument('--base-url', help='default provider URL (PERITIA_LLM_BASE_URL)')

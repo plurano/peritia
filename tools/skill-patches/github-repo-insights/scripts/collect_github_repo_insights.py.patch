@@ -1,0 +1,421 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/scripts/collect_github_repo_insights.py
++++ b/scripts/collect_github_repo_insights.py
+@@ -5,18 +5,21 @@
+ 
+ import argparse
+ import json
++import os
+ import re
++import shutil
+ import subprocess
+ import sys
++import tempfile
+ from collections import Counter
+ from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ from typing import Any
+ 
+-
+ SCHEMA_VERSION = 1
+ WINDOW_DAYS = 14
+ MAX_STAR_PAGES = 100
++GH_TIMEOUT_SECONDS = 60
+ REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+ STAR_QUERY = """
+ query($owner: String!, $name: String!, $cursor: String) {
+@@ -35,13 +38,26 @@
+     """Raised when a required GitHub request fails."""
+ 
+ 
++def run_gh_process(args: list[str]) -> subprocess.CompletedProcess[str]:
++    """Return the completed gh process or raise GitHubError if it times out."""
++    gh = shutil.which("gh")
++    if gh is None:
++        raise FileNotFoundError("gh")
++    try:
++        return subprocess.run(
++            [gh, *args],
++            check=False,
++            capture_output=True,
++            text=True,
++            timeout=GH_TIMEOUT_SECONDS,
++        )
++    except subprocess.TimeoutExpired as exc:
++        raise GitHubError(f"gh gave no answer within {GH_TIMEOUT_SECONDS} seconds") from exc
++
++
+ def run_gh(args: list[str]) -> Any:
+-    result = subprocess.run(
+-        ["gh", *args],
+-        check=False,
+-        capture_output=True,
+-        text=True,
+-    )
++    """Return decoded JSON or raise GitHubError on timeout, command failure, or invalid JSON."""
++    result = run_gh_process(args)
+     if result.returncode != 0:
+         message = result.stderr.strip() or result.stdout.strip() or "unknown gh error"
+         raise GitHubError(message)
+@@ -52,10 +68,12 @@
+ 
+ 
+ def api(endpoint: str) -> Any:
++    """Return the decoded GitHub API response or raise GitHubError if the request fails."""
+     return run_gh(["api", endpoint])
+ 
+ 
+ def optional_api(endpoint: str, warnings: list[str], label: str) -> Any | None:
++    """Return the API response or record a labeled warning and return None on GitHubError."""
+     try:
+         return api(endpoint)
+     except GitHubError as exc:
+@@ -64,11 +82,9 @@
+ 
+ 
+ def detect_repository() -> str:
+-    result = subprocess.run(
+-        ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+-        check=False,
+-        capture_output=True,
+-        text=True,
++    """Return the checkout's owner and repository name or raise GitHubError if detection fails."""
++    result = run_gh_process(
++        ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]
+     )
+     if result.returncode != 0 or not result.stdout.strip():
+         raise GitHubError(
+@@ -78,6 +94,7 @@
+ 
+ 
+ def iso_day(value: str) -> str:
++    """Return the ISO calendar date or raise ValueError for an invalid timestamp."""
+     return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+ 
+ 
+@@ -86,6 +103,7 @@
+     start: datetime,
+     end: datetime,
+ ) -> list[dict[str, Any]]:
++    """Return daily counts and uniques for the inclusive window, filling gaps with zeros."""
+     by_day: dict[str, dict[str, int]] = {}
+     for entry in entries or []:
+         day = iso_day(str(entry["timestamp"]))
+@@ -112,6 +130,7 @@
+     start: datetime,
+     end: datetime,
+ ) -> list[dict[str, Any]]:
++    """Return a count for each day from start through end, using zero for missing days."""
+     return [
+         {
+             "date": (start + timedelta(days=offset)).date().isoformat(),
+@@ -122,6 +141,7 @@
+ 
+ 
+ def comparison(daily: list[dict[str, Any]]) -> dict[str, Any]:
++    """Compare the last two seven-day totals or report fewer than 14 days of data."""
+     values = [int(item.get("count", 0)) for item in daily]
+     if len(values) < 14:
+         return {
+@@ -142,11 +162,45 @@
+ 
+ 
+ def peak(daily: list[dict[str, Any]]) -> dict[str, Any] | None:
++    """Return the first day with the highest count or None for an empty series."""
+     if not daily:
+         return None
+     return max(daily, key=lambda item: int(item.get("count", 0)))
+ 
+ 
++def star_page(owner: str, name: str, cursor: str | None) -> dict[str, Any]:
++    """Fetch a page of stargazers before the cursor or the latest page if no cursor is set."""
++    args = [
++        "api",
++        "graphql",
++        "-f",
++        f"query={STAR_QUERY}",
++        "-f",
++        f"owner={owner}",
++        "-f",
++        f"name={name}",
++    ]
++    if cursor:
++        args.extend(["-f", f"cursor={cursor}"])
++    return run_gh(args)["data"]["repository"]["stargazers"]
++
++
++def count_star_edges(
++    edges: list[dict[str, Any]],
++    counts: Counter[str],
++    start: datetime,
++    end: datetime,
++) -> datetime | None:
++    """Count the stars inside the window and return the oldest star of the page."""
++    oldest: datetime | None = None
++    for edge in edges:
++        starred_at = datetime.fromisoformat(edge["starredAt"].replace("Z", "+00:00"))
++        oldest = starred_at if oldest is None else min(oldest, starred_at)
++        if start <= starred_at < end + timedelta(days=1):
++            counts[starred_at.date().isoformat()] += 1
++    return oldest
++
++
+ def collect_recent_stars(
+     owner: str,
+     name: str,
+@@ -154,45 +208,24 @@
+     end: datetime,
+     warnings: list[str],
+ ) -> tuple[int | None, list[dict[str, Any]], str]:
++    """Return total stars, daily additions, and status, warning on errors or truncation."""
+     cursor: str | None = None
+     total_count: int | None = None
+     counts: Counter[str] = Counter()
+-    page_count = 0
+     status = "available"
+ 
+     try:
+-        while True:
+-            page_count += 1
+-            args = [
+-                "api",
+-                "graphql",
+-                "-f",
+-                f"query={STAR_QUERY}",
+-                "-F",
+-                f"owner={owner}",
+-                "-F",
+-                f"name={name}",
+-            ]
+-            if cursor:
+-                args.extend(["-F", f"cursor={cursor}"])
+-            payload = run_gh(args)
+-            connection = payload["data"]["repository"]["stargazers"]
++        for page_count in range(1, MAX_STAR_PAGES + 1):
++            connection = star_page(owner, name, cursor)
+             total_count = int(connection["totalCount"])
+-            edges = connection.get("edges") or []
+-
+-            oldest: datetime | None = None
+-            for edge in edges:
+-                starred_at = datetime.fromisoformat(edge["starredAt"].replace("Z", "+00:00"))
+-                oldest = starred_at if oldest is None else min(oldest, starred_at)
+-                if start <= starred_at < end + timedelta(days=1):
+-                    counts[starred_at.date().isoformat()] += 1
++            oldest = count_star_edges(connection.get("edges") or [], counts, start, end)
+ 
+             page_info = connection["pageInfo"]
+             if not page_info.get("hasPreviousPage"):
+                 break
+             if oldest is not None and oldest < start:
+                 break
+-            if page_count >= MAX_STAR_PAGES:
++            if page_count == MAX_STAR_PAGES:
+                 warnings.append(
+                     f"star event history truncated after {MAX_STAR_PAGES} pages"
+                 )
+@@ -215,6 +248,7 @@
+     start: datetime,
+     end: datetime,
+ ) -> dict[str, Any] | None:
++    """Return traffic totals, daily figures, comparison, and peak or None for absent data."""
+     if payload is None:
+         return None
+     daily = normalize_daily(
+@@ -236,6 +270,7 @@
+     clones: dict[str, Any] | None,
+     generated_at: datetime,
+ ) -> tuple[datetime, datetime, str]:
++    """Return UTC bounds and their source, using the last 14 days if traffic dates are absent."""
+     dates: list[datetime] = []
+     for payload in (views, clones):
+         if payload is None:
+@@ -259,7 +294,53 @@
+     )
+ 
+ 
++def traffic_access(values: list[Any | None]) -> str:
++    """Classify traffic access as available, incomplete, or unavailable by response count."""
++    available_count = sum(value is not None for value in values)
++    if available_count == len(values):
++        return "available"
++    return "unavailable" if available_count == 0 else "incomplete"
++
++
++def repository_block(metadata: dict[str, Any]) -> dict[str, Any]:
++    """Map GitHub metadata to snapshot fields and default missing topics to an empty list."""
++    return {
++        "name_with_owner": metadata["full_name"],
++        "url": metadata["html_url"],
++        "description": metadata.get("description"),
++        "visibility": metadata.get("visibility"),
++        "default_branch": metadata.get("default_branch"),
++        "created_at": metadata.get("created_at"),
++        "updated_at": metadata.get("updated_at"),
++        "pushed_at": metadata.get("pushed_at"),
++        "primary_language": metadata.get("language"),
++        "topics": metadata.get("topics") or [],
++    }
++
++
++def community_block(
++    metadata: dict[str, Any], latest_release: dict[str, Any] | None
++) -> dict[str, Any]:
++    """Return community counts and details of the latest release if available."""
++    return {
++        "forks": int(metadata.get("forks_count", 0)),
++        "watchers": int(metadata.get("subscribers_count", 0)),
++        "open_issues_and_pull_requests": int(metadata.get("open_issues_count", 0)),
++        "latest_release": (
++            {
++                "tag": latest_release.get("tag_name"),
++                "name": latest_release.get("name"),
++                "published_at": latest_release.get("published_at"),
++                "url": latest_release.get("html_url"),
++            }
++            if latest_release
++            else None
++        ),
++    }
++
++
+ def build_snapshot(repository: str) -> dict[str, Any]:
++    """Return a snapshot with optional metrics or raise GitHubError if the metadata call fails."""
+     owner, name = repository.split("/", 1)
+     warnings: list[str] = []
+     generated_at = datetime.now(timezone.utc)
+@@ -276,22 +357,14 @@
+ 
+     try:
+         latest_release = api(f"repos/{repository}/releases/latest")
+-    except GitHubError:
++    except GitHubError as exc:
++        if "(HTTP 404)" not in str(exc):
++            warnings.append(f"latest release unavailable: {exc}")
+         latest_release = None
+ 
+     graph_total, star_daily, star_status = collect_recent_stars(
+         owner, name, start, end, warnings
+     )
+-    traffic_values = [views, clones, referrers, paths]
+-    available_count = sum(value is not None for value in traffic_values)
+-    traffic_status = (
+-        "available"
+-        if available_count == len(traffic_values)
+-        else "unavailable"
+-        if available_count == 0
+-        else "incomplete"
+-    )
+-
+     current_stars = int(metadata.get("stargazers_count", 0))
+     return {
+         "schema_version": SCHEMA_VERSION,
+@@ -302,20 +375,9 @@
+             "end_utc": end.date().isoformat(),
+             "source": window_source,
+         },
+-        "repository": {
+-            "name_with_owner": metadata["full_name"],
+-            "url": metadata["html_url"],
+-            "description": metadata.get("description"),
+-            "visibility": metadata.get("visibility"),
+-            "default_branch": metadata.get("default_branch"),
+-            "created_at": metadata.get("created_at"),
+-            "updated_at": metadata.get("updated_at"),
+-            "pushed_at": metadata.get("pushed_at"),
+-            "primary_language": metadata.get("language"),
+-            "topics": metadata.get("topics") or [],
+-        },
++        "repository": repository_block(metadata),
+         "access": {
+-            "traffic": {"status": traffic_status},
++            "traffic": {"status": traffic_access([views, clones, referrers, paths])},
+             "star_events": {
+                 "status": star_status,
+             },
+@@ -334,26 +396,13 @@
+             "comparison": comparison(star_daily) if star_daily else None,
+             "peak": peak(star_daily),
+         },
+-        "community": {
+-            "forks": int(metadata.get("forks_count", 0)),
+-            "watchers": int(metadata.get("subscribers_count", 0)),
+-            "open_issues_and_pull_requests": int(metadata.get("open_issues_count", 0)),
+-            "latest_release": (
+-                {
+-                    "tag": latest_release.get("tag_name"),
+-                    "name": latest_release.get("name"),
+-                    "published_at": latest_release.get("published_at"),
+-                    "url": latest_release.get("html_url"),
+-                }
+-                if latest_release
+-                else None
+-            ),
+-        },
++        "community": community_block(metadata, latest_release),
+         "warnings": warnings,
+     }
+ 
+ 
+ def parse_args() -> argparse.Namespace:
++    """Parse the optional repository, output path, and compact JSON flag."""
+     parser = argparse.ArgumentParser(
+         description="Collect a GitHub repository traffic and growth snapshot."
+     )
+@@ -367,14 +416,35 @@
+     return parser.parse_args()
+ 
+ 
++def write_snapshot(path: Path, content: str) -> None:
++    """Replace the output with a new private file, so earlier readers keep only the old one.
++
++    A symlink is refused only as the output file itself; linked parent folders are followed.
++    """
++    path.parent.mkdir(parents=True, exist_ok=True)
++    if path.is_symlink():
++        raise OSError(f"refusing symlink output: {path}")
++    if path.exists() and not path.is_file():
++        raise OSError(f"refusing output that is not a regular file: {path}")
++    fd, name = tempfile.mkstemp(prefix=".snapshot.", dir=path.parent)  # mode 0600
++    try:
++        with os.fdopen(fd, "w", encoding="utf-8") as output:
++            output.write(content)
++        os.replace(name, path)
++    except BaseException:
++        Path(name).unlink(missing_ok=True)
++        raise
++
++
+ def main() -> int:
++    """Write the snapshot as JSON and return the exit code for the collection attempt."""
+     args = parse_args()
+-    repository = args.repository or detect_repository()
+-    if not REPO_PATTERN.fullmatch(repository):
+-        print("error: repository must use OWNER/REPO format", file=sys.stderr)
+-        return 2
+-
+     try:
++        repository = args.repository or detect_repository()
++        if not REPO_PATTERN.fullmatch(repository):
++            print("error: repository must use OWNER/REPO format", file=sys.stderr)
++            return 2
++
+         snapshot = build_snapshot(repository)
+     except FileNotFoundError:
+         print("error: GitHub CLI 'gh' is required", file=sys.stderr)
+@@ -386,8 +456,11 @@
+     indent = None if args.compact else 2
+     content = json.dumps(snapshot, ensure_ascii=False, indent=indent) + "\n"
+     if args.output:
+-        args.output.parent.mkdir(parents=True, exist_ok=True)
+-        args.output.write_text(content, encoding="utf-8")
++        try:
++            write_snapshot(args.output, content)
++        except OSError as exc:
++            print(f"error: cannot write snapshot: {exc}", file=sys.stderr)
++            return 2
+         print(args.output)
+     else:
+         print(content, end="")

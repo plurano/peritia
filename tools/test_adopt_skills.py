@@ -9,6 +9,8 @@ import io
 import json
 import math
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,8 @@ import tempfile
 import threading
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from dataclasses import replace
+from functools import partial as partial_call
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -47,6 +51,48 @@ CANDIDATE_FIELDS = ['source', 'path', 'skill_name', 'verdict', 'licence', 'licen
 EMBED_MODEL = 'fixture-embed'
 EMBED_PROVIDER = 'https://models.example.test/v1'
 REAL_RUN = subprocess.run
+LONG_SCRIPT = 'scripts/x@tail/' + 'b' * 150 + '/' + 'c' * 143 + '/run.py'
+
+
+def reference_same_folders(named, wanted, delimiters, name_end):
+    """Keep the original suffix and prefix checks independent of the optimized matcher."""
+    shared = min(len(named), len(wanted))
+    if not shared:
+        return True
+    first, *rest = named[-shared:]
+    target, *tail = wanted[-shared:]
+    if rest != tail:
+        return False
+    if first == target:
+        return True
+    if len(named) > shared:
+        return False
+    if len(first) < len(target):
+        boundary = target[-len(first) - 1]
+        return target.endswith(first) and re.fullmatch(rf'[{delimiters}]', boundary) is not None
+    return first.endswith(target) and not re.search(name_end, first[:-len(target)])
+
+
+def reference_names_file(text, rel):
+    """Rebuild the prefix at each match as the original matcher did, for short inputs only."""
+    delimiters = r'\s`"\'()<>\[\]'
+    name_end = r'[\w.+-]$'
+    *wanted, name = Path(rel).parts
+    text = text.replace('\\', '/')
+    for found in re.finditer(rf'{re.escape(name)}(?![\w/+-]|\.\w)', text):
+        prefix = re.split(rf'[{delimiters}]', text[:found.start()])[-1]
+        *folders, joined = prefix.split('/')
+        if re.search(name_end, joined):
+            continue
+        named = []
+        for part in folders:
+            if part == '..':
+                del named[-1:]
+            elif part not in ('', '.'):
+                named.append(part)
+        if joined or reference_same_folders(named, wanted, delimiters, name_end):
+            return True
+    return False
 
 
 def run_fixture_command(args, **kwargs):
@@ -202,8 +248,13 @@ class AdoptionTests(unittest.TestCase):
                 cand_fields.append(key)
         tsv(self.base / 'candidates.tsv', cand_fields, self.candidates)
         tsv(self.base / 'census.tsv', ['source', 'path', 'pin'], self.census)
-        group_fields = ['group_id', 'members'] if any('group_id' in g for g in self.groups) else ['members']
-        tsv(self.base / 'groups.tsv', group_fields, self.groups)
+        if include_grouped:
+            compared = [adopt.candidate_id(row) for row in self.candidates if row['verdict'] == 'candidate']
+            endpoints = overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER, overlap.candidates_sha256(compared))
+            overlap._write_overlap_generation(self.base / 'groups.tsv', self.groups, [], endpoints)
+        else:
+            group_fields = ['group_id', 'members'] if any('group_id' in g for g in self.groups) else ['members']
+            tsv(self.base / 'groups.tsv', group_fields, self.groups)
         return adopt.run(self.base / 'candidates.tsv', self.base / 'groups.tsv', self.base / 'census.tsv',
                          self.checkouts, self.root, apply=apply,
                          reader=self.reader if reader is None else reader, gate=gate,
@@ -273,12 +324,30 @@ class AdoptionTests(unittest.TestCase):
         groups = self.base / 'groups.tsv'
         tsv(candidates, CANDIDATE_FIELDS, [])
         tsv(census_path, ['source', 'path', 'pin'], [])
-        overlap._write_overlap_generation(groups, [], [])
+        overlap._write_overlap_generation(groups, [], [], overlap.OverlapEndpoints('', '', overlap.candidates_sha256([])))
         self.assertEqual(adopt.inputs(candidates, groups, census_path)[4], [])
         pairs = overlap._current_pairs_path(groups)
         pairs.write_bytes(pairs.read_bytes() + b'\n')
         with self.assertRaisesRegex(ValueError, r'python3 tools/overlap\.py run'):
             adopt.inputs(candidates, groups, census_path)
+
+    def test_adoption_refuses_candidates_overlap_did_not_compare(self):
+        """A reduced overlap run must not let the other candidates pass as free of overlap."""
+        paths = [self.base / name for name in ('candidates.tsv', 'groups.tsv', 'census.tsv')]
+        rows = [dict.fromkeys(CANDIDATE_FIELDS, '') | {'source': 'one/repo', 'path': f'{name}/SKILL.md',
+                                                       'verdict': 'candidate'} for name in 'ab']
+        ids = [adopt.candidate_id(row) for row in rows]
+        tsv(paths[0], CANDIDATE_FIELDS, rows)
+        tsv(paths[2], ['source', 'path', 'pin'], [])
+        for compared, accepted in ((ids[:1], False), ([*ids, 'x/y:c'], False), (ids[::-1], True)):
+            record = overlap.OverlapEndpoints(candidates_sha256=overlap.candidates_sha256(compared))
+            overlap._write_overlap_generation(paths[1], [], [], record)
+            with self.subTest(compared=compared):
+                if accepted:
+                    self.assertEqual(len(adopt.inputs(*paths)[0]), 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'different set of candidates; rerun overlap'):
+                        adopt.inputs(*paths)
 
     def test_grouped_candidate_is_skipped(self):
         row = self.fixture()
@@ -1556,6 +1625,102 @@ class AdoptionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'refused as report location'):
                 self.invoke(report=self.root / rel)
 
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': ''})
+    def test_group_copy_rule_depends_on_known_shared_endpoint(self):
+        """Only a known shared endpoint may decide copies with its vectors."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        for source in ranks:
+            (self.checkouts / source.replace('/', '__')).mkdir()
+            self.candidate(folder='', source=source, blob_id=source)
+        original, copy = [adopt.candidate_id(row) for row in self.candidates]
+        groups = [{'members': f'{original},{copy}'}]
+        for descriptions, vector, local_copy in (
+            (('Read logs', 'Write logs'), [1, 0], False),
+            (('Straße   file', '\uff33TRASSE file'), [0, 1], True),
+        ):
+            for source, name, desc in zip(ranks, ('demo_tool', 'DEMO-tool'), descriptions, strict=True):
+                path = self.checkouts / source.replace('/', '__') / 'SKILL.md'
+                path.write_text(f'---\nname: {name}\ndescription: {desc}\n---\n', encoding='utf-8')
+            cache = self.embedding_cache({'one/repo': [1, 0], 'two/repo': vector})
+            for judge, expected in (('', local_copy), ('https://judge.test', local_copy),
+                                    (EMBED_PROVIDER, not local_copy)):
+                with self.subTest(judge=judge, descriptions=descriptions):
+                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+                    endpoints = overlap.OverlapEndpoints(judge, EMBED_PROVIDER)
+                    result = adopt.resolve_copies(groups, self.checkouts, self.root, {}, self.candidates, ranks,
+                                                  inputs, endpoints=endpoints)
+                    self.assertEqual(result, {copy: f'copy-of:{original}'} if expected else {})
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': '', 'PERITIA_LLM_EMBED_MODEL': ''})
+    def test_description_copies_need_no_embedding_cache(self):
+        """An unusable cache stops only a run whose vectors decide copies."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        for source in ranks:
+            path = self.checkouts / source.replace('/', '__') / 'SKILL.md'
+            path.parent.mkdir()
+            text = MD.format(name='demo')
+            path.write_text(text.replace('description: ', 'description: ' + ' ' * ranks[source] + 'same words ', 1)
+                            if source == 'one/repo' else text.replace('description: ', 'description: Same Words ', 1),
+                            encoding='utf-8')
+            self.candidate(folder='', source=source, blob_id=source)
+        original, copy = [adopt.candidate_id(row) for row in self.candidates]
+        groups = [{'group_id': '7', 'members': f'{original},{copy}'}]
+        invalid = self.base / 'invalid.json'
+        invalid.write_text('{', encoding='utf-8')
+        partial = self.embedding_cache({'one/repo': [1, 0]})
+        for cache, model in ((None, ''), (partial, ''), (self.base / 'absent.json', EMBED_MODEL), (invalid, EMBED_MODEL),
+                             (partial, EMBED_MODEL)):
+            for judge in ('https://judge.test', EMBED_PROVIDER):
+                with self.subTest(cache=cache, judge=judge), redirect_stderr(io.StringIO()) as stderr:
+                    inputs = adopt._copy_embedding_inputs(cache, model, None, EMBED_PROVIDER, None, True)
+                    resolve = partial_call(adopt.resolve_copies, groups, self.checkouts, self.root, {}, self.candidates,
+                                           ranks, inputs, endpoints=overlap.OverlapEndpoints(judge, EMBED_PROVIDER))
+                    if judge != EMBED_PROVIDER:
+                        self.assertEqual(resolve(), {copy: f'copy-of:{original}'})
+                        self.assertIn('comparing descriptions instead of vectors', stderr.getvalue())
+                    elif cache == partial and model:
+                        self.assertEqual(resolve(), dict.fromkeys((original, copy), 'missing-embedding-vector'))
+                    else:
+                        self.assertRaises(ValueError, resolve)
+
+    def test_group_waits_for_a_member_without_readable_text(self):
+        """Both ways of comparing defer a group when the text of one member cannot be read at its pin."""
+        ranks = {'one/repo': 1, 'two/repo': 2}
+        pins = {source: self.source({'SKILL.md': MD.format(name='demo'), 'LICENSE': LICENCE}, source=source)
+                for source in ranks}
+        for source in ranks:
+            self.candidate(folder='', source=source, blob_id=source, pin=pins[source])
+        members = [adopt.candidate_id(row) for row in self.candidates]
+        cache = self.embedding_cache({'one/repo': [1, 0], 'two/repo': [1, 0]})
+        for judge in ('https://judge.test', EMBED_PROVIDER):
+            for pin, expected in ((pins['one/repo'], {members[1]: f'copy-of:{members[0]}'}),
+                                  ('0' * 40, dict.fromkeys(members, 'missing-skill-text'))):
+                with self.subTest(judge=judge, pin=pin), redirect_stderr(io.StringIO()) as stderr:
+                    inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+                    result = adopt.resolve_copies([{'group_id': '7', 'members': ','.join(members)}], self.checkouts,
+                                                  self.root, {**pins, 'one/repo': pin}, self.candidates, ranks, inputs,
+                                                  endpoints=overlap.OverlapEndpoints(judge, EMBED_PROVIDER))
+                    self.assertEqual(result, expected)
+                    self.assertEqual(f'group 7: cannot read the skill text of {members[0]}' in stderr.getvalue(),
+                                     pin == '0' * 40)
+
+    def test_missing_vector_keeps_copies_that_other_vectors_decide(self):
+        """Refuse a decided copy, but defer its original: it may itself copy the member without a vector."""
+        ranks = {'one/repo': 1, 'two/repo': 2, 'three/repo': 3}
+        for source in ranks:
+            text = (COPY_MD if source == 'one/repo' else MD).format(name='demo')
+            pin = self.source({'SKILL.md': text, 'LICENSE': LICENCE}, source=source)
+            self.candidate(folder='', source=source, blob_id=source, pin=pin)
+        first, second, third = [adopt.candidate_id(row) for row in self.candidates]
+        cache = self.embedding_cache({'two/repo': [1, 0], 'three/repo': [1, 0]})
+        inputs = adopt._copy_embedding_inputs(cache, EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        with redirect_stderr(io.StringIO()):
+            result = adopt.resolve_copies(
+                [{'group_id': '7', 'members': f'{first},{second},{third}'}], self.checkouts, self.root, {},
+                self.candidates, ranks, inputs, endpoints=overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER))
+        self.assertEqual(result, {first: 'missing-embedding-vector', second: 'missing-embedding-vector',
+                                  third: f'copy-of:{second}'})
+
     def test_group_adopts_original_and_refuses_composio_copy(self):
         """Collapse a copy only when matching embeddings support it."""
         orig_pin = self.source({'pack/demo/SKILL.md': MD.format(name='demo'), 'pack/demo/LICENSE': LICENCE},
@@ -1795,17 +1960,16 @@ class AdoptionTests(unittest.TestCase):
         dirs = [p.name for p in (self.root / 'skills').iterdir() if p.is_dir()]
         self.assertEqual(dirs, ['demo'])
 
-    def test_cli_grouped_cache_requires_embed_model(self):
-        """Reject grouped adoption without an embedding model before inspecting inputs."""
+    def test_cli_grouped_cache_defers_the_model_to_the_generation(self):
+        """Read the inputs first, because a generation that compares descriptions needs no embedding model."""
         argv = ['--candidates', 'candidates.tsv', '--groups', 'groups.tsv', '--census', 'census.tsv',
                 '--checkouts', 'checkouts', '--cache', 'cache.json', '--include-grouped']
         stderr = io.StringIO()
         with (patch.dict(os.environ, {'PERITIA_LLM_EMBED_MODEL': ''}), redirect_stderr(stderr),
-              self.assertRaises(SystemExit) as error):
+              patch.object(adopt, 'run', return_value=([], 'totals')) as run, redirect_stdout(io.StringIO())):
             os.environ.pop('PERITIA_LLM_BASE_URL', None)
-            adopt.main(argv)
-        self.assertEqual(error.exception.code, 2)
-        self.assertIn('--include-grouped requires --cache and --embed-model', stderr.getvalue())
+            self.assertEqual(adopt.main(argv), 0, stderr.getvalue())
+        self.assertEqual((run.call_args.kwargs['cache'], run.call_args.kwargs['embed_model']), (Path('cache.json'), ''))
 
     def test_root_skill_member_falls_back_to_adopted_text(self):
         """Find a root-level member by the dot path in the adopted-skill index."""
@@ -1980,6 +2144,318 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('omitted files refused by markdown gate (reference/bad.md (MD018))', origin)
         self.assertEqual(check_skills.check(self.root), 0)
 
+    def test_markdown_refused_file_named_by_skill_refuses_the_skill(self):
+        """Keep a skill out when dropping its refused Markdown file would leave a dead reference."""
+        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        for name, body, verdict in (('named', '\nRead reference/bad.md first.\n', 'refused'),
+                                    ('entity', '\nRead <a href="reference/bad&#46;md">notes</a>.\n', 'refused'),
+                                    ('unnamed', '\nRead the guide first.\n', 'adopted')):
+            with self.subTest(name=name):
+                self.candidates, self.census = [], []
+                source = f'owner/{name}'
+                pin = self.source({'SKILL.md': MD.format(name=name) + body, 'LICENSE': LICENCE,
+                                   'reference/bad.md': '#BadHeading\n'}, source=source)
+                self.candidate(name=name, folder='', source=source, pin=pin)
+                rows, _ = self.invoke(apply=True, gate=adopt.markdown_gate)
+                self.assertEqual(rows[0]['verdict'], verdict, rows)
+                self.assertEqual((self.root / 'skills' / name).exists(), verdict == 'adopted')
+                if verdict == 'refused':
+                    self.assertEqual(rows[0]['reason'], 'markdown: MD018 in reference/bad.md')
+
+    def refuse_long_script(self, body, rel='scripts/tool.py'):
+        """Adopt a root skill whose script the invariant gate refuses."""
+        pin = self.source({'SKILL.md': MD.format(name='root-skill') + body, 'LICENSE': LICENCE,
+                           rel: 'print("long")\n'}, source='owner/root-skill')
+        self.candidate(name='root-skill', folder='', source='owner/root-skill', pin=pin)
+
+        def gate(_root, _staging, skill):
+            """Raise Refused while the staged skill still contains the offending script."""
+            if (skill / rel).is_file():
+                raise adopt.Refused(f'hiss: HISS-04 in {rel}')
+
+        rows, _ = self.invoke(apply=True, hiss_gate=gate)
+        return rows[0]
+
+    def test_names_file_distinguishes_sibling_scripts(self):
+        """Match a bare name or a complete path suffix, including skill-directory prefixes."""
+        document = self.root / 'SKILL.md'
+        first, second = 'scripts/a/run.py', 'scripts/b/run.py'
+        for prefix in ('', './', '<skill-name>/', 'demo/'):
+            with self.subTest(prefix=prefix):
+                document.write_text(f'Run `python3 {prefix}{second}`.', encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, second))
+                self.assertFalse(adopt.names_file(document, first))
+        for either in ('See run.py.', 'Run `./run.py`.', 'Run ..\\run.py now'):
+            with self.subTest(either=either):
+                document.write_text(either, encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, first))
+                self.assertTrue(adopt.names_file(document, second))
+        document.write_text('In scripts, run b/run.py.', encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, second))
+        self.assertFalse(adopt.names_file(document, first))
+        for folder, text in (('scripts/a+b', 'Run scripts/a+b/run.py.'), ('scripts', 'Run scripts/legacy/../run.py.'),
+                             ('scripts/a', 'Use --file=scripts/a/run.py.'), ('scripts/a', '[run](scripts/a/run.py)'),
+                             ('scripts/my dir', 'Run "scripts/my dir/run.py".'), ('scripts/a', 'Use --file=run.py.')):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, f'{folder}/run.py'))
+                self.assertEqual(adopt.names_file(document, second), 'file=run.py' in text)
+        document.write_text('Run scripts/a+b/run.py.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, 'b/run.py'))
+        document.write_text('See other-scripts/a/run.py or rerun.py.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, first))
+
+    def test_names_file_rejects_a_longer_file_name(self):
+        """A name that goes on after the suffix is another file; punctuation ends the reference."""
+        document = self.root / 'SKILL.md'
+        for ending, expected in (('+backup.py', False), ('-old', False), ('_old', False), ('.bak', False),
+                                 ('/next', False), ('.', True), (',', True), ('', True)):
+            with self.subTest(ending=ending):
+                document.write_text(f'Run scripts/run.py{ending}', encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, 'scripts/run.py'), expected)
+
+    def test_names_file_requires_a_folder_boundary(self):
+        """Only a reference delimiter can hide the start of a real folder name."""
+        document = self.root / 'SKILL.md'
+        document.write_text('cd scripts; python3 legacy/run.py', encoding='utf-8')
+        for folder, expected in (('@legacy', False), ('legacy', True), ('old legacy', True)):
+            with self.subTest(folder=folder):
+                self.assertEqual(adopt.names_file(document, f'scripts/{folder}/run.py'), expected)
+
+    def test_names_file_preserves_long_folder_names(self):
+        """A long path must retain the part of the folder name before the shared tail."""
+        document = self.root / 'SKILL.md'
+        document.write_text(f'Run `python3 {LONG_SCRIPT}`.', encoding='utf-8')
+        self.assertFalse(adopt.names_file(document, LONG_SCRIPT.replace('x@tail', 'y@tail')))
+        self.assertTrue(adopt.names_file(document, LONG_SCRIPT))
+
+    def test_names_file_matches_reference(self):
+        """Compare generated short references with the original prefix algorithm."""
+        parts = ('scripts', 'target', 'run.py', 'rerun.py', '..', '.', '', 'path=scripts', 'x@tail', 'wrong')
+        separators = ('/', '!', ',', ' ', '"')
+        endings = ('run.py', 'run.py!', 'run.py/next', 'target/run.py')
+        cases = ['run.py/next', 'run.py.bak', 'run.py-', 'run.py+backup.py', 'wrong/run.py!run.py', 'x@tail/run.py',
+                 'path=scripts/target/run.py', 'wrong/../target/run.py', 'scripts\\target\\run.py']
+        for index in range(500):
+            # A fixed seed and case number give reproducible choices across Python versions.
+            choices = hashlib.sha256(f'names-file-20261222-{index}'.encode()).digest()
+            prefix = ''.join(parts[choices[i] % len(parts)] + separators[choices[i + 1] % len(separators)]
+                             for i in range(0, 12, 2))
+            cases.append(prefix + endings[choices[12] % len(endings)])
+        document = self.root / 'SKILL.md'
+        for text in cases:
+            with patch.object(Path, 'read_text', return_value=text):
+                for rel in ('scripts/target/run.py', 'scripts/old target/run.py', 'x@tail/run.py'):
+                    self.assertEqual(adopt.names_file(document, rel), reference_names_file(text, rel), (text, rel))
+
+    def test_names_file_linear_work(self):
+        """Doubling a token must not quadruple the characters read by indexing and slicing."""
+        def work(text):
+            """Count document characters copied or inspected outside the regex engine."""
+            reads = 0
+
+            class CountedText(str):
+                def replace(self, *args, **kwargs):
+                    """Preserve counting across path normalization."""
+                    return CountedText(super().replace(*args, **kwargs))
+
+                def __getitem__(self, key):
+                    """Charge for every character of a slice, including repeated prefixes."""
+                    nonlocal reads
+                    result = super().__getitem__(key)
+                    reads += len(result)
+                    return result
+
+            with patch.object(Path, 'read_text', return_value=CountedText(text)):
+                self.assertFalse(adopt.names_file(self.root / 'SKILL.md', 'scripts/target/run.py'))
+            return reads
+
+        for chunk in ('wrong/run.py!/', 'xrun.py,'):
+            with self.subTest(chunk=chunk):
+                small = work(chunk * 128)
+                self.assertGreater(small, 0)
+                self.assertLessEqual(work(chunk * 256), 2 * small + len(chunk))
+
+    def test_names_file_last_match_in_long_token(self):
+        """A valid final path still counts after thousands of unrelated matches."""
+        document = self.root / 'SKILL.md'
+        rel = 'scripts/target/run.py'
+        document.write_text('wrong/run.py!/' * 8000 + rel, encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, rel))
+
+    def test_names_file_ignores_web_addresses(self):
+        """A link to the upstream copy still works when the local file is omitted."""
+        document = self.root / 'SKILL.md'
+        link = '[Guide](https://github.com/owner/repo/blob/main/reference/guide.md)'
+        for text, expected in ((link, False), (f'{link} or reference/guide.md', True),
+                               (link.replace('Guide', 'reference/guide.md'), False),
+                               (link.replace('Guide', 'guide.md') + ' and guide.md', True),
+                               ('[reference/guide.md](<https://github.com/owner/repo> "guide.md")', False),
+                               ('[reference/guide.md] (https://github.com/owner/repo)', True),
+                               ('[see [reference/guide.md]](https://example.org/x)', False),
+                               ('[reference/guide.md](https://example.org/x (title))', False),
+                               ('[reference/guide.md](https://example.org/x_(y))', False),
+                               ('[`reference/guide.md`](HTTPS://example.org/x)', False),
+                               ('[reference/guide.md][up]\n\n[up]: https://example.org/x', False),
+                               ('![reference/guide.md](https://example.org/x.png)', False),
+                               ('Link `[label](https://example.org`, read `reference/guide.md`, append `)`.', True),
+                               ('`[reference/guide.md](https://example.org/x)`', True),
+                               ('```sh\ncat reference/guide.md # https://example.org/x\n```', True),
+                               ('    cat reference/guide.md\n\nhttps://example.org/x', True),
+                               ('<https://example.org/x> and <b>reference/guide.md</b>', True),
+                               ('https://example.org/x\n\n[Guide][g]\n\n[g]: reference/guide.md', True),
+                               ('https://example.org/x\n\n[unused]: reference/guide.md', True),
+                               ('https://example.org/x ![Guide](reference/guide.md)', True),
+                               ('https://example.org/x and reference\\guide.md', True),
+                               ('[Guide](reference/guide.md)', True), ('file://reference/guide.md', True)):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, 'reference/guide.md'), expected)
+
+    def test_names_file_keeps_names_beside_a_web_link(self):
+        """Markdown parsing must not alter names that contain markup characters or spaces."""
+        document = self.root / 'SKILL.md'
+        for text, rel in (('Run scripts/__init__.py', 'scripts/__init__.py'), ('Run scripts\\_x.py', 'scripts/_x.py'),
+                          ('[x](<scripts/a b.py>)', 'scripts/a b.py'), ('**scripts/run.py**', 'scripts/run.py'),
+                          ('> - scripts/run.py', 'scripts/run.py'),
+                          ('<https://example.org/x>scripts/run.py', 'scripts/run.py'),
+                          ('[x](https://example.org/x)scripts/run.py', 'scripts/run.py'), ('| a | scripts/run.py |', 'scripts/run.py')):
+            with self.subTest(text=text):
+                document.write_text(f'{text}\n\n[upstream](https://example.org/x)\n', encoding='utf-8')
+                self.assertTrue(adopt.names_file(document, rel))
+
+    def test_names_file_decodes_local_links(self):
+        """An encoded link names the same file whether or not the document also links to the web."""
+        document = self.root / 'SKILL.md'
+        for text, rel in (('[notes](reference/bad%2Emd)', 'reference/bad.md'), ('[x](<scripts/a%20b.py>)', 'scripts/a b.py'),
+                          ('<a href="reference/bad%2Emd">notes</a>', 'reference/bad.md'),
+                          ('[notes](reference/bad&#46;md)', 'reference/bad.md'),
+                          ('Read reference/100%25.md', 'reference/100%25.md')):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertTrue(adopt.names_file(document, rel))
+                    self.assertFalse(adopt.names_file(document, 'reference/other.md'))
+
+    def test_names_file_keeps_percent_text_literal(self):
+        """A command names the path as written, so only link and URI attribute values are percent-decoded."""
+        document = self.root / 'SKILL.md'
+        for text in ('```sh\npython3 scripts/run%2Epy\n```', 'Use `python3 scripts/run%2Epy`.', 'Run scripts/run%2Epy now.',
+                     '<pre>\npython3 scripts/run%2Epy\n</pre>', '<b title="scripts/run%2Epy">x</b>'):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertFalse(adopt.names_file(document, 'scripts/run.py'))
+                    self.assertTrue(adopt.names_file(document, 'scripts/run%2Epy'))
+
+    def test_names_file_decodes_raw_html(self):
+        """Raw HTML names a file as a browser resolves it, inline and as a block."""
+        document = self.root / 'SKILL.md'
+        for text, expected in (('See <a href="reference/bad&#46;md">notes</a>.', True),
+                               ('<div>\n<a href="reference/bad&#46;md">notes</a>\n</div>', True),
+                               ('<div>\n<img src="reference/bad%2Emd">\n</div>', True),
+                               ('<pre>\ncat reference/bad&#46;md\n</pre>', True),
+                               ('<div>\nRead <reference/bad.md> first.\n</div>', True),
+                               ('<!-- reference/bad.md -->', True),
+                               ('See reference/bad.md<!--old--> first.', True),
+                               ('See old<!--reference/bad.md-->text.', True),
+                               ('<div>\nreference/bad.md<!--old-->\n</div>', True),
+                               ('<div>\nreference/bad.md<?old?>\n</div>', True),
+                               ('Write `reference/bad&#46;md` as shown.', False),
+                               ('<a href="https&#58;//example.org/reference/bad.md">notes</a>', False),
+                               ('<div>\n<a href="https://example.org/x_(y)/reference/bad.md">notes</a>\n</div>', False)):
+            for web in ('', '\n\nhttps://example.org/x'):
+                with self.subTest(text=text, web=web):
+                    document.write_text(text + web, encoding='utf-8')
+                    self.assertEqual(adopt.names_file(document, 'reference/bad.md'), expected)
+
+    def test_names_file_at_start_of_text(self):
+        """A bare file name needs no preceding delimiter."""
+        document = self.root / 'SKILL.md'
+        document.write_text('run.py is required.', encoding='utf-8')
+        self.assertTrue(adopt.names_file(document, 'scripts/run.py'))
+
+    def test_names_file_reads_through_emphasis(self):
+        """Emphasis marks around a name are no part of it, but underscores inside a name are."""
+        document = self.root / 'SKILL.md'
+        for text, rel, expected in (('Run _scripts/run.py_ first.', 'scripts/run.py', True),
+                                    ('Run __scripts/run.py__ first.', 'scripts/run.py', True),
+                                    ('Run _python scripts/run.py_ first.', 'scripts/run.py', True),
+                                    ('Import __init__.py first.', 'scripts/__init__.py', True),
+                                    ('Run _scripts/other.py_ first.', 'scripts/run.py', False)):
+            with self.subTest(text=text):
+                document.write_text(text, encoding='utf-8')
+                self.assertEqual(adopt.names_file(document, rel), expected)
+
+    def test_name_beside_a_removed_link_or_image_refuses_the_skill(self):
+        """A name that starts where a link or an image ends still names the refused file."""
+        for text in ('Required<img src="assets/icon.png">scripts/tool.py',
+                     '<div>\nRequired<img src="assets/icon.png">scripts/tool.py\n</div>',
+                     'Required![icon](assets/icon.png)scripts/tool.py',
+                     'Required[icon](assets/icon.png)scripts/tool.py',
+                     '<a href="assets/icon.png">scripts/tool.py</a>'):
+            with self.subTest(text=text):
+                self.assert_refused_without_a_drop({'SKILL.md': text, 'assets/icon.png': 'icon', 'scripts/tool.py': '#'},
+                                                   'scripts/tool.py')
+
+    def test_link_to_a_namesake_refuses_the_skill(self):
+        """A link to a file with the same path ending counts as a name, so the skill is refused with every file kept."""
+        self.assert_refused_without_a_drop(
+            {'SKILL.md': 'Read the guide.', 'docs/guide.md': 'See [notes](reference/bad.md).',
+             'reference/bad.md': '#Refused', 'docs/reference/bad.md': 'Kept.'}, 'reference/bad.md')
+
+    def assert_refused_without_a_drop(self, texts, rel):
+        """Check that a gate finding in the file refuses the skill and removes nothing."""
+        skill = self.root / 'skill'
+        shutil.rmtree(skill, ignore_errors=True)
+        for name, text in texts.items():
+            (skill / name).parent.mkdir(parents=True, exist_ok=True)
+            (skill / name).write_text(text, encoding='utf-8')
+        dropped = {}
+        self.assertFalse(adopt.drop_gate_refused(skill, f'markdown: MD018 in {rel}', dropped))
+        self.assertEqual((dropped, (skill / rel).is_file()), ({}, True))
+
+    def test_refused_file_named_by_another_kept_document_refuses_the_skill(self):
+        """A dead reference is as bad in a reference document as in SKILL.md, unless its document goes as well."""
+        skill = self.root / 'skill'
+        texts = {'SKILL.md': 'Read the guide.', 'ORIGIN.md': 'changes: reference/bad.md (MD032)',
+                 'reference/bad.md': 'This is bad.md.', 'reference/worse.md': 'See [bad](bad.md).'}
+        for message, extra, expected in (('markdown: MD018 in reference/bad.md; MD018 in reference/worse.md', '', True),
+                                         ('markdown: MD018 in reference/bad.md', '', False),
+                                         ('markdown: MD018 in reference/worse.md', '', True),
+                                         ('markdown: MD018 in reference/worse.md', 'See worse.md.', False)):
+            with self.subTest(message=message, extra=extra):
+                shutil.rmtree(skill, ignore_errors=True)
+                for rel, text in {**texts, 'docs/guide.md': extra}.items():
+                    (skill / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (skill / rel).write_text(text, encoding='utf-8')
+                dropped = {}
+                self.assertEqual(adopt.drop_gate_refused(skill, message, dropped), expected)
+                self.assertEqual((skill / 'reference/bad.md').exists(), 'reference/bad.md' not in dropped)
+
+    def test_refused_script_at_long_path_refuses_the_skill(self):
+        """Refuse the skill without dropping the script named by its full path."""
+        with patch.object(adopt, 'drop_file', wraps=adopt.drop_file) as drop:
+            row = self.refuse_long_script(f'\nRun `python3 {LONG_SCRIPT}`.\n', LONG_SCRIPT)
+        self.assertEqual(row['verdict'], 'refused', row)
+        self.assertEqual(row['reason'], f'hiss: HISS-04 in {LONG_SCRIPT}')
+        drop.assert_not_called()
+        self.assertFalse((self.root / 'skills/root-skill').exists())
+
+    def test_refused_script_the_skill_names_refuses_the_skill(self):
+        """Verify that a HISS refusal blocks adoption when the skill names the script."""
+        row = self.refuse_long_script('\nRun `python3 scripts/tool.py`.\n')
+        self.assertNotEqual(row['verdict'], 'adopted', row)
+        self.assertEqual(row['reason'], 'hiss: HISS-04 in scripts/tool.py')
+        self.assertFalse((self.root / 'skills/root-skill').exists())
+
+    def test_refused_script_the_skill_does_not_name_is_omitted(self):
+        """Verify that adoption records the omission of a refused script the skill never names."""
+        row = self.refuse_long_script('\nRun `python3 scripts/mytool.py`.\n')
+        self.assertEqual(row['verdict'], 'adopted', row)
+        origin = (self.root / 'skills/root-skill/ORIGIN.md').read_text(encoding='utf-8')
+        self.assertIn('omitted files refused by HISS gate (scripts/tool.py (HISS-04))', origin)
+
     def test_arbiter_planted_listed_patch_passes(self):
         pin = self.source({
             'pack/demo/SKILL.md': MD.format(name='demo'),
@@ -2120,6 +2596,29 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(adopt._pinned_member_text(self.base / 'absent', pin, 'pack/cap/SKILL.md'), '')
         self.assertEqual(adopt._pinned_member_text(checkout, '', 'pack/cap/SKILL.md'), '')
 
+    def test_member_text_comes_from_the_census_pin(self):
+        """An edit in the checkout reaches neither the copy decision nor the text it falls back to."""
+        pinned = MD.format(name='demo')
+        pin = self.source({'pack/demo/SKILL.md': pinned, 'LICENSE': LICENCE})
+        (self.checkouts / 'owner__repo/pack/demo/SKILL.md').write_text('edited', encoding='utf-8')
+        read = partial_call(adopt.get_member_skill_text, 'owner/repo:pack/demo/SKILL.md', self.checkouts,
+                            self.root / 'skills')
+        for pins, expected in (({'owner/repo': pin}, pinned), ({'owner/repo': '0' * 40}, ''), ({}, 'edited')):
+            with self.subTest(pins=pins):
+                self.assertEqual(read(pins), expected)
+
+    def test_unreadable_census_pin_does_not_fall_back_to_the_adopted_copy(self):
+        """Adoption may have renamed the copy in the tree, so it cannot stand in for the pinned text."""
+        adopted = self.root / 'skills/demo-owner'
+        adopted.mkdir(parents=True)
+        text = MD.format(name='demo-owner')
+        (adopted / 'SKILL.md').write_text(text, encoding='utf-8')
+        (adopted / 'ORIGIN.md').write_text('upstream: <https://github.com/owner/repo>\npath: .\n', encoding='utf-8')
+        for pins, expected in (({'owner/repo': '0' * 40}, ''), ({}, text)):
+            with self.subTest(pins=pins):
+                self.assertEqual(adopt.get_member_skill_text('owner/repo:SKILL.md', self.checkouts, self.root / 'skills',
+                                                             pins), expected)
+
     def test_adopted_member_fallback_confines_to_skills_dir(self):
         """Refuse fallback SKILL.md paths resolving outside skills_dir while keeping in-tree copies."""
         skills = self.root / 'skills'
@@ -2144,6 +2643,75 @@ class AdoptionTests(unittest.TestCase):
         expected = MD.format(name='demo')
         (in_tree / 'SKILL.md').write_text(expected, encoding='utf-8')
         self.assertEqual(adopt.get_member_skill_text('owner/repo:SKILL.md', self.checkouts, skills), expected)
+
+    def refill_inputs(self, producer, selected=EMBED_PROVIDER):
+        """Bind grouped-adoption inputs to the endpoints recorded for a generation."""
+        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, selected, None, True)
+        return replace(inputs, producer=producer)
+
+    def test_refill_never_fills_in_a_judge(self):
+        """Name the recorded judge, but let neither the manifest nor the environment pick who gets the key."""
+        judge = 'https://judge.example.test/v1'
+        for recorded in (judge, EMBED_PROVIDER):
+            for inherited in ('https://alice:private@other.example.test/v1', EMBED_PROVIDER, ''):
+                with (self.subTest(recorded=recorded, inherited=inherited),
+                      patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': inherited, 'PERITIA_LLM_JUDGE_MODEL': 'judge'})):
+                    inputs = self.refill_inputs(overlap.OverlapEndpoints(recorded, EMBED_PROVIDER))
+                    command, hint = inputs.refill_command(), inputs.refill_hint()
+                    self.assertIn('--base-url <judge-url>', command)
+                    self.assertNotIn(judge, command)
+                    self.assertNotIn('other.example.test', hint)
+                    self.assertIn(f'(recorded as {recorded}); it receives skill names, descriptions and '
+                                  'PERITIA_LLM_API_KEY', hint)
+                    self.assertNotIn('adopt with', hint)
+                    # Once the adopter fills in the recorded judge, the run restores the producer's roles.
+                    filled = shlex.split(command.replace('<judge-url>', recorded))[2:]
+                    parsed = overlap.parse_args([*filled, '--judge-model', 'judge'])
+                    self.assertEqual((parsed.base_url, parsed.embed_base_url), (recorded, EMBED_PROVIDER))
+
+    def test_refill_hint_names_the_recorded_embedding_endpoint(self):
+        """A refill for the producer's namespace helps only if adoption selects it too."""
+        for judge, placeholder in ((EMBED_PROVIDER, False), ('https://judge.example.test/v1', True)):
+            with self.subTest(judge=judge):
+                inputs = self.refill_inputs(overlap.OverlapEndpoints(judge, EMBED_PROVIDER), 'https://other.test/v1')
+                command, hint = inputs.refill_command(), inputs.refill_hint()
+                self.assertNotIn(EMBED_PROVIDER, command)
+                self.assertEqual('--embed-base-url <embed-url>' in command, placeholder)
+                self.assertEqual(f'embedding endpoint (recorded as {EMBED_PROVIDER})' in hint, placeholder)
+                self.assertTrue(hint.endswith(f'; then adopt with --embed-base-url {EMBED_PROVIDER}'))
+                self.assertNotIn('other.test', hint)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'https://judge.example.test/v1'})
+    def test_refill_command_requires_unknown_judge_url(self):
+        """Never fill an unrecorded judge from the environment or the embedding endpoint."""
+        command = self.refill_inputs(overlap.OverlapEndpoints('', EMBED_PROVIDER)).refill_command()
+        self.assertIn(f'--base-url <judge-url> --embed-base-url {EMBED_PROVIDER}', command)
+        self.assertNotIn('judge.example.test', command)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_ignores_invalid_inherited_judge_with_explicit_embed_url(self):
+        """A cache lookup with its own embedding endpoint needs no usable judge."""
+        inputs = adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, EMBED_PROVIDER, None, True)
+        self.assertEqual(inputs.endpoint, EMBED_PROVIDER)
+
+    def test_cache_rejects_invalid_explicit_judge_url(self):
+        """An explicit judge URL must be valid even with a separate embedding endpoint."""
+        for base in ('invalid', ''):
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, '--base-url'):
+                adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, base, EMBED_PROVIDER, None, True)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_rejects_invalid_explicit_embed_url(self):
+        """An unusable inherited judge must not hide an invalid embedding option."""
+        for embed in ('invalid', ''):
+            with self.subTest(embed=embed), self.assertRaisesRegex(ValueError, '--embed-base-url'):
+                adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, embed, None, True)
+
+    @patch.dict(os.environ, {'PERITIA_LLM_BASE_URL': 'invalid'})
+    def test_cache_rejects_invalid_inherited_embed_url(self):
+        """Validate the inherited URL when it identifies the embedding cache."""
+        with self.assertRaisesRegex(ValueError, 'PERITIA_LLM_BASE_URL'):
+            adopt._copy_embedding_inputs('cache.json', EMBED_MODEL, None, None, None, True)
 
     def test_refill_command_includes_judge_model_placeholder_without_env(self):
         """Append --judge-model <model> when unset in env, and leave command unchanged when env sets it."""
@@ -2195,10 +2763,10 @@ class AdoptionTests(unittest.TestCase):
         members = [adopt.candidate_id(row) for row in self.candidates]
         self.groups = [{'group_id': '77', 'members': ','.join(members)}]
         cache_file = self.embedding_cache({'alpha': [1.0, 0.0]})
-        expected_cmd = adopt._copy_embedding_inputs(
+        expected_cmd = replace(adopt._copy_embedding_inputs(
             cache_file, EMBED_MODEL, EMBED_PROVIDER, None, None, True,
             refill_paths=(self.base / 'candidates.tsv', self.checkouts, self.root / 'skills'),
-        ).refill_command()
+        ), producer=overlap.OverlapEndpoints(EMBED_PROVIDER, EMBED_PROVIDER)).refill_command()
         hint_cmd = 'git -C <checkout> checkout --ignore-skip-worktree-bits <pin> -- <path>'
 
         stderr_present = io.StringIO()
@@ -2373,6 +2941,24 @@ class AdoptionTests(unittest.TestCase):
             self.assertIn(f'skills/{name}/**', (self.root / 'REUSE.toml').read_text(encoding='utf-8'))
             self.assertIn(f'`{name}`', (self.root / 'CREDITS.md').read_text(encoding='utf-8'))
             self.assertIn(f'{name}\t', (self.root / 'skills/INDEX.tsv').read_text(encoding='utf-8'))
+
+    def test_unusable_inputs_do_not_block_recovery(self):
+        """Roll an interrupted publication back even if the next run's groups cover other candidates."""
+        self._seed_existing_skill()
+        before = snapshot(self.root)
+        fake_runner, _ = self._two_mit0_candidates()
+        self._fork_kill_on_second_skill(fake_runner)
+        self.assertTrue((self.root / adopt.JOURNAL_NAME).is_file())
+        tables = [self.base / name for name in ('candidates.tsv', 'groups.tsv', 'census.tsv')]
+        overlap._write_overlap_generation(tables[1], [], [], overlap.OverlapEndpoints(
+            candidates_sha256=overlap.candidates_sha256(['other/repo:SKILL.md'])))
+        with self.assertRaisesRegex(ValueError, 'different set of candidates'):
+            adopt.run(*tables, self.checkouts, self.root, apply=True, reader=self.reader)
+        self.assertFalse((self.root / adopt.JOURNAL_NAME).exists())
+        after = snapshot(self.root)
+        after.pop('.adopt-skills.lock', None)
+        before.pop('.adopt-skills.lock', None)
+        self.assertEqual(after, before)
 
     def test_apply_lock_timeout_preserves_interrupted_journal(self):
         """Leave an interrupted publish journal and its staged backups untouched when --apply times out on the lock."""

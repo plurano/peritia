@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-awesome-skills-org-survey-20261101
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -4,2 +4,3 @@
+ version: 0.2.0
++author: awesome-skills
+ ---

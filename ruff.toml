@@ -54,6 +54,14 @@ select = [
 # Category D (120 days, entered 2026-12-21, expires 2027-04-20): unsorted import blocks (I001)
 # in five adopted skill files. They hold upstream text at a pinned commit, so the fix belongs
 # upstream; a local patch per file would only reorder imports.
+#
+# Category D (120 days, entered 2026-12-21, expires 2027-04-20): the adopted
+# github-repo-insights collector starts `gh` by name (S603, S607) with an argument list, no
+# shell and a deadline.
+#
+# Category D (120 days, entered 2026-12-21, expires 2027-04-20): the adopted memex index starts
+# `git` by name (S603, S607) with an argument list and a deadline. S608 flags its formatted SQL:
+# each inserted fragment is a literal, a fixed column name or a run of `?`; values are bound.
 [lint.per-file-ignores]
 # Category D.
 "tools/adopt_skills.py" = ["S603", "S607"]
@@ -65,8 +73,10 @@ select = [
 "tools/install_user_skills.py" = ["S603", "S607"]
 "tools/test_skill_patches.py" = ["S603"]
 "skills/cellprofiler/scripts/nuclei_assay.py" = ["I001", "S603"]
+"skills/github-repo-insights/scripts/collect_github_repo_insights.py" = ["S603", "S607"]
 "skills/mageck/scripts/screen_analysis.py" = ["I001", "S603"]
 "skills/manim-video/assets/network_graph_scene.py" = ["I001"]
+"skills/memex/scripts/recall.py" = ["S603", "S607", "S608"]
 "skills/operator-approval-loop/references/approval_claims.py" = ["I001"]
 "skills/skill-porter/scripts/test_port_skill.py" = ["I001"]
 # Category D. Praetor vendors this hook script and `praetorctl audit` locks it byte for

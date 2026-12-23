@@ -4,8 +4,8 @@
 """Find overlap between adoption candidates and existing skills using embeddings and a local judge.
 
 For every adoption candidate in candidates.tsv, finds skills it may overlap (other candidates
-and skills already in skills/), ranking the k nearest neighbours by cosine similarity from
-an embedding model plus any item with the same normalised name, and asks a local chat model
+and skills already in skills/), ranking the k nearest neighbours by embedding cosine and,
+for separate endpoints, local token cosine. Includes same-name pairs and asks a local chat model
 to judge per pair whether they serve the same use. Output is written to overlap.tsv and
 connected components are grouped in groups.tsv.
 """
@@ -18,12 +18,13 @@ import io
 import json
 import math
 import os
+import re
 import sys
 import urllib.error
-from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
@@ -32,20 +33,21 @@ import networkx
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_skills import front_matter_or_empty
-from git_blob import _hash_git_blob, git_blob_id
+from git_blob import git_blob_id
 from input_identity import (
     TSV_DELIMITER,
     bounded_history,
+    canonical_json,
     digest_file,
     file_sha256,
     fingerprint,
     open_fingerprinted_tsv,
     output_lock,
     provider_id,
+    resolve_base_urls,
     staged_output,
     text_sha256,
     tsv_sha256,
-    validate_base_url,
     write_tsv,
 )
 from llm_client import LLMClient, structured_request_parameters
@@ -74,7 +76,7 @@ DEFAULT_BASE_URL = os.environ.get("PERITIA_LLM_BASE_URL")
 OVERLAP_FIELDS = ["a", "b", "cosine", "rank", "name_match", "same_use", "reason", "model",
                   "blob_a", "blob_b", "judge_fp"]
 GROUPS_FIELDS = ["group_id", "members", "edges", "has_existing"]
-GENERATION_VERSION = 1
+GENERATION_VERSION = 2
 GENERATION_FIELD = "generation_version"
 MAX_MANIFEST_BYTES = 4096
 
@@ -101,6 +103,7 @@ class Item:
     description: str
     is_existing: bool = False
     content_blob_id: str = ""
+    full_description: str = ""
 
 
 @dataclass
@@ -120,18 +123,17 @@ def item_from_skill(
 ) -> Item:
     """Extract the same name and description for every embedding cache consumer."""
     meta = front_matter_or_empty(text.replace("\r\n", "\n").replace("\r", "\n")[:MAX_SKILL_CHARS])
+    description = meta.get("description", "")
     return Item(item_id, blob_id, meta.get("name") or fallback_name,
-                meta.get("description", "")[:MAX_DESC_CHARS], is_existing, content_blob_id)
+                description[:MAX_DESC_CHARS], is_existing, content_blob_id, description)
 
 
 def _read_candidate_skill(path: Path) -> tuple[str, str]:
-    """Read the embedding text prefix and hash the on-disk skill as a Git blob."""
-    with path.open("rb") as handle:
-        size = os.fstat(handle.fileno()).st_size
-        blob_id = _hash_git_blob(handle, size)
-        handle.seek(0)
-        with io.TextIOWrapper(handle, encoding="utf-8", errors="replace") as text:
-            return text.read(MAX_SKILL_CHARS), blob_id
+    """Read the embedding text prefix and the Git blob ID of the same bytes."""
+    data = path.read_bytes()
+    # A character takes up to four bytes in UTF-8, so this holds the whole prefix.
+    head = data[:4 * MAX_SKILL_CHARS].decode("utf-8", errors="replace")
+    return head.replace("\r\n", "\n").replace("\r", "\n")[:MAX_SKILL_CHARS], git_blob_id(data)
 
 
 def load_candidates(candidates_tsv: Path, checkouts: Path) -> list[Item]:
@@ -510,62 +512,91 @@ def get_embeddings(
     return load_embeddings(cache_path, items, model, provider, embed_dims, embed_fn=embed_fn)
 
 
+def _token_vectors(items: list[Item]) -> dict[str, dict[str, float]]:
+    """Build sparse unit vectors with token counts weighted by smoothed inverse document frequency."""
+    counts = {item.item_id: Counter(re.findall(r"[^\W_]+", make_embed_text(item).casefold()))
+              for item in items}
+    frequency = Counter(token for document in counts.values() for token in document)
+    idf = {token: 1 + math.log((1 + len(counts)) / (1 + n)) for token, n in frequency.items()}
+    vectors = {}
+    for item_id, document in counts.items():
+        weights = {token: count * idf[token] for token, count in document.items()}
+        norm = math.sqrt(math.fsum(weight * weight for weight in weights.values()))
+        vectors[item_id] = {token: weight / norm for token, weight in weights.items()}
+    return vectors
+
+
+def _eligible_neighbours(
+    candidate: Item, items: list[Item], embeddings: dict[str, list[float]],
+) -> list[tuple[float, Item]]:
+    """Rank eligible neighbours by cosine of their unit embedding vectors."""
+    vector = embeddings[candidate.item_id]
+    blob = candidate.content_blob_id or candidate.blob_id
+    eligible = []
+    for target in items:
+        # Reconsider a census duplicate if the current files have diverged.
+        same_blob = target.blob_id == candidate.blob_id and (target.content_blob_id or target.blob_id) == blob
+        if target.item_id == candidate.item_id or same_blob:
+            continue
+        other = embeddings.get(target.item_id)
+        if other is not None:
+            eligible.append((min(1.0, max(-1.0, dot_product(vector, other))), target))
+    eligible.sort(key=lambda pair: (-pair[0], pair[1].item_id))
+    return eligible
+
+
+def _local_ranks(
+    candidate: Item, eligible: list[tuple[float, Item]], vectors: dict[str, dict[str, float]],
+) -> dict[str, int]:
+    """Rank the same eligible neighbours by local cosine, breaking ties by item ID."""
+    query = vectors[candidate.item_id]
+
+    def order(item_id: str) -> tuple[float, str]:
+        """Sort higher cosine first."""
+        target = vectors[item_id]
+        return -math.fsum(weight * target.get(token, 0.0) for token, weight in query.items()), item_id
+
+    ordered = sorted((item.item_id for _, item in eligible), key=order)
+    return {item_id: rank for rank, item_id in enumerate(ordered, 1)}
+
+
 def find_candidate_pairs(
     candidates: list[Item],
     all_items: list[Item],
     embeddings: dict[str, list[float]],
     k: int = DEFAULT_K,
+    *,
+    include_local: bool = False,
 ) -> list[CandidatePair]:
-    """Finds top-k nearest neighbours by cosine plus same-normalised-name items for each candidate."""
+    """Union each top-k list with name matches, retaining vector cosine and the best rank."""
     norm_embeddings = normalize_embeddings(embeddings)
+    local = _token_vectors(all_items) if include_local else None
     items_by_id = {item.item_id: item for item in all_items}
     pairs_map: dict[tuple[str, str], CandidatePair] = {}
 
     for cand in candidates:
-        cand_emb = norm_embeddings.get(cand.item_id)
-        if cand_emb is None:
+        if cand.item_id not in norm_embeddings:
             continue
-
-        cand_blob = cand.content_blob_id or cand.blob_id
-        eligible: list[tuple[float, Item]] = []
-        for target in all_items:
-            # Reconsider a census duplicate if the current files have diverged.
-            same_blob = target.blob_id == cand.blob_id and (target.content_blob_id or target.blob_id) == cand_blob
-            if target.item_id == cand.item_id or same_blob:
-                continue
-            target_emb = norm_embeddings.get(target.item_id)
-            if target_emb is None:
-                continue
-            cos = min(1.0, max(-1.0, dot_product(cand_emb, target_emb)))
-            eligible.append((cos, target))
-
-        # Sort descending by cosine similarity, tie-breaking deterministically by item_id
-        eligible.sort(key=lambda x: (-x[0], x[1].item_id))
+        eligible = _eligible_neighbours(cand, all_items, norm_embeddings)
+        local_ranks = _local_ranks(cand, eligible, local) if local is not None else {}
 
         cand_norm_name = normalize_name(cand.skill_name)
-        for rank, (cos, target) in enumerate(eligible, 1):
-            target_norm_name = normalize_name(target.skill_name)
-            is_name_match = (cand_norm_name == target_norm_name)
-            is_top_k = (rank <= k)
-
-            if is_top_k or is_name_match:
-                pair_key = (min(cand.item_id, target.item_id), max(cand.item_id, target.item_id))
-                if pair_key in pairs_map:
-                    existing = pairs_map[pair_key]
-                    if rank < existing.rank:
-                        existing.rank = rank
-                    if is_name_match:
-                        existing.name_match = True
-                else:
-                    pairs_map[pair_key] = CandidatePair(
-                        a=pair_key[0],
-                        b=pair_key[1],
-                        cosine=cos,
-                        rank=rank,
-                        name_match=is_name_match,
-                        item_a=items_by_id[pair_key[0]],
-                        item_b=items_by_id[pair_key[1]],
-                    )
+        for vector_rank, (cos, target) in enumerate(eligible, 1):
+            rank = min(vector_rank, local_ranks.get(target.item_id, vector_rank))
+            is_name_match = cand_norm_name == normalize_name(target.skill_name)
+            if rank > k and not is_name_match:
+                continue
+            a, b = sorted((cand.item_id, target.item_id))
+            existing = pairs_map.get((a, b))
+            if existing is not None:
+                existing.rank = min(existing.rank, rank)
+                existing.name_match |= is_name_match
+                continue
+            if include_local and len(pairs_map) >= MAX_PAIRS:
+                raise ValueError(f"combined shortlist exceeds cap of {MAX_PAIRS} pairs; no new results were written. "
+                                 "Lower --k, pass fewer candidates, or omit --embed-base-url so that the judge's "
+                                 "endpoint also embeds")
+            pairs_map[a, b] = CandidatePair(a, b, cos, rank, is_name_match, items_by_id[a], items_by_id[b])
 
     return sorted(pairs_map.values(), key=lambda p: (p.a, p.b))[:MAX_PAIRS]
 
@@ -649,7 +680,7 @@ def build_groups(
     overlap_rows: list[dict[str, str]],
     all_items: list[Item],
 ) -> list[dict[str, Any]]:
-    """Computes connected components over same_use=true pairs."""
+    """Compute connected components over same_use=true pairs, refusing more than MAX_GROUPS."""
     items_by_id = {item.item_id: item for item in all_items}
     graph: dict[str, set[str]] = defaultdict(set)
     edges: set[tuple[str, str]] = set()
@@ -666,10 +697,11 @@ def build_groups(
                 edges.add((min(a, b), max(a, b)))
 
     components = _connected_components(graph)
+    if len(components) > MAX_GROUPS:
+        raise ValueError(f"{len(components)} overlap groups exceed the limit of {MAX_GROUPS}. "
+                         "No groups were published. Split the candidate table, and adopt each part with its own groups.")
     groups: list[dict[str, Any]] = []
     for i, comp in enumerate(components, 1):
-        if i > MAX_GROUPS:
-            break
         members_sorted = sorted(comp)
         comp_set = set(comp)
         comp_edges = sorted(f"{u}|{v}" for u, v in edges if u in comp_set and v in comp_set)
@@ -786,7 +818,7 @@ def summary(
     effective_skills_dir = skills_dir or Path("skills")
     num_candidates, candidate_ids = _load_summary_candidates(candidates_path, limit)
     valid_ids = _build_valid_ids(candidate_ids, effective_skills_dir)
-    with open_overlap_generation(groups_path, overlap_path) as (groups, pairs):
+    with open_overlap_generation(groups_path, overlap_path) as (groups, pairs, _):
         num_groups, num_existing, grouped_members = _count_groups(groups, valid_ids, effective_skills_dir)
         pair_path = Path(pairs.name) if pairs is not None else overlap_path
         judgments = _read_done_pairs(pair_path, pairs) if pairs is not None else {}
@@ -873,9 +905,33 @@ def _select_manifest(manifest: Path, groups_path: Path) -> Path:
     return legacy if legacy.exists() else manifest
 
 
-def _generation(groups_sha: str, pairs_sha: str) -> dict:
-    """Bind published groups and pairs to the same versioned manifest."""
-    return {"version": GENERATION_VERSION, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}
+def candidates_sha256(candidate_ids: Iterable[str]) -> str:
+    """Identify a set of candidates, whatever their order."""
+    return text_sha256(canonical_json(sorted(candidate_ids)))
+
+
+@dataclass(frozen=True)
+class OverlapEndpoints:
+    """Provider IDs and the screened candidates recorded by overlap, empty for an unknown generation."""
+
+    judge_endpoint: str = ""
+    embed_endpoint: str = ""
+    candidates_sha256: str = ""
+
+    def screened(self, candidate_ids: Iterable[str]) -> bool:
+        """Report whether overlap compared exactly these candidates, or predates that record (version 1)."""
+        return self.candidates_sha256 in ("", candidates_sha256(candidate_ids))
+
+    def copy_vectors_allowed(self, selected_embed: str) -> bool:
+        """Use vectors only from the shared endpoint that produced this generation."""
+        return bool(self.embed_endpoint) and self.judge_endpoint == self.embed_endpoint == provider_id(selected_embed)
+
+
+def _generation(groups_sha: str, pairs_sha: str, endpoints: OverlapEndpoints) -> dict:
+    """Bind the provider IDs and candidates to the groups digest so a manifest-only edit fails verification."""
+    ids = asdict(endpoints)
+    bound_sha = text_sha256(canonical_json({"groups_sha256": groups_sha, **ids}))
+    return {"version": GENERATION_VERSION, "groups_sha256": bound_sha, "pairs_sha256": pairs_sha, **ids}
 
 
 def _open_optional(path: Path, stack: ExitStack) -> BinaryIO | None:
@@ -895,12 +951,33 @@ def _has_header_field(handle: BinaryIO | None, field: str) -> bool:
     return field in next(csv.reader([header.decode("utf-8")], delimiter=TSV_DELIMITER), [])
 
 
-def _is_version_int(value: Any) -> bool:
-    """Accept plain integer manifest versions and reject Booleans."""
-    return not isinstance(value, bool) and isinstance(value, int)
+def _manifest_object(fields: list[tuple[str, Any]]) -> dict:
+    """Reject duplicate keys before a JSON decoder can discard an endpoint."""
+    record = dict(fields)
+    if len(record) != len(fields):
+        raise ValueError("duplicate generation field")
+    return record
 
 
-def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO | None) -> None:
+def _verified_endpoints(record: Any, groups_sha: str, pairs_sha: str) -> OverlapEndpoints:
+    """Match the exact schema and digests for either supported generation."""
+    version = record.get("version") if isinstance(record, dict) else None
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise ValueError("invalid generation version")
+    if record == {"version": 1, "groups_sha256": groups_sha, "pairs_sha256": pairs_sha}:
+        return OverlapEndpoints()
+    judge, embed, screened = (record.get(name) for name in ("judge_endpoint", "embed_endpoint", "candidates_sha256"))
+    if not isinstance(judge, str) or not isinstance(embed, str) or not isinstance(screened, str):
+        raise ValueError("invalid generation endpoints or candidates")
+    if not re.fullmatch(r"[0-9a-f]{64}", screened):
+        raise ValueError("generation without a candidate digest")
+    endpoints = OverlapEndpoints(provider_id(judge), provider_id(embed), screened)
+    if record != _generation(groups_sha, pairs_sha, endpoints):
+        raise ValueError("mismatched generation")
+    return endpoints
+
+
+def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO | None) -> OverlapEndpoints:
     """Require both open file snapshots to match their committed manifest."""
     message = f"{manifest}: overlap generation missing or mismatched; rerun with python3 tools/overlap.py run ..."
     if groups is None or pairs is None:
@@ -910,25 +987,25 @@ def _verify_generation(manifest: Path, groups: BinaryIO | None, pairs: BinaryIO 
             payload = handle.read(MAX_MANIFEST_BYTES + 1)
         if len(payload) > MAX_MANIFEST_BYTES:
             raise ValueError("generation manifest exceeds size limit")
-        record = json.loads(payload)
+        record = json.loads(payload, object_pairs_hook=_manifest_object)
+        return _verified_endpoints(record, digest_file(groups), digest_file(pairs))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(message) from error
-    if record != _generation(digest_file(groups), digest_file(pairs)) or not _is_version_int(record["version"]):
-        raise ValueError(message)
 
 
 @contextmanager
 def open_overlap_generation(
     groups_path: Path, legacy_overlap: Path | None = None,
-) -> Iterator[tuple[TextIO | None, TextIO | None]]:
-    """Open verified groups and current pairs, allowing pre-fingerprint input."""
+) -> Iterator[tuple[TextIO | None, TextIO | None, OverlapEndpoints]]:
+    """Open verified groups, current pairs and their endpoint IDs, allowing pre-fingerprint input."""
     manifest = _generation_path(groups_path)
     selected = _select_manifest(manifest, groups_path)
+    endpoints = OverlapEndpoints()
     with ExitStack() as stack:
         groups = _open_optional(groups_path, stack)
         pairs = _open_optional(_current_pairs_path(groups_path), stack)
         if pairs is not None or selected.exists() or _has_header_field(groups, GENERATION_FIELD):
-            _verify_generation(selected, groups, pairs)
+            endpoints = _verify_generation(selected, groups, pairs)
         elif legacy_overlap is not None:
             pairs = _open_optional(legacy_overlap, stack)
             if _has_header_field(pairs, "judge_fp"):
@@ -937,10 +1014,13 @@ def open_overlap_generation(
         yield (
             stack.enter_context(io.TextIOWrapper(groups, newline="", encoding="utf-8")) if groups else None,
             stack.enter_context(io.TextIOWrapper(pairs, newline="", encoding="utf-8")) if pairs else None,
+            endpoints,
         )
 
 
-def _write_overlap_generation(groups_path: Path, groups: list[dict], pairs: list[dict]) -> None:
+def _write_overlap_generation(
+    groups_path: Path, groups: list[dict], pairs: list[dict], endpoints: OverlapEndpoints,
+) -> None:
     """Publish both snapshots under a shared lock, committing the manifest last."""
     groups_path.parent.mkdir(parents=True, exist_ok=True)
     pairs_path = _current_pairs_path(groups_path)
@@ -949,7 +1029,9 @@ def _write_overlap_generation(groups_path: Path, groups: list[dict], pairs: list
     groups = [row | {GENERATION_FIELD: GENERATION_VERSION} for row in groups]
     groups_sha = tsv_sha256(fields, groups)
     pairs_sha = tsv_sha256(OVERLAP_FIELDS, pairs)
-    payload = (json.dumps(_generation(groups_sha, pairs_sha), sort_keys=True) + "\n").encode()
+    payload = (json.dumps(_generation(groups_sha, pairs_sha, endpoints), sort_keys=True) + "\n").encode()
+    if len(payload) > MAX_MANIFEST_BYTES:
+        raise ValueError("generation manifest exceeds size limit")
     with output_lock(manifest), ExitStack() as stack:
         groups_changed = groups_sha != file_sha256(groups_path)
         pairs_changed = pairs_sha != file_sha256(pairs_path)
@@ -1027,27 +1109,32 @@ def run(
     embed_model: str | None = DEFAULT_EMBED_MODEL,
     provider: str = "",
     embed_dims: int | None = None,
+    embed_provider: str | None = None,
 ) -> tuple[int, int]:
-    """Detect overlap and write current pair judgments and groups."""
+    """Detect overlap and write current pair judgments and groups. The cache is keyed by embed_provider,
+    which defaults to the judge's provider."""
     overlap_out.parent.mkdir(parents=True, exist_ok=True)
     with output_lock(overlap_out):
-        endpoint = provider_id(provider)
+        embed_endpoint = provider if embed_provider is None else embed_provider
+        endpoints = OverlapEndpoints(provider_id(provider), provider_id(embed_endpoint))
         candidates = load_candidates(candidates_tsv, checkouts)
         if limit is not None:
             candidates = candidates[:limit]
+        endpoints = replace(endpoints, candidates_sha256=candidates_sha256(item.item_id for item in candidates))
         existing = load_existing_skills(skills_dir)
         all_items = candidates + existing
 
         embeddings = get_embeddings(all_items, embed_fn, cache_path, model=embed_model or "",
-                                    provider=provider, embed_dims=embed_dims)
-        pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k)
+                                    provider=endpoints.embed_endpoint, embed_dims=embed_dims)
+        pairs = find_candidate_pairs(candidates, all_items, embeddings, k=k,
+                                     include_local=endpoints.embed_endpoint != endpoints.judge_endpoint)
 
-        identity = PairJudgeIdentity(judge_model, endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
+        identity = PairJudgeIdentity(judge_model, endpoints.judge_endpoint, text_sha256(JUDGE_SYSTEM_PROMPT),
                                      structured_request_parameters(judge_schema(), PAIR_SCHEMA_NAME))
         current = _judge_pairs(pairs, overlap_out, judge_fn, identity)
 
         groups = build_groups(current, all_items)
-        _write_overlap_generation(groups_out, groups, current)
+        _write_overlap_generation(groups_out, groups, current, endpoints)
         return len(current), len(groups)
 
 
@@ -1070,6 +1157,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                          help="chat model name for judging (PERITIA_LLM_JUDGE_MODEL)")
     run_cmd.add_argument("--base-url", default=DEFAULT_BASE_URL,
                          help="OpenAI-compatible base URL (PERITIA_LLM_BASE_URL)")
+    run_cmd.add_argument("--embed-base-url", help="embedding endpoint (defaults to --base-url)")
     run_cmd.add_argument("--timeout", type=float, default=300.0, help="request timeout in seconds")
     run_cmd.add_argument("-k", "--k", type=int, default=DEFAULT_K, help="number of nearest neighbours")
     run_cmd.add_argument("--limit", type=int, default=None, help="limit number of candidates processed")
@@ -1085,7 +1173,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         if not args.base_url:
             parser.error("missing --base-url (or set PERITIA_LLM_BASE_URL)")
         try:
-            validate_base_url(args.base_url)
+            args.base_url, args.embed_base_url = resolve_base_urls(args.base_url, args.embed_base_url)
         except ValueError as error:
             parser.error(str(error))
         if not args.embed_model:
@@ -1113,18 +1201,26 @@ def _run_cli(args: argparse.Namespace) -> None:
     """Run the overlap stage and print the current summary."""
     client = LLMClient(args.base_url, args.timeout, api_key=os.environ.get("PERITIA_LLM_API_KEY"))
     judge = OverlapJudge(client, args.embed_model, args.judge_model)
+    embedder = judge
+    if provider_id(args.embed_base_url) != provider_id(args.base_url):
+        # The bearer token belongs to the judge endpoint, so another endpoint never receives it.
+        embedder = OverlapJudge(LLMClient(args.embed_base_url, args.timeout), args.embed_model, args.judge_model)
+        print(f"overlap: warning: {provider_id(args.embed_base_url)} receives skill names and descriptions. "
+              "Its vectors can add pairs and influence the order of semantic-only neighbours. "
+              "They cannot remove pairs from the local shortlist or decide copies.", file=sys.stderr)
     run(
         candidates_tsv=args.candidates,
         checkouts=args.checkouts,
         skills_dir=args.skills_dir,
         overlap_out=args.out,
         groups_out=args.groups,
-        embed_fn=judge.embed,
+        embed_fn=embedder.embed,
         judge_fn=judge.judge,
         judge_model=args.judge_model,
         cache_path=args.cache,
         embed_model=args.embed_model,
         provider=args.base_url,
+        embed_provider=args.embed_base_url,
         embed_dims=args.embed_dims,
         k=args.k,
         limit=args.limit,

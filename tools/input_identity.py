@@ -397,7 +397,15 @@ def write_tsv(
     writer = csv.DictWriter(_TsvSink(emit), fieldnames=fields, delimiter=TSV_DELIMITER, lineterminator="\r\n")
     if header:
         writer.writeheader()
-    writer.writerows(rows)
+    writer.writerows(_readable_rows(rows))
+
+
+def _readable_rows(rows: Iterable[dict]) -> Iterator[dict]:
+    """Refuse a row that a CSV reader with the default field limit could not read back."""
+    for row in rows:
+        if any(len(str(value)) > csv.field_size_limit() for value in row.values()):
+            raise ValueError(f"TSV field exceeds cap of {csv.field_size_limit()} characters")
+        yield row
 
 
 def tsv_sha256(fields: Sequence[str], rows: Iterable[dict]) -> str:
@@ -413,8 +421,6 @@ def _tsv_record(fields: Sequence[str], row: dict | None = None) -> bytes:
     if row is None:
         write_tsv(out.write, fields, ())
     else:
-        if any(len(str(value)) > csv.field_size_limit() for value in row.values()):
-            raise ValueError(f"TSV field exceeds cap of {csv.field_size_limit()} characters")
         write_tsv(out.write, fields, (row,), header=False)
     return out.getvalue()
 
