@@ -18,6 +18,20 @@ uses it to draw its documentation figures
 `vendor.json` records the same pin, the include and exclude lists, and the
 SHA-256 of every file under `upstream/`.
 
+## Upstream retired
+
+Upstream removed `hindsight-interfig/` in commit
+`65c92ba055802a202787a1e942bbfe4be773a322` (2026-10-07, "docs: replace
+hindsight-interfig with Giotto for the docs figures"). There is no newer
+upstream version to vendor, so the copy under `upstream/` stays frozen at
+`path_commit` and this repository maintains it from here on.
+
+`vendor.json` records the removal commit as `retired_at`. When the newest
+upstream commit under the path is that commit, `sync_interfig.py check` prints
+the retirement and exits 0 instead of reporting drift. Any later upstream
+commit under the path is drift again, and `update --commit <sha>` removes
+`retired_at`, because upstream then carries the directory once more.
+
 ## License and credit
 
 <!-- REUSE-IgnoreStart -->
@@ -102,7 +116,9 @@ it receives each update through `praetorctl adopt`.
   annotation covering each vendored file.
 - `python3 scripts/sync_interfig.py check` compares the newest upstream commit
   under `hindsight-interfig/` with `path_commit`. It exits 3 on drift, with the
-  compare URL and the update command, and 1 on any other failure.
+  compare URL and the update command, and 1 on any other failure. It exits 0
+  with a retirement notice when that commit is the recorded `retired_at` (see
+  "Upstream retired" above).
 - `python3 scripts/sync_interfig.py update --commit <sha>` vendors `<sha>`, a
   full 40-character commit sha, runs the upstream tests and the figure build,
   and rebuilds the player bundle.
