@@ -3,6 +3,7 @@
   "path": "hindsight-interfig",
   "commit": "ccfe85b4851957ac2adf88b4a9ddf9668b2882f1",
   "path_commit": "db03d5448ff1290cc6e501aa7f62d5e4a1e979a3",
+  "retired_at": "65c92ba055802a202787a1e942bbfe4be773a322",
   "fetched": "2026-09-27",
   "license_sha256": "01fde0bedf83bdc185065d7af524a61690efe576a67f922eaff3a1280c17b63a",
   "include": [
