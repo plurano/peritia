@@ -73,6 +73,7 @@ overrides:
     # maintainer or review bot can approve. Keep the required count so restoration
     # retains the minimum.
     review_mode: single_maintainer
+    merge_queue: true
     dismiss_stale_reviews: true
     # Declared at its live value; the forge default is the stricter one.
     require_extra_approval_for_unattributed_changes: true

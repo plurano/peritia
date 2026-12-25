@@ -9,6 +9,8 @@ name: Closing scope
 'on':
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
+  # The merge queue waits for this check on its own commit.
+  merge_group:
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number ||
@@ -26,6 +28,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      # A merge group carries no pull request text, so there is nothing to check
+      # here. The result on the pull request itself is the one that counts.
+      - name: Say that a merge group carries no text to check
+        if: github.event_name == 'merge_group'
+        shell: bash
+        run: >-
+          echo "Not checked here: a merge group carries no pull request text."
+          >> "$GITHUB_STEP_SUMMARY"
       - name: Stop on a draft pull request
         if: github.event.pull_request.draft == true
         shell: bash
@@ -39,27 +49,35 @@ jobs:
           echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
           exit 1
       - name: Check out the source
-        if: github.event.pull_request.draft != true
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft != true
         # yamllint disable-line rule:line-length
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Python
-        if: github.event.pull_request.draft != true
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft != true
         # yamllint disable-line rule:line-length
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.15'
       # The version and hashes come from the constraints file.
       - name: Install the Markdown parser
-        if: github.event.pull_request.draft != true
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft != true
         shell: bash
         run: >-
           python -m pip install --quiet --disable-pip-version-check
           --require-hashes -c requirements/tools.txt markdown-it-py
       - name: Check the closing references
-        if: github.event.pull_request.draft != true
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.draft != true
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
