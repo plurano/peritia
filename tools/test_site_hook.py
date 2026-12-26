@@ -51,6 +51,19 @@ class SiteHookTests(unittest.TestCase):
         self.assertIn("1 skill from", page)
         self.assertIn("2 skills from", page)
 
+    def test_a_skill_written_here_has_its_own_section(self) -> None:
+        self.add("alpha", "First skill", "owner/one")
+        (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: own\n", encoding="utf-8")
+        page = self.render("<!-- skills:library -->")
+        self.assertIn("## Written for this library", page)
+        self.assertIn("<td>First skill</td><td>EUPL-1.2</td>", page)
+        self.assertNotIn("github.com/)", page)
+
+    def test_an_upstream_that_only_starts_with_own_stops_the_build(self) -> None:
+        (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: owner/one\nlicence: MIT\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no GitHub upstream"):
+            self.render("<!-- skills:count -->")
+
     def test_upstream_text_is_escaped(self) -> None:
         self.add("alpha", "'<script>alert(1)</script> & [x](y)'", "owner/one")
         page = self.render("<!-- skills:library -->")
