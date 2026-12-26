@@ -2,69 +2,40 @@
 SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 SPDX-License-Identifier: EUPL-1.2
 -->
-<!-- markdownlint-disable MD013 MD023 MD033 MD036 MD041 -->
-<!-- A centred header needs inline HTML, a banner image, indented lines and badge
-     lines past 80 columns, so those five rules are off for this file. The prose
-     below still wraps at 80. -->
-<div align="center">
-
-  <img src="docs/assets/peritia-readme-banner.svg" alt="Peritia: expert skills for coding agents" height="120" />
-
-  <!-- 1 release/version -->
-  [![Release](https://img.shields.io/static/v1?label=release&message=v0.1.0&color=3b82f6&style=for-the-badge&labelColor=111a35)](https://github.com/plurano/peritia/releases/tag/v0.1.0)
-  <!-- 2 CI/build -->
-  [![Installer tests](https://img.shields.io/github/actions/workflow/status/plurano/peritia/installer.yml?branch=main&label=installer&style=for-the-badge&labelColor=111a35)](https://github.com/plurano/peritia/actions/workflows/installer.yml)
-  [![Documentation](https://img.shields.io/github/actions/workflow/status/plurano/peritia/praetor-docs.yml?branch=main&label=docs&style=for-the-badge&labelColor=111a35)](https://github.com/plurano/peritia/actions/workflows/praetor-docs.yml)
-  <!-- 3 standards -->
-  [![REUSE](https://img.shields.io/github/actions/workflow/status/plurano/peritia/reuse.yml?branch=main&label=REUSE&style=for-the-badge&labelColor=111a35)](https://github.com/plurano/peritia/actions/workflows/reuse.yml)
-  [![HISS-21](https://img.shields.io/badge/Standards-HISS--21-06b6d4?style=for-the-badge&labelColor=111a35)](AGENTS.md)
-  <!-- 4 licence -->
-  [![Licence](https://img.shields.io/badge/Licence-EUPL--1.2-3b82f6?style=for-the-badge&labelColor=111a35)](LICENSES/EUPL-1.2.txt)
-  <!-- 5 support -->
-  [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-8b5cf6?style=for-the-badge&labelColor=111a35&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/lusoris)
-  [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-8b5cf6?style=for-the-badge&labelColor=111a35&logo=kofi&logoColor=white)](https://ko-fi.com/lusoris)
-  [![Discord](https://img.shields.io/badge/Discord-join-8b5cf6?style=for-the-badge&labelColor=111a35&logo=discord&logoColor=white)](https://discord.gg/xrNmh56vb7)
-
-  **Expert skills for coding agents, each with its source, pinned commit and licence**
-
-</div>
+<!-- markdownlint-disable MD013 -->
+<!-- The badge, diagram and table lines run past 80 columns. The prose wraps at 80. -->
 
 # Peritia
 
-Peritia is a library of skills for people who work with coding agents. A skill is
-a folder of instructions that the agent loads when a task calls for it: how to
-find the cause of a bug, review a pull request, plan a change or write a
-postmortem.
+Peritia is a library of written instructions, called skills, that teach coding
+agents how to do specific jobs well: find the cause of a bug, review a pull
+request, plan a change or write a postmortem.
 
-**[Documentation](https://plurano.github.io/peritia/)** ·
-[Browse all skills](https://plurano.github.io/peritia/skills/library/) ·
-[Documentation source](docs/index.md)
+[![Release](https://img.shields.io/static/v1?label=release&message=v0.1.0&color=3b82f6)](https://github.com/plurano/peritia/releases/tag/v0.1.0)
+[![Installer tests](https://img.shields.io/github/actions/workflow/status/plurano/peritia/installer.yml?branch=main&label=installer%20tests)](https://github.com/plurano/peritia/actions/workflows/installer.yml)
+[![Licence](https://img.shields.io/badge/licence-EUPL--1.2-3b82f6)](LICENSES/EUPL-1.2.txt)
 
-*Peritia* is Latin for expertise: practical skill that comes from experience
-(from *peritus*, experienced). It is pronounced PEH-ree-tee-ah.
+Use it if you work with an agent such as Antigravity, Claude Code, Codex,
+Gemini CLI or opencode and find yourself explaining the same method again and
+again. You install the skills once; your agent loads one when a task calls for
+it. You can also see where each skill came from, because its author, version and
+licence stay with it.
 
-## Why Peritia
-
-Skills are easy to find and hard to trust: copies lose their author, their
-licence and the version they came from. Every skill here keeps all three.
-
-- **Known origin.** `ORIGIN.md` names the upstream repository, the exact commit
-  and what this library changed.
-- **Checked licence.** The licence text ships in the skill's folder, and the
-  repository's checks compare it with the declared licence.
-- **A small install set.** The installer adds 18 skills, not the whole library,
-  because every installed skill takes up context in every session.
+It works today and is still early: 18 skills are released, and more than 250 are
+in the repository.
 
 ## Get started
 
-You need Git and Python 3. Get the repository and preview the install; `plan`
-writes nothing:
+You need Git and Python 3. Get the repository and preview the install:
 
 ```bash
 git clone https://github.com/plurano/peritia.git
 cd peritia
 python3 tools/install_user_skills.py plan --tag v0.1.0
 ```
+
+You see one line for each coding client, with the number of skills it would get
+and the folder they would go to. Nothing is written yet.
 
 Then install for every coding client found on your machine, and check the result:
 
@@ -85,9 +56,20 @@ task from this table:
 | Prove that work is done | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) |
 | Write a postmortem | [`postmortem-writing`](skills/postmortem-writing/SKILL.md) |
 
-The installer supports Antigravity, Claude Code, Codex, Gemini CLI and opencode.
 [Install](docs/install.md) covers the folders it uses, a single skill for one
 project, updates and removal.
+
+## Why these skills
+
+Skills are easy to find and hard to trust: copies lose their author, their
+licence and the version they came from. Every skill here keeps all three.
+
+- **Known origin.** A file named `ORIGIN.md` gives the original repository, the
+  exact version and what this library changed.
+- **Checked licence.** The licence text ships in the skill's folder, and the
+  repository's checks compare it with the declared licence.
+- **A small default.** The installer adds 18 skills, not the whole library,
+  because every installed skill takes up space in your agent's working memory.
 
 ## How a skill reaches your agent
 
@@ -115,6 +97,9 @@ flowchart TD
 ```
 
 ## Guides and reference
+
+The [documentation site](https://plurano.github.io/peritia/) holds all of this,
+with a [list of every skill](https://plurano.github.io/peritia/skills/library/).
 
 | Page | Covers |
 | --- | --- |
@@ -150,6 +135,11 @@ The next release is 0.2.0, without a date. Its
 [milestone](https://github.com/plurano/peritia/milestone/3) lists the open work, and
 [Status and roadmap](docs/status.md) says what works today.
 
+## The name
+
+*Peritia* is Latin for expertise: practical skill that comes from experience
+(from *peritus*, experienced). It is pronounced PEH-ree-tee-ah.
+
 ## Credits and licence
 
 Every skill credits its upstream author and repository in its own `ORIGIN.md`;
@@ -163,6 +153,7 @@ Text and code written here are licensed under the European Union Public Licence
 ## Standards and governance
 
 <!-- praetor:readme-governance:start -->
+![HISS Adopted][praetor-hiss-badge]
 [![Documentation Governance][praetor-docs-badge]][praetor-docs-runs]
 
 Praetor manages this repository's declared governance policy. This managed
@@ -183,6 +174,7 @@ private scratch-link policy.
 **Debt Baseline**: `.standards-baseline.json` anchors the debt ratchet at
 0 recorded infractions; audit forbids growth.
 
+[praetor-hiss-badge]: https://img.shields.io/badge/Standards-HISS%20Adopted-blue
 [praetor-docs-badge]: https://github.com/plurano/peritia/actions/workflows/praetor-docs.yml/badge.svg
 [praetor-docs-runs]: https://github.com/plurano/peritia/actions/workflows/praetor-docs.yml
 <!-- praetor:readme-governance:end -->

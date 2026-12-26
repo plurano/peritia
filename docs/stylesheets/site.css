@@ -83,7 +83,7 @@
   --vx-text-small: 0.725rem; /* 14.5 px: tables, admonitions */
   --vx-text-nav: 0.7rem; /* 14 px: sidebars */
 
-  /* Brand ink of the header, tabs and footer, from the README banner. */
+  /* Brand ink of the header, tabs and footer. */
   --vx-ink: #0b1020;
   --vx-ink-2: #121a33;
   --vx-ink-line: #26304d;
@@ -121,7 +121,7 @@
   --vx-link-hover: #6d28d9;
   --vx-focus: #2563eb;
   --vx-on-link: #ffffff;
-  --vx-hero-bg: linear-gradient(135deg, #0b1020 0%, #111a35 60%, #0a1a2f 100%);
+  --vx-hero-bg: #111a35;
   --vx-hero-fg: #f8fafc;
   --vx-hero-fg-2: #c3cad8;
   --vx-hero-accent: #67e8f9;
@@ -197,7 +197,7 @@
   --vx-link-hover: #c4b5fd;
   --vx-focus: #67e8f9;
   --vx-on-link: #0b1020;
-  --vx-hero-bg: linear-gradient(135deg, #111a35 0%, #141f3d 60%, #0f2236 100%);
+  --vx-hero-bg: #141f3d;
   --vx-hero-fg: #f8fafc;
   --vx-hero-fg-2: #c3cad8;
   --vx-hero-accent: #67e8f9;
