@@ -1,5 +1,3 @@
-<!-- Changed by Peritia from the upstream file at the commit named in ORIGIN.md; see its changes line. -->
-
 # Precedent and Fundability Checking
 
 Never assert novelty, existing consensus, or fundability from memory or intuition. Run a real search first. This is the concrete point where this skill differs from a purely conversational framework: ToolUniverse can check the claim instead of just discussing it.

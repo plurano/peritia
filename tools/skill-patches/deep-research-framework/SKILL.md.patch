@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# ideas from: mvanhorn/last30days-skill at d95277f2d684b4004383158cd71772e82dfd5cdb (MIT)
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -42,6 +42,9 @@
+ - Mark speculation as speculation. Use "may", "likely", "unverified" — never dress speculation up with "clearly" or "it is well known".
+ - Do not base a core conclusion on unverified commentary. Assess each item’s provenance and what it directly establishes; a genuine primary protocol proposal hosted on a forum can establish the proposal, but not deployment or correctness.
+ - Every number in the report has a source. A number without a source is deleted, not rewritten.
++- Keep "searched and found nothing" apart from "the source failed or was blocked". Only the first says anything about the topic.
++- Copy URLs exactly as the source returned them. Never rebuild one from memory; leave out a link you do not have.
++- When two searches return the same item, keep the copy with more content.
+ - State "what you don't know" before "what you know" — honest uncertainty beats pretty certainty.
+ 
+ ## Minimal example (report outline template)

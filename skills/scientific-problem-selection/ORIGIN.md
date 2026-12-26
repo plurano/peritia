@@ -1,5 +1,5 @@
 upstream: <https://github.com/mims-harvard/ToolUniverse>
 path: skills/tooluniverse-scientific-problem-selection
-commit: 8c6ed471f312ca9993ca121b9b028957a1352b36
+commit: 70e9b13f9bf7466b5c37592f3d1aa2f56a48d683
 licence: Apache-2.0
-changes: front matter name updated to match directory name; markdown formatting normalized for this repository's markdown gate (fence languages, blank lines, list numbering, table spacing, emphasis lines as headings), wording otherwise unchanged
+changes: name changed from tooluniverse-scientific-problem-selection to scientific-problem-selection; normalized Markdown whitespace (SKILL.md (MD022, MD032, MD060), references/idea-evaluation.md (MD032), references/precedent-checking.md (MD032)); added provenance and licence attribution

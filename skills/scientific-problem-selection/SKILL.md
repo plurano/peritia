@@ -4,8 +4,6 @@ description: Conversational framework for choosing what scientific problem to wo
 disable-model-invocation: true
 ---
 
-<!-- Changed by Peritia from the upstream file at the commit named in ORIGIN.md; see its changes line. -->
-
 # Scientific Problem Selection
 
 A structured conversation for the decision that happens *before* any experiment, dataset pull, or analysis: which problem is actually worth the next few months (or years) of work. Problem choice dominates outcome more than execution quality — a well-executed answer to a low-value question is still a low-value result.

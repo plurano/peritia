@@ -78,7 +78,6 @@ You MUST complete each phase before proceeding to the next.
 
    ```text
    For EACH component boundary:
-
      - Log what data enters component
      - Log what data exits component
      - Verify environment/config propagation
@@ -118,11 +117,19 @@ You MUST complete each phase before proceeding to the next.
    See `root-cause-tracing.md` in this directory for the complete backward tracing technique.
 
    **Quick version:**
-
    - Where does bad value originate?
    - What called this with bad value?
    - Keep tracing up until you find the source
    - Fix at source, not at symptom
+
+6. **Separate What You Read from What You Infer**
+
+   - Note the source of each claim: the file, log line or query that shows it
+   - Mark a mechanism you did not read as `UNVERIFIED`
+   - Check what is actually deployed; the newest stored version may not be running
+   - After a deploy, read the logs before the traces: a crash at startup leaves no new trace
+   - Count affected things and raw log lines separately
+   - Before you name the root cause, reread it against every fact you collected
 
 ### Phase 2: Pattern Analysis
 
@@ -205,18 +212,16 @@ You MUST complete each phase before proceeding to the next.
 5. **If 3+ Fixes Failed: Question Architecture**
 
    **Pattern indicating architectural problem:**
-
    - Each fix reveals new shared state/coupling/problem in different place
    - Fixes require "massive refactoring" to implement
    - Each fix creates new symptoms elsewhere
 
    **STOP and question fundamentals:**
-
    - Is this pattern fundamentally sound?
    - Are we "sticking with it through sheer inertia"?
    - Should we refactor architecture vs. continue fixing symptoms?
 
-   #### Discuss with your human partner before attempting more fixes
+   **Discuss with your human partner before attempting more fixes**
 
    This is NOT a failed hypothesis - this is a wrong architecture.
 
@@ -238,7 +243,7 @@ If you catch yourself thinking:
 
 **ALL of these mean: STOP. Return to Phase 1.**
 
-**If 3+ fixes failed:** Question the architecture (see Phase 4.5)
+**If 3+ fixes failed:** Question the architecture (see Phase 4, step 5)
 
 ## your human partner's Signals You're Doing It Wrong
 

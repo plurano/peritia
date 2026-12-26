@@ -1,5 +1,3 @@
-<!-- Changed by Peritia from the upstream file at the commit named in ORIGIN.md; see its changes line. -->
-
 # Idea Evaluation: Sharpening a New Project
 
 Use this module when the user is pitching something not yet started. Goal: leave the conversation with a sharper idea, a bounded risk list, an explicit success metric, and one deliberately-fixed parameter.

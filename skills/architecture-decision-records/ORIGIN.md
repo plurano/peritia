@@ -1,5 +1,5 @@
 upstream: <https://github.com/wshobson/agents>
 path: plugins/documentation-generation/skills/architecture-decision-records
-commit: 01d93fc227d6662b63d7ffa0b71135fdc1cffdc8
+commit: 6bd882757248cbe78282d8625b61fec169bf3045
 licence: MIT
-changes: markdown formatting normalized for this repository's markdown gate (fence languages, blank lines, list numbering, table spacing, emphasis lines as headings), wording otherwise unchanged
+changes: added a title to both files in references/; markdown formatting normalized for this repository's markdown gate (fence languages, blank lines, list numbering, table spacing, emphasis lines as headings), wording otherwise unchanged
