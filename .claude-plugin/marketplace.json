@@ -1,0 +1,38 @@
+{
+  "name": "peritia",
+  "description": "General skills for coding agents: debugging, reviews, planning, estimates, postmortems and front pages.",
+  "owner": {
+    "name": "Lusoris",
+    "url": "https://github.com/plurano"
+  },
+  "plugins": [
+    {
+      "name": "peritia",
+      "source": "./",
+      "description": "General skills for coding agents: debugging, reviews, planning, estimates, postmortems and front pages.",
+      "homepage": "https://plurano.github.io/peritia/",
+      "repository": "https://github.com/plurano/peritia",
+      "skills": [
+        "./skills/architecture-decision-records",
+        "./skills/battery-modeling",
+        "./skills/bernstein-run",
+        "./skills/brendangregg-use-tsa",
+        "./skills/brooks-review",
+        "./skills/codebase-recon",
+        "./skills/experimental-design",
+        "./skills/front-page",
+        "./skills/peer-review",
+        "./skills/postmortem-writing",
+        "./skills/pre-mortem",
+        "./skills/progressive-estimation",
+        "./skills/scientific-problem-selection",
+        "./skills/skeptical-triage",
+        "./skills/subagent-driven-development",
+        "./skills/systematic-debugging",
+        "./skills/verification-before-completion",
+        "./skills/writing-plans",
+        "./skills/writing-skills"
+      ]
+    }
+  ]
+}
