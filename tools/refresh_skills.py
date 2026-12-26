@@ -12,12 +12,16 @@ tool prints what would change. A skill keeps its present copy and is reported wh
 - its folder is gone upstream or a gate refuses the new text (refused).
 """
 import argparse
+import hashlib
+import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+from typing import Any
 
 import adopt_skills
 import check_skills
@@ -32,6 +36,38 @@ PIPELINE_NOTES = re.compile(
     r'|added provenance and licence attribution|name changed from \S+ to \S+|code fences without a language marked text'
     r'|licence text \S+ from the SPDX licence list, .*|licence text from <https://github\.com/[^>]+> at commit [0-9a-f]{40}|omitted (?:repository furniture|agent workbench'
     r' files|files the whitespace normalizer|files refused by) .*|normalized Markdown whitespace .*|applied review patches .*)$')
+
+READ_MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+class CachedReader:
+    """Ask the forge once per endpoint: many skills share one licence repository, and runs repeat.
+
+    Answers stay in folder for a day. A missing page is remembered for this run only; other failures are not kept.
+    """
+
+    def __init__(self, reader, folder: Path):
+        self.reader = reader
+        self.folder = folder
+        self.missing: dict[str, Exception] = {}
+
+    def __call__(self, endpoint: str) -> Any:
+        if endpoint in self.missing:
+            raise self.missing[endpoint]
+        kept = self.folder / f'{hashlib.sha256(endpoint.encode()).hexdigest()}.json'
+        if kept.is_file() and time.time() - kept.stat().st_mtime < READ_MAX_AGE_SECONDS:
+            return json.loads(kept.read_text(encoding='utf-8'))
+        try:
+            answer = self.reader(endpoint)
+        except Exception as error:
+            if '404' in str(error):
+                self.missing[endpoint] = error
+            raise
+        self.folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.folder, suffix='.part', delete=False) as part:
+            json.dump(answer, part)
+        Path(part.name).replace(kept)
+        return answer
 
 
 def origin_row(skill: Path) -> dict[str, str]:
@@ -174,8 +210,9 @@ def refresh(root: Path, checkouts: Path, sources: list[str], skills: list[str],
         raise ValueError(f"no such skill of these sources: {', '.join(sorted(unknown))}")
     folders = [path for path in folders if not skills or path.name in skills]
     scan = check_skills.read_licence_scan(root)
+    reader = CachedReader(adopt_skills.default_reader, checkouts / '.forge-reads')
     with tempfile.TemporaryDirectory(prefix='refresh-licences-') as cache:
-        stage = adopt_skills.StageInputs(checkouts, root, set(), True, adopt_skills.default_reader, Path(cache),
+        stage = adopt_skills.StageInputs(checkouts, root, set(), True, reader, Path(cache),
                                          adopt_skills.default_download_runner, scan)
         rows = [refresh_one(folder, stage, relicense, apply) for folder in folders]
     if apply:
