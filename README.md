@@ -18,11 +18,10 @@ request, plan a change or write a postmortem.
 Use it if you work with an agent such as Antigravity, Claude Code, Codex,
 Gemini CLI or opencode and find yourself explaining the same method again and
 again. You install the skills once; your agent loads one when a task calls for
-it. Each skill names its author, source and licence, so you know whose advice
-your agent follows.
+it. Each skill says who wrote it, where it came from and under which licence.
 
-It is early but usable: the current release installs 18 skills. You can copy any
-of the other skills in the library, more than 250, one at a time.
+It is early but usable: the current release installs 18 skills. The library in
+this repository holds more than 250, and you can copy any of them as a folder.
 
 ## Get started
 
@@ -37,8 +36,8 @@ python3 tools/install_user_skills.py plan --tag v0.1.0
 This only prints what would happen: which coding clients it found, how many
 skills each would get, and in which folder.
 
-Then install them and check the result. A skill you already have is never
-replaced:
+Then install them and check the result. If you already have a skill of the same
+name, the installer keeps yours and skips its own:
 
 ```bash
 python3 tools/install_user_skills.py install --tag v0.1.0 --apply
