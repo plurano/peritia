@@ -1,0 +1,283 @@
+# Adoption pipeline
+
+The pipeline takes skills from many upstream repositories into the library. You
+need it only to survey or adopt skills in bulk; to add one skill by hand, see
+[Add or change a skill](../guide/add-a-skill.md).
+
+| Step | Tool | Result |
+| --- | --- | --- |
+| 1. Take the census | `tools/census.py` | every public `SKILL.md` of the listed repositories |
+| 2. Classify | `tools/classify.py` | what each skill does and which domain it serves |
+| 3. Pick candidates | `tools/candidates.py` | which skills qualify, and under which licence |
+| 4. Find overlap | `tools/overlap.py` | groups of skills that serve the same use |
+| 5. Judge groups | `tools/judge_groups.py` | which member of a group to keep |
+| 6. Adopt | `tools/adopt_skills.py` | the skill folders with origin, credit and licence |
+
+Steps 2, 4 and 5 call a model. Every step pins its input, and an answer that
+cannot be checked is recorded as an error, never guessed.
+
+`<folder>` in the commands holds one checkout per source, named
+`<owner>__<name>`, at the commit the census recorded.
+
+## Model server
+
+The model steps query any server that speaks the OpenAI-compatible chat
+completions and embeddings API. Set it with flags or environment variables:
+
+| Variable | Holds |
+| --- | --- |
+| `PERITIA_LLM_BASE_URL` | base URL ending in `/v1` |
+| `PERITIA_LLM_API_KEY` | bearer token (optional) |
+| `PERITIA_LLM_MODEL` | model for classification and task execution |
+| `PERITIA_LLM_JUDGE_MODEL` | model for overlap and rubric judging |
+| `PERITIA_LLM_EMBED_MODEL` | model for embeddings |
+
+A base URL needs a scheme and a host; one with a query or a fragment is refused.
+
+## 1. Census
+
+```bash
+python3 tools/census.py run --out census.tsv
+```
+
+The census lists the public `SKILL.md` files of the repositories in
+`tools/census-sources.json`. It pins the head of each source and records tree
+metadata only, never the content of a skill. When a source cannot be read, it
+writes the rows it has and fails.
+
+## 2. Classification
+
+```bash
+python3 tools/classify.py run --census census.tsv --checkouts <folder> \
+  --out classified.tsv --model <name>
+python3 tools/classify.py summary --out classified.tsv
+```
+
+Each unique skill gets labels on two axes: what it does, and which domain it
+serves. A JSON schema limits the answer to the label lists, and the tool checks
+it again. A skill whose answer fails twice gets the status `error`.
+
+A resumed run compares the latest row of each skill with the model, the
+endpoint, the prompt, the exact text sent and the request settings, and appends
+a revision when one of them changed. The summary and the next step read the same
+latest rows. `summary` also names the domains no skill serves.
+
+## 3. Candidates
+
+```bash
+python3 tools/candidates.py run --census census.tsv --classified classified.tsv \
+  --checkouts <folder> --out candidates.tsv
+python3 tools/candidates.py summary --candidates candidates.tsv
+```
+
+A skill qualifies when it has a function other than `none` and either serves a
+listed domain or has a core engineering function. The column `match_clause`
+says which of the two admitted it.
+
+The licence is looked up beside the skill, in its front matter, in the upstream
+repository for sources marked with `--aggregator`, and in the repository
+licence:
+
+| Licence | Verdict |
+| --- | --- |
+| permissive or weak copyleft | candidate |
+| strong copyleft, or conflicting statements in an aggregator | reported for review |
+| not resolvable, or an aggregator source that cannot be traced | refused, with the rule recorded |
+
+Further copies inside one source repository, such as client mirrors and
+translations, are refused as `copy-of:<canonical path>`.
+
+## 4. Overlap
+
+```bash
+python3 tools/overlap.py run --candidates candidates.tsv --checkouts <folder> \
+  --out overlap.tsv --groups groups.tsv --judge-model <name>
+python3 tools/overlap.py summary --overlap overlap.tsv --groups groups.tsv \
+  --candidates candidates.tsv
+```
+
+For every candidate the tool shortlists the nearest neighbours by embedding and
+every skill with the same normalised name, among the other candidates and the
+library. A chat model then judges whether each pair serves the same use. A
+resumed run judges pairs again when their text, the model, the endpoint, the
+prompts or the settings changed.
+
+### Files that belong together
+
+Each run writes three files. Copy them together; readers check their hashes.
+
+| File | Holds |
+| --- | --- |
+| `groups.tsv` | the groups |
+| `groups.tsv.pairs.tsv` | the current pairs with cosine and rank |
+| `groups.tsv.generation.json` | the endpoints without credentials, the digests of the other two files, and `candidates_sha256` for the set of candidates compared |
+
+Adoption stops when its candidate table holds a different set, for example after
+an overlap run with `--limit` or with a checkout missing. Give both commands the
+same table. Version 1 manifests do not record the set, and tools from before
+version 2 cannot read the current one; keep a version 1 copy of all three files
+before you go back to older tools. The older name `<stem>.generation.json` is
+accepted only when the current one is absent.
+
+A change to `--k` or to the embeddings can drop an edge while its judgment stays
+in `overlap.tsv`.
+
+### Embeddings from another endpoint
+
+`--embed-base-url` names a separate embedding endpoint; it defaults to the chat
+endpoint. The embedding endpoint receives skill names and the first 600
+characters of each description. `PERITIA_LLM_API_KEY` goes to the judge endpoint
+only, unless both are the same.
+
+When the endpoints differ, the tool prints a warning and also picks neighbours
+locally by weighted words. A separate endpoint can then add pairs and influence
+their order, but it cannot remove local matches or decide copies. A pair that is
+alike only in meaning still depends on it.
+
+If the shortlist exceeds the pair limit, the run stops before judging and keeps
+the previous results. Lower `--k`, pass fewer candidates, or let the judge's
+endpoint embed as well.
+
+The manifest shows that the files belong together. It cannot verify the vectors,
+so review `groups.tsv.pairs.tsv` and the `copies` column before you adopt.
+
+### Embedding cache
+
+The optional cache is JSON with `version: 2` and `namespaces`, one per model,
+endpoint, preprocessing and vector length. Vectors are stored by the hash of the
+exact input text. `--embed-dims` asserts the length or selects between cached
+lengths. Older vectors without an input hash are kept under `legacy_unbound` and
+not used. An invalid namespace is skipped with a warning; a malformed vector in
+the selected one is an error that names the file and the entry.
+
+## 5. Group judging
+
+```bash
+python3 -B tools/judge_groups.py run --groups groups.tsv \
+  --candidates candidates.tsv --checkouts <folder> \
+  --cache <overlap-cache.json> --embed-model <name> \
+  --eval-tasks tools/eval-tasks.json --out verdicts.tsv \
+  --trials-out trials.jsonl --model <name> --judge-model <name>
+python3 -B tools/judge_groups.py summary --verdicts verdicts.tsv
+```
+
+### Copies
+
+Near-copies from different sources collapse before any model call. The original
+is the one another skill's front matter names as its source. Otherwise both
+sources must be ranked and the normalised names must match; the lower `rank` in
+`tools/census-sources.json` wins, and source order breaks a tie. In addition:
+
+- When overlap recorded one endpoint for judging and embedding, and the selected
+  embedding endpoint is the same, the cached cosine must be at least 0.97.
+- In every other case the full descriptions must be equal after Unicode NFKC
+  normalisation, case folding and whitespace collapse. This reads no cache, and
+  the run says so on stderr.
+
+`--base-url` also sets the embedding endpoint unless you pass `--embed-base-url`.
+
+### Trials
+
+The remaining members vote for one primary function, and the three tasks of that
+function run several times each. Regular expressions decide pass or fail.
+
+| Verdict | Condition |
+| --- | --- |
+| `keep-better` | its rule score leads every other member by at least 0.34 |
+| `keep-both` | every pair passes opposite tasks, three of three against none |
+| `person-decides` | everything else, with the scores |
+
+Rubric scores by a judge model are advice and never decide. A skill that is
+already in the library is never dropped; it gets `replace-proposed` for a person
+to review.
+
+Each member is tried in the version the candidate table records. If the checkout
+changed since, the tool reads that version from its Git history and stops when
+it is missing. A resumed run reuses an answer when the skill text, prompt,
+message layout, model, endpoint, temperature and seed match.
+
+Manifests of version 1 lack the endpoints: group judging warns and compares
+descriptions, and adoption with `--include-grouped` stops. Run overlap again
+with the original endpoints to record them. The command that grouped adoption
+prints for missing vectors leaves `<judge-url>` open. The judge receives your
+API key, so fill it in only if you trust that endpoint, above all when the
+groups came from someone else.
+
+## 6. Adoption
+
+```bash
+python3 -B tools/adopt_skills.py --candidates candidates.tsv \
+  --groups groups.tsv --census census.tsv --checkouts <folder> --root .
+```
+
+This previews the adoption and leaves the repository unchanged. With `--apply`
+it writes the accepted skills, credits them in `REUSE.toml` and `CREDITS.md`,
+rebuilds `skills/INDEX.tsv` and fetches missing licence texts with `reuse`.
+`--report <path>` saves the report.
+
+### Checks
+
+Each skill comes from its census pin, with its licence text and an `ORIGIN.md`.
+These cases are refused one by one, with the rule and the file:
+
+- a folder over 200 files or 2 MiB
+- a symbolic link or an unsafe path
+- a missing licence text
+- a failure of the skill checker, the Markdown gate or the policy gate
+
+A name that is taken gets the owner as a suffix. An opening code fence without a
+language becomes `text`, which `ORIGIN.md` records. A missing `praetorctl` fails
+the run.
+
+### Grouped skills
+
+Without `--include-grouped`, skills in an overlap group wait for the group
+judge. With it, adoption applies the copy rules above to the skill texts at the
+census pins and refuses copies as `copy-of:<original candidate>`. The survivors
+run the same checks. An original that a check refuses does not promote its copy.
+
+When vectors decide copies, pass `--cache` and `--embed-model`, and
+`--embed-base-url` and `--embed-dims` as in group judging. A group with missing
+vectors is deferred as `missing-embedding-vector`, and one with an unreadable
+member as `missing-skill-text`. Fill the cache with
+`python3 tools/overlap.py run --cache <path> --embed-model <name>`.
+
+### Index
+
+`skills/INDEX.tsv` lists every skill with its `source`, its `functions` and
+`domains` from the candidate table and its `overlap_group`. Skills that did not
+come through the census have empty label columns.
+
+### Interrupted runs
+
+`--apply` stages every output before it moves files into place and rolls back on
+failure. Two runs in one repository wait for each other for up to 30 seconds.
+After a crash, `.adopt-publish.journal.json` stays behind: previews refuse to
+run, and the next `--apply` first rolls the interrupted run back. If a recovery
+step fails, the journal and the backups stay in place and the message names
+them.
+
+## Moving from older versions
+
+- Pass `--embed-model` with `--cache` when vectors decide copies, and
+  `--embed-base-url` when embeddings come from another endpoint.
+- Classification and overlap archive old tables as `*.legacy-N.tsv`. Run overlap
+  again to write the current pair table and manifest.
+- `trials.jsonl` keeps older lines and skips them.
+
+For callers of the Python modules:
+
+| Before | Now |
+| --- | --- |
+| `load_cache` | `load_embeddings` |
+| `done_blobs` | `latest_classifications` |
+| `get_embeddings` | takes a cache path and an embedding identity, and returns vectors by item ID |
+| `resolve_copies` | takes `CopyEmbeddingInputs` and the `endpoints` from `open_overlap_generation` |
+| `collapse_copies` | requires the keyword `use_vectors` |
+| `load_done_trials` | returns a `TrialHistory` |
+
+## Tests
+
+The behaviour on this page is covered by `test_classify.py`, `test_overlap.py`,
+`test_judge_groups.py` and `test_adopt_skills.py` in
+[`tools/`](https://github.com/plurano/peritia/tree/main/tools).

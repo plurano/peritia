@@ -5,7 +5,7 @@ repository:
   name: peritia
   visibility: "public"
   description: "Peritia: one library of expert agent skills (methodology and domain experts), adapted from upstream with pin, licence and credit per skill"
-  homepage: ""
+  homepage: "https://plurano.github.io/peritia/"
   topics: []
 profiles:
   - template-seed

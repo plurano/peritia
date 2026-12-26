@@ -1,0 +1,81 @@
+<svg role="img" aria-labelledby="figure-title figure-desc" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="822.4" height="165" viewBox="0 0 822.4 165" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<title id="figure-title">From upstream to your agent</title>
+<desc id="figure-desc">An upstream skill passes the checks, enters the library, ships in a release and is linked into each client.</desc>
+<!-- interfig (c) 2025 Vectorize AI, Inc. MIT https://github.com/vectorize-io/hindsight/tree/ccfe85b4851957ac2adf88b4a9ddf9668b2882f1/hindsight-interfig -->
+<metadata id="figure-spec"><![CDATA[{"props":{"layout":{"direction":"row","children":[{"id":"upstream","label":"Upstream","sub":"pinned commit"},{"id":"checks","label":"Checks","sub":"licence, text"},{"id":"library","label":"Library","sub":"skills/","shape":"store"},{"id":"release","label":"Release","sub":"git tag"},{"id":"clients","label":"Your clients","sub":"one link each"}]},"edges":[{"from":"upstream","to":"checks"},{"from":"checks","to":"library"},{"from":"library","to":"release"},{"from":"release","to":"clients"}],"steps":[{"label":"Adopt","caption":"A skill enters the library with its licence, credit and origin.","flow":[{"edges":"upstream->checks","say":"The skill is read at one pinned commit."},{"edges":"checks->library","say":"Only a skill that passes every check is stored."}]},{"label":"Install","caption":"The installer links one tagged release into each client.","flow":[{"edges":"library->release","say":"A tag fixes the content of a release."},{"edges":"release->clients","say":"Each client gets one link per skill."}]}]}}]]></metadata>
+<style>
+svg { --accent:#0074d9; --fg:#1c1e21; --muted:#606770; --bg:#ffffff; --surface:#f5f7fa; --border:#d0d7de; --card-on:#eef5fd; }
+@media (prefers-color-scheme: dark) { svg { --accent:#3396e8; --fg:#e3e3e3; --muted:#9aa0a6; --bg:#1b1b1d; --surface:#242526; --border:#3a3b3c; --card-on:#1d2733; } }
+.label { fill: var(--fg); font-size: 14px; font-weight: 500; text-anchor: middle; }
+.sub { fill: var(--muted); font-size: 12px; text-anchor: middle; }
+.frame { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .04em; }
+.edgelabel { fill: var(--muted); font-size: 11px; text-anchor: middle; font-family: ui-monospace, Menlo, monospace; }
+.row { fill: var(--fg); font-size: 11px; }
+.row.mono { font-size: 10.5px; font-family: ui-monospace, Menlo, monospace; }
+.muted { fill: var(--muted); }
+.tag { font-size: 9px; font-weight: 600; letter-spacing: .03em; text-anchor: middle; }
+.mark { fill: var(--accent); font-size: 11px; font-weight: 600; text-anchor: end; }
+.chip { fill: #fff; font-size: 11.5px; text-anchor: middle; }
+.steplabel { fill: var(--fg); font-size: 13px; font-weight: 600; text-anchor: middle; font-family: ui-monospace, Menlo, monospace; }
+.caption { fill: var(--muted); font-size: 13.5px; text-anchor: middle; }
+@keyframes a0 { 0%,14.3% { stroke: var(--accent) } 14.3%,50% { stroke: var(--accent) } 50%,64.3% { stroke: var(--border) } 64.3%,100% { stroke: var(--border) } }
+.a0 { animation: a0 5s infinite step-end; }
+@keyframes a1 { 0%,14.3% { stroke: var(--border) } 14.3%,50% { stroke: var(--accent) } 50%,64.3% { stroke: var(--accent) } 64.3%,100% { stroke: var(--accent) } }
+.a1 { animation: a1 5s infinite step-end; }
+@keyframes a2 { 0%,14.3% { stroke: var(--border) } 14.3%,50% { stroke: var(--border) } 50%,64.3% { stroke: var(--accent) } 64.3%,100% { stroke: var(--accent) } }
+.a2 { animation: a2 5s infinite step-end; }
+@keyframes a3 { 0%,14.3% { stroke: var(--border) } 14.3%,50% { stroke: var(--border) } 50%,64.3% { stroke: var(--border) } 64.3%,100% { stroke: var(--accent) } }
+.a3 { animation: a3 5s infinite step-end; }
+@keyframes a4 { 0%,14.3% { stroke: var(--accent); stroke-width: 2 } 14.3%,50% { stroke: var(--accent); stroke-width: 2 } 50%,64.3% { stroke: var(--muted); stroke-width: 1.25 } 64.3%,100% { stroke: var(--muted); stroke-width: 1.25 } }
+.a4 { animation: a4 5s infinite step-end; }
+@keyframes a5 { 0%,14.3% { stroke: var(--muted); stroke-width: 1.25 } 14.3%,50% { stroke: var(--accent); stroke-width: 2 } 50%,64.3% { stroke: var(--muted); stroke-width: 1.25 } 64.3%,100% { stroke: var(--muted); stroke-width: 1.25 } }
+.a5 { animation: a5 5s infinite step-end; }
+@keyframes a6 { 0%,14.3% { stroke: var(--muted); stroke-width: 1.25 } 14.3%,50% { stroke: var(--muted); stroke-width: 1.25 } 50%,64.3% { stroke: var(--accent); stroke-width: 2 } 64.3%,100% { stroke: var(--accent); stroke-width: 2 } }
+.a6 { animation: a6 5s infinite step-end; }
+@keyframes a7 { 0%,14.3% { stroke: var(--muted); stroke-width: 1.25 } 14.3%,50% { stroke: var(--muted); stroke-width: 1.25 } 50%,64.3% { stroke: var(--muted); stroke-width: 1.25 } 64.3%,100% { stroke: var(--accent); stroke-width: 2 } }
+.a7 { animation: a7 5s infinite step-end; }
+@keyframes p0 { 0%,0% { opacity: 0 } 0%,14.3% { opacity: 1 } 14.3%,100% { opacity: 0 } }
+.p0 { animation: p0 5s infinite step-end; }
+@keyframes p1 { 0%,14.3% { opacity: 0 } 14.3%,28.6% { opacity: 1 } 28.6%,100% { opacity: 0 } }
+.p1 { animation: p1 5s infinite step-end; }
+@keyframes p2 { 0%,50% { opacity: 0 } 50%,64.3% { opacity: 1 } 64.3%,100% { opacity: 0 } }
+.p2 { animation: p2 5s infinite step-end; }
+@keyframes p3 { 0%,64.3% { opacity: 0 } 64.3%,78.6% { opacity: 1 } 78.6%,100% { opacity: 0 } }
+.p3 { animation: p3 5s infinite step-end; }
+@keyframes a8 { 0%,14.3% { opacity: 1 } 14.3%,50% { opacity: 1 } 50%,64.3% { opacity: 0 } 64.3%,100% { opacity: 0 } }
+.a8 { animation: a8 5s infinite step-end; }
+@keyframes a9 { 0%,14.3% { opacity: 0 } 14.3%,50% { opacity: 0 } 50%,64.3% { opacity: 1 } 64.3%,100% { opacity: 1 } }
+.a9 { animation: a9 5s infinite step-end; }
+@keyframes a10 { 0%,14.3% { opacity: 1 } 14.3%,50% { opacity: 0 } 50%,64.3% { opacity: 0 } 64.3%,100% { opacity: 0 } }
+.a10 { animation: a10 5s infinite step-end; }
+@keyframes a11 { 0%,14.3% { opacity: 0 } 14.3%,50% { opacity: 1 } 50%,64.3% { opacity: 0 } 64.3%,100% { opacity: 0 } }
+.a11 { animation: a11 5s infinite step-end; }
+@keyframes a12 { 0%,14.3% { opacity: 0 } 14.3%,50% { opacity: 0 } 50%,64.3% { opacity: 1 } 64.3%,100% { opacity: 0 } }
+.a12 { animation: a12 5s infinite step-end; }
+@keyframes a13 { 0%,14.3% { opacity: 0 } 14.3%,50% { opacity: 0 } 50%,64.3% { opacity: 0 } 64.3%,100% { opacity: 1 } }
+.a13 { animation: a13 5s infinite step-end; }
+</style>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="var(--muted)"/></marker></defs>
+<rect width="100%" height="100%" fill="var(--bg)"/>
+<g transform="translate(0 0)">
+<rect x="24" y="31" width="114.7" height="53" rx="10" fill="var(--bg)" stroke="var(--border)" class="a0"/><text x="81.3" y="55.5" class="label">Upstream</text><text x="81.3" y="70.5" class="sub">pinned commit</text>
+<rect x="194.7" y="31" width="114.7" height="53" rx="10" fill="var(--bg)" stroke="var(--border)" class="a0"/><text x="252" y="55.5" class="label">Checks</text><text x="252" y="70.5" class="sub">licence, text</text>
+<path d="M365.4 36 a 50 12 0 0 1 100 0 v 43 a 50 12 0 0 1 -100 0 z" fill="var(--bg)" stroke="var(--border)" class="a1"/><path d="M365.4 36 a 50 12 0 0 0 100 0" fill="none" stroke="var(--border)" class="a1"/><text x="415.4" y="61" class="label">Library</text><text x="415.4" y="76" class="sub">skills/</text>
+<rect x="521.4" y="31" width="100" height="53" rx="10" fill="var(--bg)" stroke="var(--border)" class="a2"/><text x="571.4" y="55.5" class="label">Release</text><text x="571.4" y="70.5" class="sub">git tag</text>
+<rect x="677.4" y="31" width="121" height="53" rx="10" fill="var(--bg)" stroke="var(--border)" class="a3"/><text x="737.9" y="55.5" class="label">Your clients</text><text x="737.9" y="70.5" class="sub">one link each</text>
+<path id="p-upstream-&gt;checks" d="M 138.68 57.5 C 166.68 57.5, 166.68 57.5, 194.68 57.5" fill="none" stroke="var(--muted)" stroke-width="1.25" marker-end="url(#arrow)" class="a4"/>
+<path id="p-checks-&gt;library" d="M 309.36 57.5 C 337.36 57.5, 337.36 57.5, 365.36 57.5" fill="none" stroke="var(--muted)" stroke-width="1.25" marker-end="url(#arrow)" class="a5"/>
+<path id="p-library-&gt;release" d="M 465.36 57.5 C 493.36 57.5, 493.36 57.5, 521.36 57.5" fill="none" stroke="var(--muted)" stroke-width="1.25" marker-end="url(#arrow)" class="a6"/>
+<path id="p-release-&gt;clients" d="M 621.36 57.5 C 649.36 57.5, 649.36 57.5, 677.36 57.5" fill="none" stroke="var(--muted)" stroke-width="1.25" marker-end="url(#arrow)" class="a7"/>
+<g class="p0" opacity="0"><circle r="10" fill="var(--accent)" opacity="0.2"/><circle r="4.5" fill="var(--accent)"/><animateMotion dur="5s" repeatCount="indefinite" keyTimes="0;0;0.1;1" keyPoints="0;0;1;1" calcMode="linear"><mpath href="#p-upstream-&gt;checks" xlink:href="#p-upstream-&gt;checks"/></animateMotion></g>
+<g class="p1" opacity="0"><circle r="10" fill="var(--accent)" opacity="0.2"/><circle r="4.5" fill="var(--accent)"/><animateMotion dur="5s" repeatCount="indefinite" keyTimes="0;0.1;0.3;1" keyPoints="0;0;1;1" calcMode="linear"><mpath href="#p-checks-&gt;library" xlink:href="#p-checks-&gt;library"/></animateMotion></g>
+<g class="p2" opacity="0"><circle r="10" fill="var(--accent)" opacity="0.2"/><circle r="4.5" fill="var(--accent)"/><animateMotion dur="5s" repeatCount="indefinite" keyTimes="0;0.5;0.6;1" keyPoints="0;0;1;1" calcMode="linear"><mpath href="#p-library-&gt;release" xlink:href="#p-library-&gt;release"/></animateMotion></g>
+<g class="p3" opacity="0"><circle r="10" fill="var(--accent)" opacity="0.2"/><circle r="4.5" fill="var(--accent)"/><animateMotion dur="5s" repeatCount="indefinite" keyTimes="0;0.6;0.8;1" keyPoints="0;0;1;1" calcMode="linear"><mpath href="#p-release-&gt;clients" xlink:href="#p-release-&gt;clients"/></animateMotion></g>
+</g>
+<text x="411.2" y="131" opacity="0" class="steplabel a8">Adopt</text>
+<text x="411.2" y="131" opacity="0" class="steplabel a9">Install</text>
+<g opacity="0" class="a10"><text x="411.2" y="157" class="caption">The skill is read at one pinned commit.</text></g>
+<g opacity="0" class="a11"><text x="411.2" y="157" class="caption">Only a skill that passes every check is stored.</text></g>
+<g opacity="0" class="a12"><text x="411.2" y="157" class="caption">A tag fixes the content of a release.</text></g>
+<g opacity="0" class="a13"><text x="411.2" y="157" class="caption">Each client gets one link per skill.</text></g>
+</svg>

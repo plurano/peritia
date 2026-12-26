@@ -1,0 +1,122 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+---
+# The documentation site, published to GitHub Pages by
+# .github/workflows/pages.yml. It publishes the pages under docs/; the skill
+# lists are written from skills/ at build time by tools/site_hook.py, so they
+# cannot fall behind the library. Build from the repository root:
+#
+#   make docs-site
+
+site_name: Peritia
+site_url: https://plurano.github.io/peritia/
+site_description: >-
+  A library of expert skills for coding agents, each adapted from a named
+  upstream with its pinned commit, licence and credit.
+site_author: Lusoris
+repo_url: https://github.com/plurano/peritia
+repo_name: plurano/peritia
+edit_uri: blob/main/docs/
+copyright: Copyright &copy; 2026 Lusoris, EUPL-1.2; each skill keeps its upstream licence
+
+docs_dir: docs
+site_dir: site
+
+# Inputs that are not pages: the figure specs the figure hook renders.
+exclude_docs: |
+  /figures/
+
+hooks:
+  - tools/figures/mkdocs_hook.py
+  - tools/site_hook.py
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+theme:
+  name: material
+  language: en
+  # Colours and fonts come from docs/stylesheets/site.css: `custom` hands the
+  # colours to the stylesheet, and `font: false` stops the download from
+  # Google Fonts; the stylesheet serves the fonts from docs/assets/fonts/.
+  font: false
+  icon:
+    logo: material/school
+    repo: fontawesome/brands/github
+  favicon: assets/favicon.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.action.edit
+    - content.code.copy
+    - toc.follow
+
+extra_css:
+  - stylesheets/site.css
+
+extra_javascript:
+  - javascripts/skill-filter.js
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/plurano/peritia
+      name: Peritia on GitHub
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Skills:
+      - Install set: skills/index.md
+      - Whole library: skills/library.md
+  - Guide:
+      - Use a skill: guide/use-a-skill.md
+      - Add or change a skill: guide/add-a-skill.md
+  - Reference:
+      - Skill folder and licences: reference/skill-folder.md
+      - Installer: reference/installer.md
+      - Adoption pipeline: reference/adoption-pipeline.md
+      - Decision records:
+          - Index: adr/README.md
+          - Template: adr/0000-template.md
+      - Research on MCP skill servers: research/skills-over-mcp.md
+  - Status: status.md

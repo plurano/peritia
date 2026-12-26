@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+#
+# The documentation site: mkdocs.yml, built and published by
+# .github/workflows/pages.yml. docs.txt is its hash-locked output; the command
+# that made it is in its header.
+mkdocs==1.6.1
+mkdocs-material==9.8.3
+pymdown-extensions==14.0.1
