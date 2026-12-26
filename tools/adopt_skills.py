@@ -59,6 +59,7 @@ from judge_groups import (
     load_sources,
 )
 from licence_policy import (
+    ATTRIBUTION_LICENCES,
     LICENSE_BASENAME_PATTERN,
     candidate_licence_id,
 )
@@ -449,6 +450,16 @@ def choose_name(row, occupied):
     return name
 
 
+def attribution_credit(skill, row, folder, pin):
+    """Return the author and source lines an attribution licence asks for, or nothing."""
+    if row['licence'] not in ATTRIBUTION_LICENCES:
+        return ''
+    author = ' '.join(str(check_skills.front_matter((skill / 'SKILL.md').read_text(encoding='utf-8')).get('author') or '').split())
+    if not author:
+        raise Refused(f"attribution-author-missing: {row['licence']}")
+    return f'author: {author}\nsource: <https://github.com/{row["source"]}/tree/{pin}/{folder}>\n'
+
+
 def attribution(skill, row, folder, pin, note, fence_changed=False):
     md = skill / 'SKILL.md'
     text = md.read_text(encoding='utf-8')
@@ -466,8 +477,9 @@ def attribution(skill, row, folder, pin, note, fence_changed=False):
     if note:
         changes.append(note)
     changes.append('added provenance and licence attribution')
+    credit = attribution_credit(skill, row, folder, pin)
     origin = (f'upstream: <https://github.com/{row["source"]}>\npath: {folder}\ncommit: {pin}\n'
-              f'licence: {row["licence"]}\nchanges: {"; ".join(changes)}\n')
+              f'licence: {row["licence"]}\n{credit}changes: {"; ".join(changes)}\n')
     (skill / 'ORIGIN.md').write_text(origin, encoding='utf-8')
 
 
@@ -984,11 +996,12 @@ def initial_metadata(root):
 
 def add_metadata(reuse, credits_text, row, name, year):
     """Add a skill's REUSE annotation and update its upstream credits row."""
-    spdx = candidate_licence_id(row['licence'])
+    spdx = candidate_licence_id(row['licence'], row['source'])
     path_line = f'path = ["skills/{name}/**"]\n'
+    holder = row.get('author') or f"{row['source'].split('/')[0]} and contributors"
     annotation = ('\n[[annotations]]\n' + path_line +
                   'precedence = "override"\n' +
-                  f'SPDX-FileCopyrightText = {json.dumps(year + " " + row["source"].split("/")[0] + " and contributors")}\n' +
+                  f'SPDX-FileCopyrightText = {json.dumps(year + " " + holder)}\n' +
                   f'SPDX-License-Identifier = {json.dumps(spdx)}\n')
     if path_line not in reuse:
         reuse = reuse + annotation
@@ -1472,7 +1485,7 @@ def evaluate(row, staging, stage: StageInputs, inputs: EvaluationInputs):
         if len(stage.occupied) >= check_skills.MAX_SKILLS:
             raise Refused('skill-count-limit')
         pin = inputs.pins[row['source']]
-        spdx = candidate_licence_id(row['licence'])
+        spdx = candidate_licence_id(row['licence'], row['source'])
         if spdx is None:
             raise Refused(f"licence {row['licence']} not recognised")
         skill, year, folder, state, template_dir = stage_one(row, pin, staging, stage, spdx)

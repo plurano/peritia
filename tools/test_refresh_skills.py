@@ -83,6 +83,13 @@ class OriginTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             refresh_skills.reuse_licence(text, 'c', 'MIT')
 
+    def test_reuse_licence_names_the_author(self):
+        block = ('[[annotations]]\npath = ["skills/{0}/**"]\nprecedence = "override"\n'
+                 'SPDX-FileCopyrightText = "2026 o and contributors"\nSPDX-License-Identifier = "MIT"\n\n')
+        text = block.format('a') + block.format('b')
+        changed = refresh_skills.reuse_licence(text, 'b', 'CC-BY-4.0', 'Ada')
+        self.assertEqual(changed, block.format('a') + block.format('b').replace('MIT', 'CC-BY-4.0').replace('o and contributors', 'Ada'))
+
 
 if __name__ == '__main__':
     unittest.main()

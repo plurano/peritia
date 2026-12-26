@@ -79,7 +79,7 @@ def origin_row(skill: Path) -> dict[str, str]:
     return {'source': adopt_skills.extract_source(skill / 'ORIGIN.md'), 'skill_name': skill.name,
             'path': 'SKILL.md' if folder in ('', '.') else f'{folder}/SKILL.md',
             'licence': record.get('licence', '').strip(), 'commit': record.get('commit', '').strip(),
-            'changes': record.get('changes', '').strip()}
+            'author': record.get('author', '').strip(), 'changes': record.get('changes', '').strip()}
 
 
 def hand_edits(changes: str) -> list[str]:
@@ -173,12 +173,17 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], apply: bool) -> d
         return result | {'reason': ' '.join(str(error).split())[:300]}
 
 
-def reuse_licence(reuse: str, name: str, spdx: str) -> str:
-    """Set the licence of one skill in its REUSE.toml annotation."""
+def reuse_licence(reuse: str, name: str, spdx: str, author: str = '') -> str:
+    """Set the licence of one skill in its REUSE.toml annotation, and its holder when the licence names one."""
     pattern = re.compile(r'(path = \["skills/' + re.escape(name) + r'/\*\*"\]\n(?:(?!\[\[).*\n)*?SPDX-License-Identifier = )"[^"]*"')
     updated, count = pattern.subn(lambda match: f'{match.group(1)}"{spdx}"', reuse)
     if count != 1:
         raise ValueError(f'REUSE.toml: {count} annotations for skills/{name}, expected 1')
+    if author:
+        holder = re.compile(r'(path = \["skills/' + re.escape(name) + r'/\*\*"\]\n(?:(?!\[\[).*\n)*?SPDX-FileCopyrightText = "\d{4}) [^"]*"')
+        updated, count = holder.subn(lambda match: f'{match.group(1)} {json.dumps(author)[1:]}', updated)
+        if count != 1:
+            raise ValueError(f'REUSE.toml: {count} copyright lines for skills/{name}, expected 1')
     return updated
 
 
@@ -189,7 +194,7 @@ def write_metadata(root: Path, rows: list[dict[str, str]]) -> None:
         if row['verdict'] not in ('refreshed', 'repinned'):
             continue
         origin = origin_row(root / adopt_skills.SKILLS_DIR / row['skill'])
-        updated = reuse_licence(reuse, row['skill'], origin['licence'])
+        updated = reuse_licence(reuse, row['skill'], origin['licence'], origin['author'])
         if updated != reuse:
             reuse = updated
             _, credits_text = adopt_skills.add_metadata(reuse, credits_text, origin, row['skill'], '')

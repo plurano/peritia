@@ -1,5 +1,7 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/nexrad-mosaic-access
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
-licence: MIT
-changes: added provenance and licence attribution
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
+licence: CC-BY-4.0
+author: ShianMike
+source: <https://github.com/sickn33/agentic-awesome-skills/tree/750863cdbb8724b6973d95e88911fbe5d76199c0/plugins/agentic-awesome-skills-claude/skills/nexrad-mosaic-access>
+changes: licence text CC-BY-4.0 from the SPDX licence list, as upstream ships no full text for this skill; added provenance and licence attribution

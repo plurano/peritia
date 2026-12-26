@@ -854,8 +854,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/diagnose-android-overheating/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 Antigravity Awesome Skills maintainers"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/ditto/**"]
@@ -986,20 +986,20 @@ SPDX-License-Identifier = "MIT-0"
 [[annotations]]
 path = ["skills/nexrad-mosaic-access/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/nexrad-product-access/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/noaa-radar-satellite-fetching/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/openclaw-deployment-hardening/**"]
@@ -1016,8 +1016,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/outreachagent/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 pagefarms"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/pci-dss-compliance/**"]
@@ -1052,8 +1052,8 @@ SPDX-License-Identifier = "MIT-0"
 [[annotations]]
 path = ["skills/radar-satellite-analysis/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/repurpose-into-a-post/**"]
@@ -1070,8 +1070,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/resumable-implementation-contracts/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/same-idea-both-platforms/**"]
@@ -1184,8 +1184,8 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = ["skills/upstash-redis/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 CahidArda"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/video-router/**"]
@@ -1208,44 +1208,44 @@ SPDX-License-Identifier = "MIT-0"
 [[annotations]]
 path = ["skills/warehouse/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 Rudra-G-23"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-data-lifecycle-management/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-data-reproducibility/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-model-data-fetching/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-model-run-discovery/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-observation-fetching/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/weather-pipeline-performance-diagnosis/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 ShianMike"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/what-could-break/**"]
@@ -1508,8 +1508,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/equibles/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 equibles"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/feature-tracking/**"]
@@ -1532,8 +1532,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/glasser/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 adriansurething"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/hipaa-compliance-sickn33/**"]
@@ -1574,8 +1574,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/muapi-media/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 Anil-matcha"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/orchestrate/**"]
@@ -1586,8 +1586,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/parallel-search-mcp/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 georgeatparallel"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/pre-release-review/**"]
@@ -1604,8 +1604,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/production-runtime-certification/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 mosinlshaikh"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/repo-maintainer/**"]
@@ -1616,8 +1616,8 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["skills/serply-search-mcp/**"]
 precedence = "override"
-SPDX-FileCopyrightText = "2026 sickn33 and contributors"
-SPDX-License-Identifier = "MIT"
+SPDX-FileCopyrightText = "2026 googio"
+SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = ["skills/spec-driven-loop/**"]

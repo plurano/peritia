@@ -29,6 +29,12 @@ LICENSE_FILE_PATTERN = re.compile(rf"\b{_LICENCE_BASENAME}\b", re.IGNORECASE)
 LICENSE_BASENAME_PATTERN = re.compile(rf"^{_LICENCE_BASENAME}$", re.IGNORECASE)
 
 CANDIDATE_LICENCE_CLASSES = ("permissive", "weak")
+# Attribution licences are read source by source: a repository joins ATTRIBUTION_SOURCES after a person
+# has read which of its files the licence covers. Skills under them carry text only, never code.
+ATTRIBUTION_LICENCES = frozenset({"CC-BY-4.0"})
+ATTRIBUTION_SOURCES = frozenset({"sickn33/agentic-awesome-skills"})
+ATTRIBUTION_TEXT_SUFFIXES = (".md", ".txt")
+ATTRIBUTION_TEXT_FILES = ("agents/openai.yaml",)  # display name, description and prompt of the skill
 # Candidate discovery also searches free-form prose for filenames. Validation
 # permits only complete pointers, using the same filename grammar as discovery.
 LICENCE_POINTERS = re.compile(
@@ -77,12 +83,22 @@ def licence_class(spdx: str) -> str:
     return "other"
 
 
-def candidate_licence_id(raw: str) -> str | None:
-    """Return a candidate SPDX ID safe to use as a canonical template filename."""
+def candidate_licence_id(raw: str, source: str = "") -> str | None:
+    """Return a candidate SPDX ID safe to use as a canonical template filename.
+
+    An attribution licence is a candidate only for a source whose terms were read.
+    """
     spdx, _, known = normalise_licence(raw)
     if known and licence_class(spdx) in CANDIDATE_LICENCE_CLASSES:
         return spdx
+    if known and spdx in ATTRIBUTION_LICENCES and source.lower() in ATTRIBUTION_SOURCES:
+        return spdx
     return None
+
+
+def is_attribution_text(path: str) -> bool:
+    """Tell whether a file of a skill folder is text that an attribution licence may cover."""
+    return path == "LICENSE" or path in ATTRIBUTION_TEXT_FILES or path.lower().endswith(ATTRIBUTION_TEXT_SUFFIXES)
 
 
 def find_folder_licence_file(folder: Path) -> Path | None:
