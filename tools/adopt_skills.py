@@ -405,6 +405,11 @@ def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) 
     elif evidence.startswith('upstream:'):
         data, note = upstream_licence(evidence.removeprefix('upstream:'), inputs.reader)
         return 'LICENSE', data, note
+    elif evidence.startswith('spdx:'):
+        # Upstream only names the licence, or ships a summary of it; the full text comes from the SPDX list.
+        spdx = evidence.removeprefix('spdx:')
+        data = (_stage_licence_template(inputs, spdx) / f'{spdx}.txt').read_bytes()
+        return 'LICENSE', data, f'licence text {spdx} from the SPDX licence list, as upstream ships no full text for this skill'
     return 'LICENSE', b'', ''
 
 
