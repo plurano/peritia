@@ -16,11 +16,11 @@ ORIGIN = ("upstream: https://github.com/owner/repo\npath: skills/demo\ncommit: "
 
 
 class CheckSkillsLicenceTests(unittest.TestCase):
-    def test_readme_licence_exception_example_matches_schema(self):
+    def test_documented_licence_exception_example_matches_schema(self):
         """Load the documented example as a licence exception register."""
-        readme = Path(__file__).resolve().parent.parent / "README.md"
-        sample = re.search(r"^```yaml\n(exceptions:\n.*?)^```$", readme.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(sample, "README needs a complete YAML exception example")
+        page = Path(__file__).resolve().parent.parent / "docs" / "reference" / "skill-folder.md"
+        sample = re.search(r"^```yaml\n(exceptions:\n.*?)^```$", page.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(sample, "the page needs a complete YAML exception example")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             register = root / check_skills.LICENCE_EXCEPTIONS_FILE
