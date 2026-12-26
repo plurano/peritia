@@ -102,3 +102,16 @@ test("normalize.mjs processes a path inside the root", () => {
     fs.rmSync(tempBase, { recursive: true, force: true });
   }
 });
+
+test("normalize.mjs removes repeated blank lines but keeps them in a code block", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "normalize-test-blank-"));
+  try {
+    const file = path.join(root, "a.md");
+    fs.writeFileSync(file, "# A\n\n\n\nText\n\n```text\na\n\n\nb\n```\n", "utf8");
+    const result = spawnSync(process.execPath, [normalizeScript, "a.md"], { cwd: root, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.readFileSync(file, "utf8"), "# A\n\nText\n\n```text\na\n\n\nb\n```\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
