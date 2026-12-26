@@ -12,10 +12,10 @@ hide:
 
 # Peritia
 
-Expert skills for coding agents: reviewed instructions for debugging, code
-review, planning, estimation, postmortems and more. Your agent loads a skill
-when the task calls for it. Every skill names its upstream, its pinned commit
-and its licence.
+Peritia is a library of written instructions, called skills, that teach coding
+agents how to do specific jobs well: find the cause of a bug, review a pull
+request, plan a change or write a postmortem. You install them once; your agent
+loads one when a task calls for it.
 
 [Install the skills](install.md){ .md-button .md-button--primary }
 [Browse the library](skills/library.md){ .md-button }
