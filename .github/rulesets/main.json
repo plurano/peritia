@@ -52,6 +52,9 @@
       "parameters": {
         "required_status_checks": [
           {
+            "context": "Build documentation site"
+          },
+          {
             "context": "Closing scope"
           },
           {

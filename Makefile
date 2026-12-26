@@ -52,6 +52,19 @@ python-lint: tools
 build: tools
 	@$(BIN)/python -B tools/check_skills.py
 
+# The documentation site as .github/workflows/pages.yml builds it. Strict mode fails on a broken
+# link and on a skill that the generated lists cannot read.
+.PHONY: docs-site
+verify-all: docs-site
+docs-site:
+	@hash=$$(sha256sum requirements/docs.txt | cut -d ' ' -f 1); \
+	if [ "$$(cat .venv-docs/.stamp 2>/dev/null)" != "$$hash" ]; then \
+		if [ ! -x .venv-docs/bin/python ]; then $(PYTHON) -m venv .venv-docs; fi && \
+		.venv-docs/bin/python -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements/docs.txt && \
+		printf '%s\n' "$$hash" > .venv-docs/.stamp; \
+	fi
+	@.venv-docs/bin/python -B -m mkdocs build --strict
+
 # BEGIN praetor documentation gate
 .PHONY: docs-lint docs-figures
 verify-all: docs-lint docs-figures

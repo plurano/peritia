@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+"""Tests for tools/site_hook.py, the skill lists of the documentation site."""
+import tempfile
+import unittest
+from pathlib import Path
+
+import site_hook
+
+URL = "https://github.com/example/library"
+
+
+class SiteHookTests(unittest.TestCase):
+    """Each test builds a small library in a temporary folder."""
+
+    def setUp(self) -> None:
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        self.add("beta", "Second skill", "owner/two")
+        self.add("alpha", "First skill", "owner/one")
+        self.add("gamma", "Third skill", "owner/two")
+        (self.root / "install-set.txt").write_text("# comment\n\ngamma\n", encoding="utf-8")
+
+    def add(self, name: str, description: str, source: str, licence: str = "licence: MIT\n") -> None:
+        """Write one skill folder."""
+        folder = self.root / "skills" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\n\nBody\n", encoding="utf-8")
+        (folder / "ORIGIN.md").write_text(f"upstream: <https://github.com/{source}>\n{licence}", encoding="utf-8")
+
+    def render(self, text: str) -> str:
+        """Render one page against the temporary library."""
+        return site_hook.render(text, self.root, URL)
+
+    def test_page_without_marker_is_unchanged(self) -> None:
+        self.assertEqual(self.render("# Page\n"), "# Page\n")
+
+    def test_count(self) -> None:
+        self.assertEqual(self.render("<!-- skills:count --> skills"), "3 skills")
+
+    def test_install_set_lists_only_named_skills(self) -> None:
+        page = self.render("<!-- skills:install-set -->")
+        self.assertIn(f'<a href="{URL}/tree/main/skills/gamma">gamma</a>', page)
+        self.assertNotIn("alpha", page)
+
+    def test_library_groups_by_source_largest_first(self) -> None:
+        page = self.render("<!-- skills:library -->")
+        self.assertLess(page.index("## owner/two"), page.index("## owner/one"))
+        self.assertLess(page.index(">beta<"), page.index(">gamma<"))
+        self.assertIn("1 skill from", page)
+        self.assertIn("2 skills from", page)
+
+    def test_upstream_text_is_escaped(self) -> None:
+        self.add("alpha", "'<script>alert(1)</script> & [x](y)'", "owner/one")
+        page = self.render("<!-- skills:library -->")
+        self.assertNotIn("<script>", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; &amp;", page)
+
+    def test_multi_line_description_becomes_one_line(self) -> None:
+        self.add("alpha", "|\n  one\n\n  two", "owner/one")
+        self.assertIn("<td>one two</td>", self.render("<!-- skills:library -->"))
+
+    def test_defects_stop_the_build(self) -> None:
+        cases = {
+            "unknown marker": ("<!-- skills:other -->", lambda: None),
+            "lacks": ("<!-- skills:install-set -->", lambda: (self.root / "install-set.txt").write_text("nope\n")),
+            "no licence": ("<!-- skills:count -->", lambda: self.add("alpha", "Text", "owner/one", licence="")),
+            "no description": ("<!-- skills:count -->", lambda: self.add("alpha", "", "owner/one")),
+        }
+        for message, (page, plant) in cases.items():
+            with self.subTest(message):
+                self.setUp()
+                plant()
+                with self.assertRaisesRegex(ValueError, message):
+                    self.render(page)
+
+    def test_empty_library_stops_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(ValueError, "no skills under"):
+            site_hook.render("<!-- skills:count -->", Path(empty), URL)
+
+    def test_this_library_renders(self) -> None:
+        library = site_hook.read_library(site_hook.ROOT)
+        self.assertEqual(len(library), len(list((site_hook.ROOT / "skills").glob("*/SKILL.md"))))
+        self.assertTrue(site_hook.read_install_set(site_hook.ROOT, library))
+
+
+if __name__ == "__main__":
+    unittest.main()
