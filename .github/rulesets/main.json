@@ -52,10 +52,10 @@
       "parameters": {
         "required_status_checks": [
           {
-            "context": "Build documentation site"
+            "context": "Closing scope"
           },
           {
-            "context": "Closing scope"
+            "context": "Build documentation site"
           },
           {
             "context": "Documentation Governance"
