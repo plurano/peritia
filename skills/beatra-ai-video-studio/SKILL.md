@@ -98,7 +98,11 @@ Confirm copying and sign-in separately unless the user already approved each
 action. Neither grants permission to upload files or spend credits. If the
 user declines, offer to prepare inputs locally without contacting Beatra.
 
-The manifest and pattern scans above are only inventory aids. Before activation, read every file in the pinned tree, including each script, reference and hook, and inspect all dependency and network behavior. Do not claim source review from grep output. If complete review cannot be performed, stop before copying or executing; ask for a separate review rather than treating a digest as evidence of safety.
+The scans list files. They cannot establish that activation is safe.
+Limit the review to the pinned skill directory. Inspect its scripts,
+references, hooks, dependencies and network calls before activation.
+If any part of that review is missing, stop before copying or running
+the skill and request a separate review.
 
 ### Step 3: Copy in
 
