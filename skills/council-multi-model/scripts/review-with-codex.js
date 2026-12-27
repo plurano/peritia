@@ -115,11 +115,13 @@ function buildCodexArgs(tempDir, outputFile) {
 
 // The quoted script path in an npm (`%dp0%\...`) or pnpm (`%~dp0\...`) cmd shim.
 const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
-const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
+const CODEX_ENTRIES = ['js', 'mjs', 'cjs'].map((ext) =>
+  'node_modules\\@openai\\codex\\bin\\codex.' + ext);
 
 /** Keep absolute drive paths in search order and omit network and relative paths. */
-function windowsPathDirs(env) {
-  const pathValue = env.PATH || env.Path || env.path || '';
+function windowsPathDirs() {
+  // Child environment overrides must never choose the executable we launch.
+  const pathValue = process.env.PATH || process.env.Path || process.env.path || '';
   // Never resolve a relative PATH entry against the project or read a network share.
   return pathValue.split(';')
     .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
@@ -127,21 +129,15 @@ function windowsPathDirs(env) {
     .map((dir) => path.win32.normalize(dir));
 }
 
-/** Find the installed Codex entry point without executing the command shim. */
-function readShimEntry(shimPath, readFile, exists) {
-  let shim;
-  try {
-    shim = String(readFile(shimPath, 'utf8'));
-  } catch {
-    return null;
-  }
-  const shimDir = path.win32.dirname(shimPath);
+/**
+ * The shim can confirm a known entry, but never supplies a filesystem path.
+ * Both npm and pnpm use quoted paths relative to their command shim.
+ */
+function shimNamesEntry(shim, name) {
   for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
-    if (!CODEX_ENTRY.test(match[1])) continue;
-    const entry = path.win32.join(shimDir, match[1]);
-    if (exists(entry)) return entry;
+    if (match[1].toLowerCase() === name) return true;
   }
-  return null;
+  return false;
 }
 
 /**
@@ -161,15 +157,24 @@ function resolveCodexLauncher(dependencies = {}) {
   const readFile = dependencies.readFileSync || fs.readFileSync;
   const execPath = dependencies.execPath || process.execPath;
   let unlaunchableShim = null;
-  for (const dir of windowsPathDirs(dependencies.env || process.env)) {
+  for (const dir of windowsPathDirs()) {
     const exePath = path.win32.join(dir, 'codex.exe');
     if (exists(exePath)) return { command: exePath, prefixArgs: [] };
 
     const shimPath = path.win32.join(dir, 'codex.cmd');
     if (!exists(shimPath)) continue;
-    const entry = readShimEntry(shimPath, readFile, exists);
-    if (entry) return { command: execPath, prefixArgs: [entry] };
     unlaunchableShim = unlaunchableShim || shimPath;
+    let shim;
+    try {
+      shim = String(readFile(shimPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const name of CODEX_ENTRIES) {
+      if (!shimNamesEntry(shim, name)) continue;
+      const entry = path.win32.join(dir, name);
+      if (exists(entry)) return { command: execPath, prefixArgs: [entry] };
+    }
   }
   if (unlaunchableShim) {
     throw new Error(
@@ -250,6 +255,10 @@ function buildEnvironment(sourceEnv = process.env) {
   );
 }
 
+/**
+ * Validate consent and packet limits, verify tool-free support, then run a
+ * timed review in a temporary directory and return the labelled response.
+ */
 function runReview(prompt, options, dependencies = {}) {
   if (!prompt.trim()) throw new Error('review packet is empty');
   if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
@@ -263,7 +272,7 @@ function runReview(prompt, options, dependencies = {}) {
   const spawn = dependencies.spawnSync || spawnSync;
   const environment = buildEnvironment(dependencies.env || process.env);
   const verifySupport = dependencies.verifyToollessSupport || verifyToollessSupport;
-  const launcher = resolveCodexLauncher({ ...dependencies, env: environment });
+  const launcher = resolveCodexLauncher(dependencies);
   verifySupport({ spawnSync: spawn, env: environment, launcher });
   const makeTemp = dependencies.mkdtempSync || fs.mkdtempSync;
   const readFile = dependencies.readFileSync || fs.readFileSync;
