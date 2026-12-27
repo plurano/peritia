@@ -37,7 +37,7 @@ Do NOT delegate tasks that need conversation context you can't fully write into 
 ## Preflight
 
 ```bash
-codex --version       # missing? npm i -g @openai/codex  (or: brew install --cask codex)
+codex --version       # missing? stop and ask the user to install the Codex CLI
 codex login status    # exit 0 + "Logged in using ChatGPT" = ready
 ```
 

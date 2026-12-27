@@ -1635,6 +1635,7 @@ def sync_licences(root: Path, reuse_text: str, runner=default_download_runner, *
 
 # Root metadata files publish stages and moves like every other output.
 METADATA_FILES = (REUSE_FILE, CREDITS_FILE)
+REPLACED_DIR = 'replaced'  # where a refresh keeps the skills it replaces until its staging folder goes
 APPLY_LOCK_PREFIX = '.adopt-skills'
 APPLY_LOCK_NAME = f'{APPLY_LOCK_PREFIX}.lock'
 JOURNAL_NAME = '.adopt-publish.journal.json'
@@ -2035,6 +2036,17 @@ def _collect_journal_undos(
     return steps
 
 
+def _put_back_replaced(root: Path, staging: Path) -> None:
+    """Return the skills an interrupted refresh had moved aside."""
+    replaced = staging / REPLACED_DIR
+    if replaced.is_symlink() or not replaced.is_dir():
+        return
+    for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]:
+        target = root / SKILLS_DIR / kept.name
+        if not (target.exists() or target.is_symlink()):
+            os.replace(kept, target)
+
+
 def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
     """Roll back an interrupted publication on --apply, or refuse preview when a journal exists."""
     journal_path = root / JOURNAL_NAME
@@ -2060,6 +2072,7 @@ def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
             failures.append((kind, target, other))
     if failures:
         raise _rollback_error(staging, failures, journal_path) from first_error
+    _put_back_replaced(root, staging)
     journal_path.unlink(missing_ok=True)
     if staging.exists():
         shutil.rmtree(staging)
@@ -2218,7 +2231,9 @@ def _evaluate_candidates(selected, stage: StageInputs, evaluation: EvaluationInp
             result, skill, year = evaluate(row, staging, stage, evaluation)
             rows.append(result)
             if skill is not None:
-                reuse, credits_text = add_metadata(reuse, credits_text, row, skill.name, year)
+                origin = check_skills.fields((skill / 'ORIGIN.md').read_text(encoding='utf-8'))
+                credited = row | {'author': origin.get('author', '')}
+                reuse, credits_text = add_metadata(reuse, credits_text, credited, skill.name, year)
                 stage.occupied.add(skill.name)
                 shutil.move(str(skill), saved / skill.name)
                 adopted_map[skill.name] = row

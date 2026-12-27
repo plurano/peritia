@@ -5,15 +5,19 @@
 
 Each skill of the named sources is staged again with the adoption pipeline (adopt_skills.stage_one, the Markdown and
 HISS gates, the licence checks) and replaces the present copy only when it passes all of them. Without --apply the
-tool prints what would change. A skill keeps its present copy and is reported when
+tool prints what would change. All replacements and the metadata move into place together or not at all. A skill keeps
+its present copy and is reported when
 
-- its ORIGIN.md records hand edits the pipeline cannot repeat (manual),
-- upstream declares another licence than ORIGIN.md records and --relicense does not name it (licence), or
+- it holds hand edits the pipeline cannot repeat, recorded in ORIGIN.md or found by comparing it with the recorded
+  upstream commit (manual),
+- upstream declares another licence than ORIGIN.md records and --relicense does not name it, or nothing upstream states
+  the recorded licence any more (licence), or
 - its folder is gone upstream or a gate refuses the new text (refused).
 """
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -26,16 +30,36 @@ from typing import Any
 import adopt_skills
 import check_skills
 from candidates import identify_licence_text
-from licence_policy import SPDX_LOOKUP, find_folder_licence_file, normalise_licence
+from licence_policy import (
+    SPDX_LOOKUP,
+    candidate_licence_id,
+    find_folder_licence_file,
+    normalise_licence,
+)
 
 FIELDS = ('skill', 'verdict', 'old', 'new', 'reason')
 UPSTREAM_TEXT = re.compile(r'licence text from <https://github\.com/([^>]+)>')
 # Notes the adoption pipeline writes itself; any other note marks a change made by hand.
-PIPELINE_NOTES = re.compile(
-    r'^(?:markdown formatting normalized for this repository\'s markdown gate .*|front matter name updated to match directory name'
-    r'|added provenance and licence attribution|name changed from \S+ to \S+|code fences without a language marked text'
-    r'|licence text \S+ from the SPDX licence list, .*|licence text from <https://github\.com/[^>]+> at commit [0-9a-f]{40}|omitted (?:repository furniture|agent workbench'
-    r' files|files the whitespace normalizer|files refused by) .*|normalized Markdown whitespace .*|applied review patches .*)$')
+PIPELINE_NOTES = re.compile('|'.join((
+    r"markdown formatting normalized for this repository's markdown gate \(fence languages, blank lines, list numbering, "
+    r'table spacing, emphasis lines as headings\), wording otherwise unchanged',
+    r'front matter name updated to match directory name',
+    r'added provenance and licence attribution',
+    r'name changed from .+ to [a-z0-9-]+',
+    r'code fences without a language marked text',
+    r'licence text \S+ from the SPDX licence list, as upstream ships no full text for this skill',
+    r'licence text from <https://github\.com/[^>]+> at commit [0-9a-f]{40}',
+    r'omitted (?:repository furniture|agent workbench files) \(.+\)',
+    r'omitted files the whitespace normalizer would change beyond whitespace \(.+\)',
+    r'omitted files refused by (?:markdown|HISS) gate \(.+\)',
+    r'normalized Markdown whitespace \(.+\)',
+    r'applied review patches \(.+\)',
+)))
+PATCH_NOTE = re.compile(r'applied review patches \((.+)\)')
+PATCHED_FILE = re.compile(r'([^\s(),]+) \(')
+WORD = re.compile(r'[^\W\d_]+')
+ADDED_FENCE_LANGUAGE = re.compile(r'^([ \t>]*(?:[-*+] |\d+[.)] )?[ \t]*(?:`{3,}|~{3,}))[ \t]*text[ \t]*$', re.MULTILINE)
+NAME_LINE = re.compile(r'^name:.*$', re.MULTILINE)
 
 READ_MAX_AGE_SECONDS = 24 * 60 * 60
 
@@ -86,22 +110,76 @@ def origin_row(skill: Path) -> dict[str, str]:
 
 def hand_edits(changes: str) -> list[str]:
     """Return the notes that the adoption pipeline does not write."""
-    return [note for note in changes.split('; ') if note and not PIPELINE_NOTES.match(note)]
+    return [note for note in changes.split('; ') if note and not PIPELINE_NOTES.fullmatch(note)]
 
 
-def licence_evidence(row: dict[str, str], names: list[str], repository_text: str) -> str:
-    """Choose where the licence text comes from; a repository text of another licence never stands in."""
+def missing_patches(changes: str, patches: Path) -> list[str]:
+    """Return the files ORIGIN.md calls patched whose patch is no longer in the patch folder of the skill."""
+    note = PATCH_NOTE.search(changes)
+    return [name for name in PATCHED_FILE.findall(note.group(1)) if not (patches / f'{name}.patch').is_file()] if note else []
+
+
+def wording(text: str) -> list[str]:
+    """Return the words of a Markdown text without what the pipeline itself changes in it."""
+    return WORD.findall(ADDED_FENCE_LANGUAGE.sub(r'\1', NAME_LINE.sub('', text, count=1)))
+
+
+def upstream_bytes(checkout: Path, commit: str, path: str) -> bytes | None:
+    """Return a file at the recorded commit, or None when upstream had no such file."""
+    if not adopt_skills.git(checkout, 'ls-tree', '--name-only', commit, '--', path):
+        return None
+    return adopt_skills.git(checkout, 'show', f'{commit}:{path}', allow_fetch=True)
+
+
+def unrecorded_edits(row: dict[str, str], checkout: Path, skill: Path, patches: Path) -> list[str]:
+    """Return the files that say something else than upstream at the recorded commit, without a patch that explains it.
+
+    Markdown is compared by its words, as the pipeline changes only its layout; every other file by its bytes.
+    """
+    try:
+        adopt_skills.git(checkout, 'cat-file', '-e', f"{row['commit']}^{{commit}}")
+    except adopt_skills.Refused:  # A shallow clone lacks the older commit.
+        adopt_skills.git(checkout, 'fetch', '--quiet', '--depth', '1', 'origin', row['commit'], allow_fetch=True)
+    folder = row['path'].removesuffix('SKILL.md')
+    edited = []
+    for path in sorted(skill.rglob('*'))[:check_skills.MAX_SKILL_ENTRIES]:
+        name = path.relative_to(skill).as_posix()
+        if path.is_dir() or name == 'ORIGIN.md' or adopt_skills.is_licence_name(name) or (patches / f'{name}.patch').is_file():
+            continue
+        before, now = upstream_bytes(checkout, row['commit'], folder + name), path.read_bytes()
+        if before == now:
+            continue
+        if before is None or path.suffix.lower() != '.md' or wording(before.decode('utf-8')) != wording(now.decode('utf-8')):
+            edited.append(name)
+    return edited
+
+
+class LicenceChanged(ValueError):
+    """Raised when nothing upstream states the recorded licence."""
+
+
+def licence_evidence(row: dict[str, str], names: list[str], repository_text: str, declared: str) -> str:
+    """Choose where the licence text comes from.
+
+    The text of the SPDX list stands in only for a licence the skill itself declares. Otherwise an upstream that changes
+    its licence file would keep the recorded licence here.
+    """
     if match := UPSTREAM_TEXT.search(row['changes']):
         return f'upstream:{match.group(1)}'
     if any(adopt_skills.is_licence_name(name) for name in names):
         return 'folder'
-    return 'repository' if identify_licence_text(repository_text) == row['licence'] else f"spdx:{row['licence']}"
+    found = identify_licence_text(repository_text)
+    if found and found in normalise_licence(row['licence'])[:2]:
+        return 'repository'
+    if declared == row['licence']:
+        return f"spdx:{row['licence']}"
+    raise LicenceChanged(f"recorded {row['licence']}, upstream has {found or 'no known licence text'} and the skill declares none")
 
 
 def declared_licence(text: str) -> str:
-    """Return the SPDX id the upstream front matter declares, or an empty string."""
-    raw = check_skills.front_matter(text, require_string_licence=True).get('license') or ''
-    spdx, _, known = normalise_licence(raw)
+    """Return the SPDX id the upstream front matter declares in either spelling, or an empty string."""
+    front = check_skills.front_matter(text, require_string_licence=True)
+    spdx, _, known = normalise_licence(front.get('license') or front.get('licence') or '')
     return spdx if known else ''
 
 
@@ -114,13 +192,17 @@ def same_text(old: Path, new: Path) -> bool:
     return files(old) == files(new)
 
 
-def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, stage) -> tuple[Path, bool]:
+def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, stage,
+                  declared: str) -> tuple[Path, bool]:
     """Stage one skill at pin and return it with whether its text changed; raise when a check refuses it."""
     checkout, folder = adopt_skills.checkout_for(stage.checkouts, row, pin)
     names = [entry[0].name for entry in adopt_skills.tree_files(checkout, pin, folder) if len(entry[0].parts) == 1]
     _, repository_text = adopt_skills._repository_licence_text(checkout, pin, stage.apply)
-    row['licence_evidence'] = licence_evidence(row, names, repository_text.decode('utf-8', errors='replace'))
-    skill, _, folder, state, templates = adopt_skills.stage_one(row, pin, staging, stage, SPDX_LOOKUP[row['licence'].upper()])
+    row['licence_evidence'] = licence_evidence(row, names, repository_text.decode('utf-8', errors='replace'), declared)
+    spdx = candidate_licence_id(row['licence'], row['source'])
+    if spdx is None:
+        raise ValueError(f"licence {row['licence']} is not accepted from {row['source']}")
+    skill, _, folder, state, templates = adopt_skills.stage_one(row, pin, staging, stage, spdx)
     # The Markdown gate reads LICENSE.md as a document; a licence text must stay as it is, so it ships as LICENSE.
     licence = find_folder_licence_file(skill)
     if licence is not None and licence.name == 'LICENSE.md' and row['licence_evidence'] == 'repository':
@@ -134,21 +216,20 @@ def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, s
     return skill, changed
 
 
-def replace_skill(staged: Path, skill: Path) -> None:
-    """Put the staged copy in place of the present one, restoring the present one on failure."""
-    kept = skill.with_name(f'.{skill.name}.old')
-    skill.rename(kept)
-    try:
-        shutil.copytree(staged, skill)
-    except OSError:
-        shutil.rmtree(skill, ignore_errors=True)
-        kept.rename(skill)
-        raise
-    shutil.rmtree(kept)
+def kept_by_hand(row: dict[str, str], checkout: Path, skill: Path, root: Path) -> str:
+    """Say why a refresh would lose work done by hand on this skill, or return an empty string."""
+    patches = root / 'tools/skill-patches' / skill.name
+    if edits := hand_edits(row['changes']):
+        return 'hand edits: ' + '; '.join(edits)
+    if gone := missing_patches(row['changes'], patches):
+        return 'review patch is gone: ' + ', '.join(gone)
+    if edited := unrecorded_edits(row, checkout, skill, patches):
+        return 'differs from upstream at the recorded commit without a note: ' + ', '.join(edited)
+    return ''
 
 
-def refresh_one(skill: Path, stage, relicense: frozenset[str], apply: bool) -> dict[str, str]:
-    """Refresh one present skill, returning its report row."""
+def refresh_one(skill: Path, stage, relicense: frozenset[str], ready: Path | None) -> dict[str, str]:
+    """Stage one present skill anew, keep it in ready when it passes, and return its report row."""
     row = origin_row(skill)
     result = dict(zip(FIELDS, (skill.name, 'refused', row['commit'][:12], '', ''), strict=True))
     try:
@@ -157,9 +238,10 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], apply: bool) -> d
         result['new'] = pin[:12]
         if pin == row['commit']:
             return result | {'verdict': 'current'}
-        if edits := hand_edits(row['changes']):
-            return result | {'verdict': 'manual', 'reason': 'hand edits: ' + '; '.join(edits)}
-        declared = declared_licence(adopt_skills.git(checkout, 'show', f"{pin}:{row['path']}").decode('utf-8'))
+        if reason := kept_by_hand(row, checkout, skill, stage.root):
+            return result | {'verdict': 'manual', 'reason': reason}
+        text = adopt_skills.git(checkout, 'show', f"{pin}:{row['path']}", allow_fetch=True)
+        declared = declared_licence(text.decode('utf-8'))
         if declared and declared != row['licence']:
             result['reason'] = f"recorded {row['licence']}, upstream declares {declared}"
             if declared not in relicense:
@@ -168,11 +250,13 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], apply: bool) -> d
         with tempfile.TemporaryDirectory(prefix='refresh-gate-') as work:
             staging = Path(work)
             adopt_skills.prepare_staging(stage.root, staging)
-            staged, changed = stage_refresh(row, pin, staging, skill, stage)
-            if apply:
-                replace_skill(staged, skill)
+            staged, changed = stage_refresh(row, pin, staging, skill, stage, declared)
+            if ready is not None:
+                shutil.copytree(staged, ready / skill.name)
         return result | {'verdict': 'refreshed' if changed else 'repinned'}
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except LicenceChanged as error:
+        return result | {'verdict': 'licence', 'reason': str(error)}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         return result | {'reason': ' '.join(str(error).split())[:300]}
 
 
@@ -190,21 +274,42 @@ def reuse_licence(reuse: str, name: str, spdx: str, author: str = '') -> str:
     return updated
 
 
-def write_metadata(root: Path, rows: list[dict[str, str]]) -> None:
-    """Bring REUSE.toml, CREDITS.md, LICENSES/ and skills/INDEX.tsv in line with the replaced skills."""
+def staged_metadata(root: Path, staged: list[Path]) -> tuple[str, str]:
+    """Return REUSE.toml and CREDITS.md in line with the staged skills."""
     reuse, credits_text = adopt_skills.initial_metadata(root)
-    for row in rows:
-        if row['verdict'] not in ('refreshed', 'repinned'):
-            continue
-        origin = origin_row(root / adopt_skills.SKILLS_DIR / row['skill'])
-        updated = reuse_licence(reuse, row['skill'], origin['licence'], origin['author'])
+    for skill in staged:
+        origin = origin_row(skill)
+        updated = reuse_licence(reuse, skill.name, origin['licence'], origin['author'])
         if updated != reuse:
             reuse = updated
-            _, credits_text = adopt_skills.add_metadata(reuse, credits_text, origin, row['skill'], '')
-    adopt_skills.sync_licences(root, reuse)
-    (root / adopt_skills.REUSE_FILE).write_text(reuse, encoding='utf-8')
-    (root / adopt_skills.CREDITS_FILE).write_text(credits_text, encoding='utf-8')
-    adopt_skills.write_index(root)
+            _, credits_text = adopt_skills.add_metadata(reuse, credits_text, origin, skill.name, '')
+    return reuse, credits_text
+
+
+def publish_refresh(root: Path, staging: Path) -> None:
+    """Swap the skills staged below staging/skills into place with their metadata, or leave root as it was."""
+    ready = staging / adopt_skills.SKILLS_DIR
+    staged = sorted(path for path in ready.iterdir() if path.is_dir())[:check_skills.MAX_SKILLS]
+    if not staged:
+        return
+    reuse, credits_text = staged_metadata(root, staged)
+    (staging / adopt_skills.REUSE_FILE).write_text(reuse, encoding='utf-8')
+    (staging / adopt_skills.CREDITS_FILE).write_text(credits_text, encoding='utf-8')
+    licences = adopt_skills.sync_licences(root, reuse, staging=staging)
+    replaced = staging / adopt_skills.REPLACED_DIR
+    replaced.mkdir()
+    undo = []
+    try:
+        for skill in staged:
+            present = root / adopt_skills.SKILLS_DIR / skill.name
+            undo.append(('move', replaced / skill.name, present))
+            os.replace(present, replaced / skill.name)
+        adopt_skills.write_index(root, target=staging / 'INDEX.tsv', staged_skills=ready)
+        adopt_skills._commit_publish(root, staging, licences, staged, True)
+    except BaseException as error:
+        if failures := adopt_skills._rollback_publish(undo):
+            raise adopt_skills._rollback_error(staging, failures) from error
+        raise
 
 
 def refresh(root: Path, checkouts: Path, sources: list[str], skills: list[str],
@@ -212,6 +317,21 @@ def refresh(root: Path, checkouts: Path, sources: list[str], skills: list[str],
     """Refresh the present skills of the named sources, or only the named skills of them."""
     root, checkouts = root.resolve(), checkouts.resolve()
     wanted = {source.lower() for source in sources}
+    if not apply:
+        return refresh_rows(root, checkouts, wanted, skills, relicense, None)
+    with adopt_skills.output_lock(root / adopt_skills.APPLY_LOCK_PREFIX):
+        adopt_skills._reconcile_publish_journal(root, apply=True)
+        adopt_skills._check_output_symlinks(root)
+        with adopt_skills._publication_staging(root) as staging:
+            (staging / adopt_skills.SKILLS_DIR).mkdir()
+            rows = refresh_rows(root, checkouts, wanted, skills, relicense, staging / adopt_skills.SKILLS_DIR)
+            publish_refresh(root, staging)
+    return rows
+
+
+def refresh_rows(root: Path, checkouts: Path, wanted: set[str], skills: list[str],
+                 relicense: frozenset[str], ready: Path | None) -> list[dict[str, str]]:
+    """Stage the wanted skills and return their report rows; ready takes those that pass, None only previews."""
     folders = [path for path in adopt_skills._skill_directories(root / adopt_skills.SKILLS_DIR)
                if (path / 'ORIGIN.md').is_file() and adopt_skills.extract_source(path / 'ORIGIN.md').lower() in wanted]
     if unknown := set(skills) - {path.name for path in folders}:
@@ -220,12 +340,9 @@ def refresh(root: Path, checkouts: Path, sources: list[str], skills: list[str],
     scan = check_skills.read_licence_scan(root)
     reader = CachedReader(adopt_skills.default_reader, checkouts / '.forge-reads')
     with tempfile.TemporaryDirectory(prefix='refresh-licences-') as cache:
-        stage = adopt_skills.StageInputs(checkouts, root, set(), True, reader, Path(cache),
+        stage = adopt_skills.StageInputs(checkouts, root, set(), ready is not None, reader, Path(cache),
                                          adopt_skills.default_download_runner, scan)
-        rows = [refresh_one(folder, stage, relicense, apply) for folder in folders]
-    if apply:
-        write_metadata(root, rows)
-    return rows
+        return [refresh_one(folder, stage, relicense, ready) for folder in folders]
 
 
 def main(argv=None) -> int:
