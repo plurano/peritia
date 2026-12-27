@@ -118,6 +118,32 @@ class SiteHookTests(unittest.TestCase):
                 (self.root / "skills" / "alpha" / "SKILL.md").write_bytes(text)
                 self.assertIn("<td>Edge</td>", self.render("<!-- skills:library -->"))
 
+    def test_byte_order_mark_is_accepted(self) -> None:
+        """The checker accepts a byte order mark at the start of both files, so the site does too."""
+        folder = self.root / "skills" / "alpha"
+        for name in ("SKILL.md", "ORIGIN.md"):
+            (folder / name).write_bytes(b"\xef\xbb\xbf" + (folder / name).read_bytes())
+        self.assertIn("<td>First skill</td><td>MIT</td>", self.render("<!-- skills:library -->"))
+
+    def test_an_empty_licence_does_not_take_the_next_line(self) -> None:
+        """The line behind an empty licence field is not its value."""
+        self.add("alpha", "Text", "owner/one", licence="licence:\nchanges: none\n")
+        self.assert_stops("no licence")
+
+    def test_underscores_in_a_repository_name_stay_text(self) -> None:
+        """An underscore at the edge of a name does not start emphasis; the address keeps it as it is."""
+        self.add("alpha", "Text", "owner/_repo_")
+        page = self.render("<!-- skills:library -->")
+        self.assertIn("## owner/\\_repo\\_\n", page)
+        self.assertIn("(https://github.com/owner/_repo_)", page)
+
+    def test_text_for_the_plain_file_is_replaced(self) -> None:
+        """What stands between a marker and its end marker is not on the site; other text stays."""
+        page = self.render("<!-- skills:count --> skills\n\n<!-- skills:library -->\nplain\n<!-- /skills -->\nend\n")
+        self.assertTrue(page.startswith("3 skills\n\n## owner/two"))
+        self.assertTrue(page.endswith("</table>\nend\n"))
+        self.assertNotIn("plain", page)
+
     def test_install_set_comment_behind_a_name(self) -> None:
         """A comment may follow a name, as in the installer."""
         (self.root / "install-set.txt").write_text("gamma # why it is here\n", encoding="utf-8")
