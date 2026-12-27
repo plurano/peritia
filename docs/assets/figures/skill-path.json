@@ -1,0 +1,46 @@
+{
+  "slug": "skill-path",
+  "title": "From upstream to your agent",
+  "alt": "An upstream skill passes the checks, enters the library, ships in a release and is linked into each client.",
+  "text": [
+    "Boxes: Upstream (pinned commit), Checks (licence, text), Library (skills/), Release (git tag), Your clients (one link each).",
+    "Upstream → Checks → Library → Release → Your clients.",
+    "Scenario 1, Adopt: A skill enters the library with its licence, credit and origin. The skill is read at one pinned commit. Only a skill that passes every check is stored.",
+    "Scenario 2, Install: The installer links one tagged release into each client. A tag fixes the content of a release. Each client gets one link per skill."
+  ],
+  "evidence": [
+    "tools/adopt_skills.py:run_gates",
+    "tools/check_skills.py:front_matter",
+    "tools/install_user_skills.py:INSTALL_SET_FILE"
+  ],
+  "spec_sha256": "3eb788bcf077ff9f1950367f99be4f1adfdef4c106c6793e952aa0423faaf454",
+  "engine": {
+    "commit": "ccfe85b4851957ac2adf88b4a9ddf9668b2882f1",
+    "sha256": "e1cf3cf27035d3f08a830c89d6eb0bbebc1d14e70e66a6198dd9df56a6f3af9f"
+  },
+  "svg_sha256": "29cbde3b1657003a573436e23ab226d10106ec352ddfa82f75d13984b324b842",
+  "static_sha256": "ac407b3232fa897276bd32d21640d26d3d87e259d65f730249d857bc19c530cc",
+  "width": 823,
+  "height": 165,
+  "static_width": 823,
+  "static_height": 115,
+  "edges": [
+    {
+      "from": "Upstream",
+      "to": "Checks"
+    },
+    {
+      "from": "Checks",
+      "to": "Library"
+    },
+    {
+      "from": "Library",
+      "to": "Release"
+    },
+    {
+      "from": "Release",
+      "to": "Your clients"
+    }
+  ],
+  "html": "<figure class=\"praetor-figure\" id=\"fig-skill-path\" data-figure=\"skill-path\" aria-describedby=\"fig-skill-path-text\">\n<picture>\n<source media=\"(prefers-reduced-motion: reduce)\" srcset=\"{{base}}/skill-path.static.svg\" width=\"823\" height=\"115\">\n<img src=\"{{base}}/skill-path.svg\" alt=\"An upstream skill passes the checks, enters the library, ships in a release and is linked into each client.\" width=\"823\" height=\"165\" loading=\"lazy\">\n</picture>\n<figcaption>From upstream to your agent</figcaption>\n</figure>\n<p><a href=\"{{link}}\">Open the interactive figure</a></p>\n<details class=\"praetor-figure__text\" id=\"fig-skill-path-text\"><summary>Text description</summary>\n<ul>\n<li>Boxes: Upstream (pinned commit), Checks (licence, text), Library (skills/), Release (git tag), Your clients (one link each).</li>\n<li>Upstream → Checks → Library → Release → Your clients.</li>\n<li>Scenario 1, Adopt: A skill enters the library with its licence, credit and origin. The skill is read at one pinned commit. Only a skill that passes every check is stored.</li>\n<li>Scenario 2, Install: The installer links one tagged release into each client. A tag fixes the content of a release. Each client gets one link per skill.</li>\n</ul>\n</details>"
+}

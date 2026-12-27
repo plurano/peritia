@@ -3,6 +3,8 @@ bin/
 *.out
 .DS_Store
 .venv/
+.venv-docs/
+/site/
 __pycache__/
 *.py[cod]
 /.adopt-skills.lock

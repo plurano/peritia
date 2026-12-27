@@ -1,0 +1,76 @@
+# Add or change a skill
+
+## Before you start
+
+You need Git, Python 3.12 or later, Node.js, the
+[REUSE tool](https://reuse.software) and
+[`praetorctl`](https://github.com/tekmora/praetor), which runs the
+repository's policy checks. Fork the repository, clone your fork and create a
+branch.
+
+```bash
+make tools       # creates .venv with the pinned Python tools
+make verify-all  # the full gate; run it before you open a pull request
+```
+
+[CONTRIBUTING.md](https://github.com/plurano/peritia/blob/main/CONTRIBUTING.md)
+holds the coding rules for the tools.
+
+## Change a skill
+
+1. Edit `skills/<name>/SKILL.md`.
+2. Say what you changed in the `changes:` line of `ORIGIN.md`. Readers use it to
+   tell upstream text from ours.
+3. Leave the licence file as it is.
+
+If the change would help everyone who uses the upstream skill, propose it there
+as well.
+
+## Add a skill
+
+1. Look for a skill in the [library](../skills/library.md) that already does the
+   job. Improving it is better than adding a second one.
+2. Check that the licence allows redistribution. The checks refuse a skill
+   without a licence they can verify.
+3. Create `skills/<name>/` with the files described in
+   [Skill folder and licences](../reference/skill-folder.md).
+4. Write the description for the agent that will read it: what the skill does,
+   and "Use when" followed by the situations that should trigger it.
+
+To take in many skills from upstream repositories, use the
+[adoption pipeline](../reference/adoption-pipeline.md). It writes the origin,
+credit and licence records for you.
+
+## Preview the site
+
+The skill lists on this site are written from `skills/` when it is built.
+
+```bash
+make docs-site
+python3 -m http.server --directory site
+```
+
+## Open a pull request
+
+Say `Closes #N` (or `Fixes`, `Resolves`) only when the pull request covers every
+requirement the issue lists: the list items under "Done when", "Acceptance
+criteria" or "Acceptance", and every task-list item. Otherwise write `Refs #N`.
+Cover the requirements under a heading `Covers #N`, one item each, with a code
+span or a URL as evidence:
+
+```markdown
+## Covers #12
+
+- The parser reads tabs -> `tools/test_parser.py`
+```
+
+The workflow "Closing scope" checks this with
+[`tools/check_closing.py`](https://github.com/plurano/peritia/blob/main/tools/check_closing.py),
+which also reads closing keywords in the title and in commit messages. To run it
+first, save the body as `body.md`; the script reads the issues through `gh`:
+
+```bash
+git log --format=%B origin/main..HEAD > commits.txt
+.venv/bin/python tools/check_closing.py --repo plurano/peritia \
+  --title "feat: my title" --body body.md --commits commits.txt
+```
