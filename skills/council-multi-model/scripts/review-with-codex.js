@@ -118,8 +118,9 @@ const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
 const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
 
 /** Keep absolute drive paths in search order and omit network and relative paths. */
-function windowsPathDirs(env) {
-  const pathValue = env.PATH || env.Path || env.path || '';
+function windowsPathDirs() {
+  // Child environment overrides must never choose the executable we launch.
+  const pathValue = process.env.PATH || process.env.Path || process.env.path || '';
   // Never resolve a relative PATH entry against the project or read a network share.
   return pathValue.split(';')
     .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
@@ -161,7 +162,7 @@ function resolveCodexLauncher(dependencies = {}) {
   const readFile = dependencies.readFileSync || fs.readFileSync;
   const execPath = dependencies.execPath || process.execPath;
   let unlaunchableShim = null;
-  for (const dir of windowsPathDirs(dependencies.env || process.env)) {
+  for (const dir of windowsPathDirs()) {
     const exePath = path.win32.join(dir, 'codex.exe');
     if (exists(exePath)) return { command: exePath, prefixArgs: [] };
 
@@ -263,7 +264,7 @@ function runReview(prompt, options, dependencies = {}) {
   const spawn = dependencies.spawnSync || spawnSync;
   const environment = buildEnvironment(dependencies.env || process.env);
   const verifySupport = dependencies.verifyToollessSupport || verifyToollessSupport;
-  const launcher = resolveCodexLauncher({ ...dependencies, env: environment });
+  const launcher = resolveCodexLauncher(dependencies);
   verifySupport({ spawnSync: spawn, env: environment, launcher });
   const makeTemp = dependencies.mkdtempSync || fs.mkdtempSync;
   const readFile = dependencies.readFileSync || fs.readFileSync;

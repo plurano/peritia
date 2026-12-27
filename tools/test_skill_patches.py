@@ -30,16 +30,20 @@ class ImportSafetyTests(unittest.TestCase):
         check = r"""
 const assert = require('node:assert/strict');
 const {resolveCodexLauncher} = require(process.argv[1]);
-const resolve = (PATH, shim, files) => resolveCodexLauncher({
-  platform: 'win32', env: {PATH}, execPath: 'node.exe',
-  existsSync: file => files.includes(file), readFileSync: () => shim,
-});
+const resolve = (PATH, shim, files, override = PATH) => {
+  process.env.PATH = PATH;
+  return resolveCodexLauncher({
+    platform: 'win32', env: {PATH: override}, execPath: 'node.exe',
+    existsSync: file => files.includes(file), readFileSync: () => shim,
+  });
+};
 const root = 'C:\\Tools';
 const exe = root + '\\codex.exe';
 const cmd = root + '\\codex.cmd';
 const relative = 'node_modules\\@openai\\codex\\bin\\codex.js';
 const entry = root + '\\' + relative;
 assert.equal(resolve(root, '', [exe]).command, exe);
+assert.equal(resolve(root, '', [exe, 'D:\\Other\\codex.exe'], 'D:\\Other').command, exe);
 assert.deepEqual(resolve(root, '"%dp0%\\' + relative + '"', [cmd, entry]).prefixArgs, [entry]);
 assert.throws(() => resolve('.;..;\\\\share\\apps', '', []));
 assert.throws(() => resolve(root, '"%dp0%\\..\\' + relative + '"', [cmd, 'C:\\' + relative]));
