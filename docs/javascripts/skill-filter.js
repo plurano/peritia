@@ -5,6 +5,8 @@
 // page is complete without it. `document$` is Material's page event; it fires
 // again when instant navigation swaps the page.
 
+/* global document$ */
+
 document$.subscribe(() => {
   const holder = document.getElementById("skill-filter");
   if (!holder || holder.childElementCount > 0) return;
@@ -34,9 +36,11 @@ document$.subscribe(() => {
         if (!row.hidden) visible += 1;
       }
       shown += visible;
-      // Hide the heading and the source line of a section without a match.
+      table.hidden = visible === 0;
+      // Hide the heading and, where there is one, the source line of a section without a match.
       const intro = table.previousElementSibling;
-      for (const element of [table, intro, intro?.previousElementSibling]) {
+      const heading = intro?.tagName === "P" ? intro.previousElementSibling : intro;
+      for (const element of new Set([intro, heading])) {
         if (element) element.hidden = visible === 0;
       }
     }
