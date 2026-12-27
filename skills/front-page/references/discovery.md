@@ -18,7 +18,7 @@ browser. Check the task title, section links and the route back. Use an
 existing Playwright test or browser session. Keep expected words and URLs in
 the test, independent of the page you inspect.
 
-The [page check](../scripts/check-page.mjs) runs inside the browser and takes
+The [page check](../scripts/check-page.mjs) uses a Playwright page and takes
 no dependencies. Here is a Playwright example for a nested guide. Import the
 module relative to the skill folder. Replace the sample URL, terms, link and
 navigation selector with the project's own. Omit `breadcrumb` for a flat site.
@@ -39,7 +39,7 @@ assert.ok(response?.ok());
 for (const width of [390, 1440]) {
   await page.setViewportSize({ width, height: 900 });
   await page.evaluate(() => document.fonts.ready.then(() => true));
-  assert.deepEqual(await page.evaluate(checkPage, guide), []);
+  assert.deepEqual(await checkPage(page, guide), []);
 }
 ```
 
