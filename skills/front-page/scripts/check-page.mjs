@@ -6,10 +6,10 @@
 export function checkPage({ canonical, terms = [], links = [], breadcrumb }) {
   const issues = [];
   const options = { opacityProperty: true, visibilityProperty: true };
+  /** Include rendered descendants and direct text when the wrapper itself has no box. */
   const visible = (element) => {
     if (element.checkVisibility(options)) return true;
     if (getComputedStyle(element).display !== "contents") return false;
-    // A boxless wrapper can still paint its descendants or direct text.
     let box = element;
     for (; box && getComputedStyle(box).display === "contents"; box = box.parentElement) {
       if (getComputedStyle(box).opacity === "0") return false;
