@@ -8,18 +8,18 @@ export function checkPage({ canonical, terms = [], links = [], breadcrumb }) {
   const options = { opacityProperty: true, visibilityProperty: true };
   /** Include rendered descendants and direct text when the wrapper itself has no box. */
   const visible = (element) => {
-    if (element.checkVisibility(options)) return true;
+    if (element.checkVisibility(options)) return getComputedStyle(element).contentVisibility !== "hidden";
     if (getComputedStyle(element).display !== "contents") return false;
     return [element, ...element.querySelectorAll("*")].some((part) => {
-      if (part.checkVisibility(options)) return true;
       const style = getComputedStyle(part);
+      if (part.checkVisibility(options)) return style.contentVisibility !== "hidden";
       if (style.display !== "contents" || style.visibility !== "visible") return false;
       if (!Array.from(part.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim())) return false;
       let box = part;
       for (; box && getComputedStyle(box).display === "contents"; box = box.parentElement) {
         if (getComputedStyle(box).opacity === "0") return false;
       }
-      return box?.checkVisibility({ opacityProperty: true });
+      return box?.checkVisibility({ opacityProperty: true }) && getComputedStyle(box).contentVisibility !== "hidden";
     });
   };
   const normalize = (text) => text.replace(/\s+/gu, " ").trim().toLowerCase();
@@ -28,24 +28,24 @@ export function checkPage({ canonical, terms = [], links = [], breadcrumb }) {
   const content = articles.length === 1 ? articles[0] : main;
   if (!visible(content)) issues.push("hidden content");
   if (!document.title.trim()) issues.push("missing title");
-  if (!document.head?.querySelector('meta[name="description" i]')?.content.trim()) {
-    issues.push("missing description");
-  }
+  if (!document.head?.querySelector('meta[name="description" i]')?.content.trim()) issues.push("missing description");
   const heads = document.querySelectorAll('link[rel~="canonical" i]');
-  if (heads.length !== 1 || !document.head?.contains(heads[0]) || !heads[0].getAttribute("href")?.trim() ||
-      heads[0].href !== new URL(canonical).href) {
-    issues.push("wrong or missing canonical");
-  }
+  const head = heads.length === 1 && document.head?.contains(heads[0]) ? heads[0] : null;
+  if (!head?.getAttribute("href")?.trim() || head.href !== new URL(canonical).href) issues.push("wrong or missing canonical");
   const root = document.documentElement;
   if (root.scrollWidth > root.clientWidth) issues.push("horizontal overflow");
   const text = normalize(content.innerText);
-  // Match "Go" in "Go." without treating "Google" as a language mention.
-  const word = String.raw`[\p{L}\p{M}\p{N}_]`;
-  for (const term of terms) {
-    const needle = RegExp.escape(normalize(term));
-    const match = new RegExp("(?<!" + word + ")" + needle + "(?!" + word + ")", "u");
-    if (!needle || !match.test(text)) issues.push("missing text: " + term);
-  }
+  /** Match literal terms like C++ and Go without crediting Google or splitting Unicode letters. */
+  const mentions = (needle) => {
+    if (!needle) return false;
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) {
+      const before = [...text.slice(Math.max(0, at - 2), at)].at(-1) ?? "";
+      const after = [...text.slice(at + needle.length, at + needle.length + 2)][0] ?? "";
+      if (!/[\p{L}\p{M}\p{N}_]/u.test(before + after)) return true;
+    }
+    return false;
+  };
+  for (const term of terms) if (!mentions(normalize(term))) issues.push("missing text: " + term);
   const usable = (a) => visible(a) && a.getAttribute("href")?.trim();
   const anchors = Array.from(content.querySelectorAll("a[href]")).filter(usable);
   for (const { label, url } of links) {

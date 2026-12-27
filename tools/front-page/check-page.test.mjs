@@ -52,6 +52,9 @@ export async function testPageChecks(page) {
   assert.deepEqual(await page.evaluate(checkPage, go), ["missing text: Go"]);
   await page.setContent(clean.replace("Package   reader", "Read in Go."));
   assert.deepEqual(await page.evaluate(checkPage, go), []);
+  await page.setContent(clean.replace("Package   reader", "Use C++ and Google Go. 𐐀Rust"));
+  const literal = { ...expected, terms: ["C++", "Go", "Rust", "C.+", ""] };
+  assert.deepEqual(await page.evaluate(checkPage, literal), ["missing text: Rust", "missing text: C.+", "missing text: "]);
   await page.setContent(clean.replace(/<nav.*<\/nav>/u, ""));
   assert.deepEqual(await page.evaluate(checkPage, { ...expected, breadcrumb: null }), []);
   await testDocumentBoundaries(page, clean, expected);
@@ -61,13 +64,22 @@ export async function testPageChecks(page) {
 async function testDocumentBoundaries(page, clean, expected) {
   for (const [style, issues] of [
     ["display:none", ["missing breadcrumb parent"]],
+    ["display:block;content-visibility:hidden", ["missing breadcrumb parent"]],
     ["opacity:0", ["missing breadcrumb parent"]],
     ["visibility:hidden", []],
   ]) {
-    const wrapped = '<a style="display:contents" href="../"><span style="' + style +
-      '"><em style="display:contents;visibility:visible">Project</em></span>';
-    await page.setContent(clean.replace('<a href="../">Project', wrapped));
-    assert.deepEqual(await page.evaluate(checkPage, expected), issues);
+    await page.setContent(clean);
+    await page.locator("nav a").evaluate((anchor, css) => {
+      anchor.style.display = "contents";
+      const span = document.createElement("span");
+      span.style.cssText = css;
+      const text = document.createElement("em");
+      text.style.cssText = "display:contents;visibility:visible";
+      text.textContent = anchor.textContent;
+      span.append(text);
+      anchor.replaceChildren(span);
+    }, style);
+    assert.deepEqual(await page.evaluate(checkPage, expected), issues, style);
   }
   await page.setContent(clean);
   await page.evaluate(() => {
