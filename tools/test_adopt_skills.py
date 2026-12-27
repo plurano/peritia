@@ -317,7 +317,9 @@ class AdoptionTests(unittest.TestCase):
         rows, _ = self.invoke()
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         annotation = tomllib.loads((self.root / 'REUSE.toml').read_text(encoding='utf-8'))['annotations'][0]
-        self.assertEqual(annotation['SPDX-FileCopyrightText'], '2025 Ada')
+        self.assertEqual(annotation['SPDX-FileCopyrightText'], ['2025 Ada', '2026 Antigravity User'])
+        self.assertEqual(annotation['SPDX-License-Identifier'], 'CC-BY-4.0 AND MIT')
+        self.assertIn('Permission is hereby granted', (self.root / 'skills/demo/ORIGIN.md').read_text(encoding='utf-8'))
 
     def test_collision_rewrites_frontmatter_and_records_rename(self):
         self.fixture()

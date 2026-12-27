@@ -184,8 +184,10 @@ class OriginTests(unittest.TestCase):
         block = ('[[annotations]]\npath = ["skills/{0}/**"]\nprecedence = "override"\n'
                  'SPDX-FileCopyrightText = "2026 o and contributors"\nSPDX-License-Identifier = "MIT"\n\n')
         text = block.format('a') + block.format('b')
-        changed = refresh_skills.reuse_licence(text, 'b', 'CC-BY-4.0', 'Ada')
-        self.assertEqual(changed, block.format('a') + block.format('b').replace('MIT', 'CC-BY-4.0').replace('o and contributors', 'Ada'))
+        changed = refresh_skills.reuse_licence(text, 'b', 'CC-BY-4.0', 'Ada', 'sickn33/agentic-awesome-skills')
+        self.assertEqual(changed, block.format('a') + block.format('b').replace('MIT', 'CC-BY-4.0 AND MIT').replace(
+            '"2026 o and contributors"', '["2026 Ada", "2026 Antigravity User"]'))
+        self.assertEqual(refresh_skills.reuse_licence(changed, 'b', 'CC-BY-4.0', 'Ada', 'sickn33/agentic-awesome-skills'), changed)
 
 
 class RefreshTests(unittest.TestCase):

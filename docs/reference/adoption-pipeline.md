@@ -325,20 +325,21 @@ fails. The report gives each skill a verdict:
 | `repinned` | the text is unchanged upstream, only the pin moves |
 | `refreshed` | new text, all checks passed |
 | `manual` | the skill holds an edit the tool cannot repeat; rebuild it by hand |
-| `licence` | upstream declares another licence, or none and its licence file changed; read it, then name a declared one with `--relicense` |
+| `licence` | upstream declares another licence, its licence file changed, or the skill names another source repository; read it, then name a declared licence with `--relicense` |
 | `refused` | the folder is gone upstream, or a check refuses the new text |
 
 The command exits with 1 when a skill was refused.
 
 An edit by hand is found in two ways. Either `ORIGIN.md` has a note the pipeline
 does not write itself, or the skill differs from upstream at the recorded commit.
-That comparison takes the words of Markdown files and the bytes of all others. It
-leaves out files that have a patch, so put an edit to such a file into its patch.
+That comparison ignores only layout in Markdown files, such as list numbers and
+table rules, and takes the bytes of all others. A patched file must equal upstream
+plus its patch, and an upstream file that is gone here needs a note.
 
 With `--apply`, all accepted skills, `REUSE.toml`, `CREDITS.md` and the index move
-into place together. A failure puts the old copies back. After a hard kill the
-next `--apply` does so; if no journal was written yet, `git restore skills` brings
-the replaced copies back. Commit before you refresh.
+into place together. A failure puts the old copies back. After a hard kill the next
+`--apply` does so, and a run without it stops and says that this is pending.
+Commit before you refresh.
 
 ### Changes of our own
 

@@ -35,6 +35,7 @@ from licence_policy import (
     candidate_licence_id,
     find_folder_licence_file,
     normalise_licence,
+    reuse_terms,
 )
 
 FIELDS = ('skill', 'verdict', 'old', 'new', 'reason')
@@ -336,18 +337,23 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], ready: Path | Non
         return result | {'reason': ' '.join(str(error).split())[:300]}
 
 
-def reuse_licence(reuse: str, name: str, spdx: str, author: str = '') -> str:
+def reuse_licence(reuse: str, name: str, spdx: str, author: str = '', source: str = '') -> str:
     """Set the licence of one skill in its REUSE.toml annotation, and its holder when the licence names one."""
-    pattern = re.compile(r'(path = \["skills/' + re.escape(name) + r'/\*\*"\]\n(?:(?!\[\[).*\n)*?SPDX-License-Identifier = )"[^"]*"')
-    updated, count = pattern.subn(lambda match: f'{match.group(1)}"{spdx}"', reuse)
-    if count != 1:
-        raise ValueError(f'REUSE.toml: {count} annotations for skills/{name}, expected 1')
-    if author:
-        holder = re.compile(r'(path = \["skills/' + re.escape(name) + r'/\*\*"\]\n(?:(?!\[\[).*\n)*?SPDX-FileCopyrightText = "\d{4}) [^"]*"')
-        updated, count = holder.subn(lambda match: f'{match.group(1)} {json.dumps(author)[1:]}', updated)
+    block = re.compile(r'(?<=path = \["skills/' + re.escape(name) + r'/\*\*"\]\n)(?:(?!\[\[).*\n)*')
+    if len(blocks := block.findall(reuse)) != 1:
+        raise ValueError(f'REUSE.toml: {len(blocks)} annotations for skills/{name}, expected 1')
+    year = re.search(r'^SPDX-FileCopyrightText = \[?"(\d{4}) ', blocks[0], re.MULTILINE)
+    if author and not year:
+        raise ValueError(f'REUSE.toml: no copyright year for skills/{name}')
+    expression, holders = reuse_terms(spdx, f'{year.group(1)} {author}' if author else '', source)
+    values = {'SPDX-License-Identifier': expression} | ({'SPDX-FileCopyrightText': holders} if author else {})
+    updated = blocks[0]
+    for key, value in values.items():
+        line = f'{key} = {json.dumps(value, ensure_ascii=False)}'
+        updated, count = re.subn(rf'^{key} = .*$', lambda _, line=line: line, updated, flags=re.MULTILINE)
         if count != 1:
-            raise ValueError(f'REUSE.toml: {count} copyright lines for skills/{name}, expected 1')
-    return updated
+            raise ValueError(f'REUSE.toml: {count} {key} lines for skills/{name}, expected 1')
+    return block.sub(lambda _: updated, reuse)
 
 
 def staged_metadata(root: Path, staged: list[Path]) -> tuple[str, str]:
@@ -355,7 +361,7 @@ def staged_metadata(root: Path, staged: list[Path]) -> tuple[str, str]:
     reuse, credits_text = adopt_skills.initial_metadata(root)
     for skill in staged:
         origin = origin_row(skill)
-        updated = reuse_licence(reuse, skill.name, origin['licence'], origin['author'])
+        updated = reuse_licence(reuse, skill.name, origin['licence'], origin['author'], origin['source'])
         if updated != reuse:
             reuse = updated
             _, credits_text = adopt_skills.add_metadata(reuse, credits_text, origin, skill.name, '')

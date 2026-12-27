@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# reason: keep the API key out of the arguments of curl, which other users can list
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -55,7 +55,7 @@
+ ```bash
+ test -n "$DEEPAPI_API_KEY" || { echo "DEEPAPI_API_KEY is not set"; exit 1; }
+ curl -s --max-time 60 "https://deepapi.co/v1/search/web" \
+-  -H "Authorization: Bearer $DEEPAPI_API_KEY" -H "Content-Type: application/json" \
++  -H @<(printf 'Authorization: Bearer %s\n' "$DEEPAPI_API_KEY") -H "Content-Type: application/json" \
+   -H "Idempotency-Key: $(uuidgen)" \
+   -d '{"query": "your search terms", "maxResults": 5, "maxCostUsd": "0.05"}'
+ ```
