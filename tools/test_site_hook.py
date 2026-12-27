@@ -56,6 +56,21 @@ class SiteHookTests(unittest.TestCase):
         self.assertIn("1 skill from", page)
         self.assertIn("2 skills from", page)
 
+    def test_a_skill_written_here_has_its_own_section(self) -> None:
+        """A skill without an upstream is listed apart, with the licence of this repository."""
+        self.add("alpha", "First skill", "owner/one")
+        (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: own\n", encoding="utf-8")
+        page = self.render("<!-- skills:library -->")
+        self.assertIn("## Written for this library", page)
+        self.assertIn("<td>First skill</td><td>EUPL-1.2</td>", page)
+        self.assertNotIn("github.com/)", page)
+
+    def test_an_upstream_that_only_starts_with_own_stops_the_build(self) -> None:
+        """Only the exact word "own" marks a skill written here."""
+        (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: owner/one\nlicence: MIT\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "no GitHub upstream"):
+            self.render("<!-- skills:count -->")
+
     def test_upstream_text_is_escaped(self) -> None:
         """Markup in an upstream description is shown as text and never runs."""
         self.add("alpha", "'<script>alert(1)</script> & [x](y)'", "owner/one")
@@ -68,20 +83,45 @@ class SiteHookTests(unittest.TestCase):
         self.add("alpha", "|\n  one\n\n  two", "owner/one")
         self.assertIn("<td>one two</td>", self.render("<!-- skills:library -->"))
 
-    def test_defects_stop_the_build(self) -> None:
-        """An unknown marker, an unknown skill, a missing licence or description is an error."""
-        cases = {
-            "unknown marker": ("<!-- skills:other -->", lambda: None),
-            "lacks": ("<!-- skills:install-set -->", lambda: (self.root / "install-set.txt").write_text("nope\n")),
-            "no licence": ("<!-- skills:count -->", lambda: self.add("alpha", "Text", "owner/one", licence="")),
-            "no description": ("<!-- skills:count -->", lambda: self.add("alpha", "", "owner/one")),
-        }
-        for message, (page, plant) in cases.items():
-            with self.subTest(message):
-                self.setUp()
-                plant()
-                with self.assertRaisesRegex(ValueError, message):
-                    self.render(page)
+    def assert_stops(self, message: str, page: str = "<!-- skills:count -->") -> None:
+        """Rendering the page fails with this message."""
+        with self.assertRaisesRegex(ValueError, message):
+            self.render(page)
+
+    def test_unknown_marker_stops_the_build(self) -> None:
+        """A misspelt marker is an error, not text on the page."""
+        self.assert_stops("unknown marker", "<!-- skills:other -->")
+
+    def test_unknown_install_set_name_stops_the_build(self) -> None:
+        """The install set may only name skills the library holds."""
+        (self.root / "install-set.txt").write_text("nope\n", encoding="utf-8")
+        self.assert_stops("lacks", "<!-- skills:install-set -->")
+
+    def test_missing_licence_or_description_stops_the_build(self) -> None:
+        """Both values are shown for every skill, so both must exist."""
+        self.add("alpha", "Text", "owner/one", licence="")
+        self.assert_stops("no licence")
+        self.add("alpha", "", "owner/one")
+        self.assert_stops("no description")
+
+    def test_front_matter_that_is_no_mapping_stops_the_build(self) -> None:
+        """Empty front matter and a bare list fail with the name of the folder."""
+        for front in ("", "# only a comment", "- item"):
+            with self.subTest(front):
+                (self.root / "skills" / "alpha" / "SKILL.md").write_text(f"---\n{front}\n---\n", encoding="utf-8")
+                self.assert_stops("alpha: the front matter of SKILL.md is not a mapping")
+
+    def test_front_matter_the_checker_accepts_is_read(self) -> None:
+        """Windows line ends and a file that ends with the closing line are valid."""
+        for text in (b"---\r\ndescription: Edge\r\n---\r\n", b"---\ndescription: Edge\n---"):
+            with self.subTest(text):
+                (self.root / "skills" / "alpha" / "SKILL.md").write_bytes(text)
+                self.assertIn("<td>Edge</td>", self.render("<!-- skills:library -->"))
+
+    def test_install_set_comment_behind_a_name(self) -> None:
+        """A comment may follow a name, as in the installer."""
+        (self.root / "install-set.txt").write_text("gamma # why it is here\n", encoding="utf-8")
+        self.assertIn(">gamma<", self.render("<!-- skills:install-set -->"))
 
     def test_empty_library_stops_the_build(self) -> None:
         """A folder without skills is an error, not an empty page."""
