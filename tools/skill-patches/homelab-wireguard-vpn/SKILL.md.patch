@@ -1,29 +1,58 @@
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
-# threads: peritia-skill-packs-refresh-20261226
-# reason: create the file with mode 600 before the private key is written to it, and show no key or token
+# threads: peritia-skill-packs-refresh-20261226, peritia-codacy-98-161301864269
+# reason: create private keys and configuration without replacing existing files or printing the key
 --- a/SKILL.md
 +++ b/SKILL.md
-@@ -53,7 +53,9 @@
- 
- # Write server config — substitute the actual private key value
- # Do not store private keys in version control or share them
+@@ -45,15 +45,29 @@
+ ```bash
+ # Install WireGuard
+ sudo apt update && sudo apt install wireguard -y
+-
+-# Generate server keypair — create files with private permissions from the start
+-sudo mkdir -p /etc/wireguard
+-sudo sh -c 'umask 077; wg genkey > /etc/wireguard/server_private.key'
+-sudo sh -c 'wg pubkey < /etc/wireguard/server_private.key > /etc/wireguard/server_public.key'
+-
+-# Write server config — substitute the actual private key value
+-# Do not store private keys in version control or share them
 -sudo tee /etc/wireguard/wg0.conf << 'EOF'
-+# The file gets its mode before it holds the key
-+sudo install -m 600 /dev/null /etc/wireguard/wg0.conf
-+sudo tee /etc/wireguard/wg0.conf > /dev/null << 'EOF'
++```
++
++In an authorized root shell, create a **new** server key pair and configuration.
++If any file exists, stop and review it before making a change. Keep keys out
++of shell history and version control. Replace the placeholder in a private
++editor before starting WireGuard.
++
++```bash
++(
++set -e
++set -o noclobber
++umask 077
++mkdir -p /etc/wireguard
++cd /etc/wireguard
++for file in server_private.key server_public.key wg0.conf; do
++    if [ -e "$file" ] || [ -L "$file" ]; then
++        printf 'Review existing file: %s\n' "$file" >&2
++        exit 1
++    fi
++done
++wg genkey > server_private.key
++wg pubkey < server_private.key > server_public.key
++cat > wg0.conf << 'EOF'
  [Interface]
  Address = 10.8.0.1/24              # VPN subnet — server gets .1
  ListenPort = 51820
-@@ -77,7 +79,6 @@
+@@ -77,7 +91,7 @@
  PublicKey = <laptop_public_key>
  AllowedIPs = 10.8.0.3/32
  EOF
 -sudo chmod 600 /etc/wireguard/wg0.conf
- 
++)
+
  # Replace eth0 with your actual outbound interface name
  # Check with: ip route show default
-@@ -230,10 +231,10 @@
+@@ -230,10 +244,10 @@
    #!/bin/sh
    set -eu
    . /etc/ddns.env
@@ -34,5 +63,5 @@
 -    --data-urlencode "token=${DUCKDNS_TOKEN}" \
 +    --data-urlencode "token@-" \
      --data-urlencode "ip="
- 
+
    # Cron job:
