@@ -91,7 +91,16 @@ Copy the whole folder: the licence file and `ORIGIN.md` belong to the skill.
 
 ## Update or remove
 
-To remove the links and the stored copy:
+The installer keeps one copy of the skills, which the links point to. Removing
+an install deletes that copy, with every change you made in it. Check it first,
+and save what you want to keep outside of it:
+
+```bash
+python3 tools/install_user_skills.py verify
+```
+
+`verify` names each file that was added, changed or lost since the install. Then
+remove the links and the copy:
 
 ```bash
 python3 tools/install_user_skills.py uninstall --apply
@@ -99,8 +108,8 @@ python3 tools/install_user_skills.py uninstall --apply
 
 Without `--apply` it only prints what it would remove.
 
-To move to another release, first uninstall as above, because the installer
-refuses to install over an existing copy. Then run `plan`, `install` and
+To move to another release, first check and uninstall as above, because the
+installer refuses to install over an existing copy. Then run `plan`, `install` and
 `verify` as in steps 2 and 3 with the new tag. Releases are listed on
 [GitHub](https://github.com/plurano/peritia/releases).
 
