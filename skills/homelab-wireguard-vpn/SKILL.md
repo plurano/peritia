@@ -55,7 +55,7 @@ sudo sh -c 'wg pubkey < /etc/wireguard/server_private.key > /etc/wireguard/serve
 # Do not store private keys in version control or share them
 # The file gets its mode before it holds the key
 sudo install -m 600 /dev/null /etc/wireguard/wg0.conf
-sudo tee /etc/wireguard/wg0.conf << 'EOF'
+sudo tee /etc/wireguard/wg0.conf > /dev/null << 'EOF'
 [Interface]
 Address = 10.8.0.1/24              # VPN subnet — server gets .1
 ListenPort = 51820
@@ -231,10 +231,10 @@ stays reachable after an IP change.
   #!/bin/sh
   set -eu
   . /etc/ddns.env
-  curl --fail --silent --show-error --max-time 10 \
+  printf '%s' "$DUCKDNS_TOKEN" | curl --fail --silent --show-error --max-time 10 \
     --get "https://www.duckdns.org/update" \
     --data-urlencode "domains=myhome" \
-    --data-urlencode "token=${DUCKDNS_TOKEN}" \
+    --data-urlencode "token@-" \
     --data-urlencode "ip="
 
   # Cron job:

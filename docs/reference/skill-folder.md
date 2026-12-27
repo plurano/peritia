@@ -56,15 +56,17 @@ this licence is accepted only when
   added after the terms of that source were read,
 - `ORIGIN.md` has two more lines, `author:` as named in the front matter of
   `SKILL.md`, and `source:` with a link to the folder at the pinned commit,
-- `changes:` says what this library changed, and
-- the folder holds text only. Code needs a licence of its own.
+- `changes:` says what this library changed,
+- `ORIGIN.md` carries the licence notice of the code examples in the text, and
+- the folder holds text only. A code file needs a licence of its own.
 
-`REUSE.toml` names the author as the copyright holder.
+`REUSE.toml` names the author and the owner of the code examples as copyright
+holders, under `CC-BY-4.0 AND MIT`.
 
 The licence of `sickn33/agentic-awesome-skills` splits its content: original code
 stays under MIT, all other content is CC BY 4.0 unless a file says otherwise. A
 short code example inside a `SKILL.md` therefore keeps the MIT terms of that
-repository. The upstream front matter ships unchanged, so a
+repository, and `ORIGIN.md` repeats its copyright line and the permission text. The upstream front matter ships unchanged, so a
 `license_attribution` line in it stays with the skill.
 
 ### Reviewed variants

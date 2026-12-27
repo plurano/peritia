@@ -1,18 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
 # threads: peritia-skill-packs-refresh-20261226
-# reason: create the file with mode 600 before the private key is written to it
+# reason: create the file with mode 600 before the private key is written to it, and show no key or token
 --- a/SKILL.md
 +++ b/SKILL.md
-@@ -53,6 +53,8 @@
+@@ -53,7 +53,9 @@
  
  # Write server config — substitute the actual private key value
  # Do not store private keys in version control or share them
+-sudo tee /etc/wireguard/wg0.conf << 'EOF'
 +# The file gets its mode before it holds the key
 +sudo install -m 600 /dev/null /etc/wireguard/wg0.conf
- sudo tee /etc/wireguard/wg0.conf << 'EOF'
++sudo tee /etc/wireguard/wg0.conf > /dev/null << 'EOF'
  [Interface]
  Address = 10.8.0.1/24              # VPN subnet — server gets .1
+ ListenPort = 51820
 @@ -77,7 +79,6 @@
  PublicKey = <laptop_public_key>
  AllowedIPs = 10.8.0.3/32
@@ -21,3 +23,16 @@
  
  # Replace eth0 with your actual outbound interface name
  # Check with: ip route show default
+@@ -230,10 +231,10 @@
+   #!/bin/sh
+   set -eu
+   . /etc/ddns.env
+-  curl --fail --silent --show-error --max-time 10 \
++  printf '%s' "$DUCKDNS_TOKEN" | curl --fail --silent --show-error --max-time 10 \
+     --get "https://www.duckdns.org/update" \
+     --data-urlencode "domains=myhome" \
+-    --data-urlencode "token=${DUCKDNS_TOKEN}" \
++    --data-urlencode "token@-" \
+     --data-urlencode "ip="
+ 
+   # Cron job:

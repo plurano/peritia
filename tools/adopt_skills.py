@@ -62,6 +62,8 @@ from licence_policy import (
     ATTRIBUTION_LICENCES,
     LICENSE_BASENAME_PATTERN,
     candidate_licence_id,
+    examples_notice,
+    reuse_terms,
 )
 from licence_text import (
     LICENCE_NOTICES_FILE,
@@ -451,13 +453,14 @@ def choose_name(row, occupied):
 
 
 def attribution_credit(skill, row, folder, pin):
-    """Return the author and source lines an attribution licence asks for, or nothing."""
+    """Return the author and source lines an attribution licence asks for and the notice of its code examples."""
     if row['licence'] not in ATTRIBUTION_LICENCES:
-        return ''
+        return '', ''
     author = ' '.join(str(check_skills.front_matter((skill / 'SKILL.md').read_text(encoding='utf-8')).get('author') or '').split())
     if not author:
         raise Refused(f"attribution-author-missing: {row['licence']}")
-    return f'author: {author}\nsource: <https://github.com/{row["source"]}/tree/{pin}/{folder}>\n'
+    credit = f'author: {author}\nsource: <https://github.com/{row["source"]}/tree/{pin}/{folder}>\n'
+    return credit, examples_notice(row['source'])
 
 
 def attribution(skill, row, folder, pin, note, fence_changed=False):
@@ -478,9 +481,9 @@ def attribution(skill, row, folder, pin, note, fence_changed=False):
     if note:
         changes.append(note)
     changes.append('added provenance and licence attribution')
-    credit = attribution_credit(skill, row, folder, pin)
+    credit, notice = attribution_credit(skill, row, folder, pin)
     origin = (f'upstream: <https://github.com/{row["source"]}>\npath: {folder}\ncommit: {pin}\n'
-              f'licence: {row["licence"]}\n{credit}changes: {"; ".join(changes)}\n')
+              f'licence: {row["licence"]}\n{credit}changes: {"; ".join(changes)}\n{notice}')
     (skill / 'ORIGIN.md').write_text(origin, encoding='utf-8')
 
 
@@ -678,7 +681,7 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     script = tool_dir / 'normalize.mjs'
     if not script.is_file():
         raise Refused('markdown-normalize')
-    patch_dir = (root / 'tools/skill-patches' / skill.name) if root is not None else None
+    patch_dir = (root / PATCHES_DIR / skill.name) if root is not None else None
     files = [
         path.relative_to(skill).as_posix()
         for path in sorted(skill.rglob('*'))[:MAX_ROWS]
@@ -1000,10 +1003,11 @@ def add_metadata(reuse, credits_text, row, name, year):
     spdx = candidate_licence_id(row['licence'], row['source'])
     path_line = f'path = ["skills/{name}/**"]\n'
     holder = row.get('author') or f"{row['source'].split('/')[0]} and contributors"
+    expression, holders = reuse_terms(spdx, f'{year} {holder}', row['source'])
     annotation = ('\n[[annotations]]\n' + path_line +
                   'precedence = "override"\n' +
-                  f'SPDX-FileCopyrightText = {json.dumps(year + " " + holder)}\n' +
-                  f'SPDX-License-Identifier = {json.dumps(spdx)}\n')
+                  f'SPDX-FileCopyrightText = {json.dumps(holders)}\n' +
+                  f'SPDX-License-Identifier = {json.dumps(expression)}\n')
     if path_line not in reuse:
         reuse = reuse + annotation
     url = f'https://github.com/{row["source"]}'
@@ -1635,6 +1639,7 @@ def sync_licences(root: Path, reuse_text: str, runner=default_download_runner, *
 
 # Root metadata files publish stages and moves like every other output.
 METADATA_FILES = (REUSE_FILE, CREDITS_FILE)
+PATCHES_DIR = 'tools/skill-patches'
 REPLACED_DIR = 'replaced'  # where a refresh keeps the skills it replaces until its staging folder goes
 APPLY_LOCK_PREFIX = '.adopt-skills'
 APPLY_LOCK_NAME = f'{APPLY_LOCK_PREFIX}.lock'
@@ -2011,8 +2016,11 @@ def _undo_journal_entry(
     if not _staged_rename_ran(source):
         return
     if kind == 'skill':
-        if path.is_dir():
-            shutil.rmtree(path)
+        if path.is_dir() and source is not None:
+            # Back to where it came from: a second recovery then sees that this step is done and leaves the skill
+            # put back in its place alone.
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, source)
     elif kind == 'licence':
         path.unlink(missing_ok=True)
     elif kind == 'backup':
@@ -2036,21 +2044,38 @@ def _collect_journal_undos(
     return steps
 
 
+def _moved_aside(root: Path, staging: Path) -> list[tuple[Path, Path]]:
+    """List the skills an interrupted refresh moved aside and did not replace, each with its place."""
+    replaced = staging / REPLACED_DIR
+    if staging.is_symlink() or replaced.is_symlink() or not replaced.is_dir():
+        return []
+    pairs = [(kept, root / SKILLS_DIR / kept.name) for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]]
+    return [(kept, target) for kept, target in pairs if not (target.exists() or target.is_symlink())]
+
+
 def _put_back_replaced(root: Path, staging: Path) -> None:
     """Return the skills an interrupted refresh had moved aside."""
-    replaced = staging / REPLACED_DIR
-    if replaced.is_symlink() or not replaced.is_dir():
-        return
-    for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]:
-        target = root / SKILLS_DIR / kept.name
-        if not (target.exists() or target.is_symlink()):
-            os.replace(kept, target)
+    for kept, target in _moved_aside(root, staging):
+        os.replace(kept, target)
+
+
+def _recover_without_journal(root: Path, *, apply: bool) -> None:
+    """Return skills moved aside by a refresh that ended before it wrote its journal; a preview refuses instead."""
+    for staging in sorted(root.glob('.adopt-publish-*'))[:check_skills.MAX_SKILLS]:
+        if not _moved_aside(root, staging):
+            continue
+        if not apply:
+            raise ValueError(f'{staging}: interrupted refresh pending; rerun with --apply to put its skills back first')
+        _put_back_replaced(root, staging)
+        if not any((staging / REPLACED_DIR).iterdir()):
+            shutil.rmtree(staging)
 
 
 def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
     """Roll back an interrupted publication on --apply, or refuse preview when a journal exists."""
     journal_path = root / JOURNAL_NAME
     if not journal_path.exists() and not journal_path.is_symlink():
+        _recover_without_journal(root, apply=apply)
         return
     if journal_path.is_symlink():
         raise _journal_error(journal_path, 'symlink refused')

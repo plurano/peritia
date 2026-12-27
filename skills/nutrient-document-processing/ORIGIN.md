@@ -2,4 +2,4 @@ upstream: <https://github.com/affaan-m/ecc>
 path: skills/nutrient-document-processing
 commit: 88e768f5966094ce7ee163d205ce61c0a566ae31
 licence: MIT
-changes: added provenance and licence attribution
+changes: applied review patches (SKILL.md (peritia-skill-packs-refresh-20261226)); added provenance and licence attribution

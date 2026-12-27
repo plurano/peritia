@@ -55,7 +55,7 @@ If the Exa → Perplexity → Gemini chain fails, or you need ranked results wit
 ```bash
 test -n "$DEEPAPI_API_KEY" || { echo "DEEPAPI_API_KEY is not set"; exit 1; }
 curl -s --max-time 60 "https://deepapi.co/v1/search/web" \
-  -H "Authorization: Bearer $DEEPAPI_API_KEY" -H "Content-Type: application/json" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$DEEPAPI_API_KEY") -H "Content-Type: application/json" \
   -H "Idempotency-Key: $(uuidgen)" \
   -d '{"query": "your search terms", "maxResults": 5, "maxCostUsd": "0.05"}'
 ```
