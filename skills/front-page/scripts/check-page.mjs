@@ -10,16 +10,16 @@ export function checkPage({ canonical, terms = [], links = [], breadcrumb }) {
   const visible = (element) => {
     if (element.checkVisibility(options)) return true;
     if (getComputedStyle(element).display !== "contents") return false;
-    let box = element;
-    for (; box && getComputedStyle(box).display === "contents"; box = box.parentElement) {
-      if (getComputedStyle(box).opacity === "0") return false;
-    }
-    if (!box?.checkVisibility(options)) return false;
     return [element, ...element.querySelectorAll("*")].some((part) => {
       if (part.checkVisibility(options)) return true;
       const style = getComputedStyle(part);
-      return style.display === "contents" && style.visibility === "visible" &&
-        Array.from(part.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim());
+      if (style.display !== "contents" || style.visibility !== "visible") return false;
+      if (!Array.from(part.childNodes).some((n) => n.nodeType === Node.TEXT_NODE && n.data.trim())) return false;
+      let box = part;
+      for (; box && getComputedStyle(box).display === "contents"; box = box.parentElement) {
+        if (getComputedStyle(box).opacity === "0") return false;
+      }
+      return box?.checkVisibility({ opacityProperty: true });
     });
   };
   const normalize = (text) => text.replace(/\s+/gu, " ").trim().toLowerCase();

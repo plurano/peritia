@@ -59,6 +59,16 @@ export async function testPageChecks(page) {
 
 /** Separate head metadata, article content and the viewport from their surrounding markup. */
 async function testDocumentBoundaries(page, clean, expected) {
+  for (const [style, issues] of [
+    ["display:none", ["missing breadcrumb parent"]],
+    ["opacity:0", ["missing breadcrumb parent"]],
+    ["visibility:hidden", []],
+  ]) {
+    const wrapped = '<a style="display:contents" href="../"><span style="' + style +
+      '"><em style="display:contents;visibility:visible">Project</em></span>';
+    await page.setContent(clean.replace('<a href="../">Project', wrapped));
+    assert.deepEqual(await page.evaluate(checkPage, expected), issues);
+  }
   await page.setContent(clean);
   await page.evaluate(() => {
     const main = document.querySelector("main");
