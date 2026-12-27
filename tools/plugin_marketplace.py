@@ -5,17 +5,27 @@
 
 The plugin's source is the repository root and it names its skill folders, so only those load:
 https://code.claude.com/docs/en/plugins/manifest-reference
+The marketplace entry defines the plugin without a separate plugin.json:
+https://code.claude.com/docs/en/plugins/marketplace-reference#strict-mode
 Usage: plugin_marketplace.py write|check [ROOT]
 """
 import json
 import sys
 from pathlib import Path
 
+from check_skills import read_mapping
 from install_user_skills import read_install_set
 
 MARKETPLACE = Path(".claude-plugin/marketplace.json")
-REPOSITORY = "https://github.com/plurano/peritia"
-SUMMARY = "General skills for coding agents: debugging, reviews, planning, estimates, postmortems and front pages."
+
+
+def repository(root: Path) -> dict:
+    """Keep the plugin identity in step with the repository publishing it."""
+    data = read_mapping(root / ".standards.yaml").get("repository")
+    fields = ("owner", "name", "homepage", "description")
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), str) and data[key].strip() for key in fields):
+        raise ValueError(".standards.yaml requires repository owner, name, homepage and description")
+    return data
 
 
 def render(root: Path) -> str:
@@ -23,16 +33,21 @@ def render(root: Path) -> str:
     skills = [f"./skills/{name}" for name in read_install_set(root)]
     if not skills:
         raise ValueError("install-set.txt names no skill")
+    if (root / MARKETPLACE.parent / "plugin.json").exists():
+        raise ValueError("plugin.json conflicts with the marketplace skill list")
+    repo = repository(root)
+    owner = f"https://github.com/{repo['owner']}"
     document = {
-        "name": "peritia",
-        "description": SUMMARY,
-        "owner": {"name": "Lusoris", "url": "https://github.com/plurano"},
+        "name": repo["name"],
+        "description": repo["description"],
+        "owner": {"name": repo["owner"], "url": owner},
         "plugins": [{
-            "name": "peritia",
+            "name": repo["name"],
             "source": "./",
-            "description": SUMMARY,
-            "homepage": "https://plurano.github.io/peritia/",
-            "repository": REPOSITORY,
+            "description": repo["description"],
+            "homepage": repo["homepage"],
+            "strict": False,
+            "repository": f"{owner}/{repo['name']}",
             "skills": skills,
         }],
     }
@@ -57,7 +72,8 @@ def main(argv: list[str]) -> int:
         print(f"plugin marketplace: {exc}", file=sys.stderr)
         return 1
     if found != wanted.encode("utf-8"):
-        print(f"{MARKETPLACE} differs from install-set.txt; run: python3 tools/plugin_marketplace.py write",
+        print(f"{MARKETPLACE} differs from install-set.txt or repository metadata; "
+              "run: .venv/bin/python tools/plugin_marketplace.py write",
               file=sys.stderr)
         return 1
     return 0

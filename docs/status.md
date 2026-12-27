@@ -8,8 +8,10 @@ well past it.
 - [Release v0.1.0](https://github.com/plurano/peritia/releases/tag/v0.1.0)
   installs 18 skills for five coding clients. The installer is tested on Linux,
   macOS and Windows.
-- `main` holds <!-- skills:count --> skills. Each has a pinned upstream commit
-  and a licence text that is checked on every change.
+- `main` holds <!-- skills:count --> skills. The library checks the pinned
+  commit and licence of each adapted skill. Skills written here, such as
+  [front-page](https://github.com/plurano/peritia/tree/main/skills/front-page),
+  record their origin as `own` and use the repository licence.
 - The [adoption pipeline](reference/adoption-pipeline.md) finds, classifies and
   adopts skills from upstream repositories.
 

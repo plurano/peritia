@@ -88,9 +88,18 @@ mkdir -p .claude/skills
 cp -r ../peritia/skills/security-bounty-hunter .claude/skills/
 ```
 
-Copy the whole folder: the licence file and `ORIGIN.md` belong to the skill.
+Copy the whole folder to keep `ORIGIN.md` and any upstream licence file.
+For skills written here, see [Skill folder and licences](reference/skill-folder.md).
 
 ## Update or remove
+
+For a plugin installation, refresh the marketplace and the plugin, then
+restart Claude Code to load the change.
+
+```bash
+claude plugin marketplace update peritia
+claude plugin update peritia@peritia
+```
 
 The installer keeps one copy of the skills, which the links point to. Removing
 an install deletes that copy, with every change you made in it. Check it first,

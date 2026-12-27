@@ -72,13 +72,14 @@ project, updates and removal.
 ## Why these skills
 
 Skills are easy to find and hard to trust: copies lose their author, their
-licence and the version they came from. Every skill taken in here keeps all
-three.
+licence and the version they came from. Peritia keeps all three for each
+skill it imports.
 
-- **Known origin.** A file named `ORIGIN.md` gives the original repository, the
-  exact version and what this library changed.
-- **Checked licence.** The licence text ships in the skill's folder, and the
-  repository's checks compare it with the declared licence.
+- **Imported skills.** `ORIGIN.md` names the source, pinned commit and changes.
+  The checks compare the licence file in each folder with the declared licence.
+- **Skills written here.** [front-page](skills/front-page/SKILL.md) records
+  `upstream: own`. Its [licence](REUSE.toml) applies to the whole folder, as
+  explained in [Skill folder and licences](docs/reference/skill-folder.md).
 - **A small default.** You get fewer than 20 skills, not the whole library,
   because every installed skill takes up space in your agent's working memory.
 

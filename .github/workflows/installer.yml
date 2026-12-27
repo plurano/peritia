@@ -13,10 +13,28 @@ name: Installer
 'on':
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['tools/install_user_skills.py', '.github/workflows/installer.yml']
+    paths:
+      - '.github/workflows/installer.yml'
+      - '.claude-plugin/**'
+      - '.standards.yaml'
+      - 'install-set.txt'
+      - 'tools/install_user_skills.py'
+      - 'tools/check_skills.py'
+      - 'tools/*plugin_marketplace.py'
+      - 'requirements/tools.txt'
+      - 'skills/*/SKILL.md'
   push:
     branches: ['main']
-    paths: ['tools/install_user_skills.py', '.github/workflows/installer.yml']
+    paths:
+      - '.github/workflows/installer.yml'
+      - '.claude-plugin/**'
+      - '.standards.yaml'
+      - 'install-set.txt'
+      - 'tools/install_user_skills.py'
+      - 'tools/check_skills.py'
+      - 'tools/*plugin_marketplace.py'
+      - 'requirements/tools.txt'
+      - 'skills/*/SKILL.md'
   merge_group:
 
 permissions:
@@ -66,3 +84,9 @@ jobs:
         if: github.event.pull_request.draft != true
         shell: bash
         run: python -B tools/install_user_skills.py selftest
+      - name: Check the published plugin against the install set
+        if: github.event.pull_request.draft != true && runner.os == 'Linux'
+        shell: bash
+        run: |
+          make tools PYTHON=python
+          .venv/bin/python -B tools/test_plugin_marketplace.py

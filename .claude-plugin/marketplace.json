@@ -1,16 +1,17 @@
 {
   "name": "peritia",
-  "description": "General skills for coding agents: debugging, reviews, planning, estimates, postmortems and front pages.",
+  "description": "Peritia provides coding agents with skills for debugging, reviews, planning and documentation. Adapted skills include their source, commit and licence.",
   "owner": {
-    "name": "Lusoris",
+    "name": "plurano",
     "url": "https://github.com/plurano"
   },
   "plugins": [
     {
       "name": "peritia",
       "source": "./",
-      "description": "General skills for coding agents: debugging, reviews, planning, estimates, postmortems and front pages.",
+      "description": "Peritia provides coding agents with skills for debugging, reviews, planning and documentation. Adapted skills include their source, commit and licence.",
       "homepage": "https://plurano.github.io/peritia/",
+      "strict": false,
       "repository": "https://github.com/plurano/peritia",
       "skills": [
         "./skills/architecture-decision-records",

@@ -20,7 +20,29 @@ class PluginMarketplaceTests(unittest.TestCase):
         for name in ("one", "two", "left-out"):
             (self.root / "skills" / name).mkdir(parents=True)
             (self.root / "skills" / name / "SKILL.md").write_text("x\n", encoding="utf-8")
+        (self.root / ".standards.yaml").write_text(
+            "repository:\n  owner: team\n  name: skills\n  homepage: https://example.org/\n"
+            "  description: Test library\n", encoding="utf-8")
         self.select("one\ntwo\n")
+
+    def test_committed_manifest(self):
+        """Check the real install set, repository metadata and committed bytes."""
+        self.assertEqual(plugin_marketplace.main(["check"]), 0)
+
+    def test_repository_identity(self):
+        """The plugin definition comes from the repository that publishes it."""
+        self.assertEqual(self.run_tool("write"), (0, ""))
+        path = self.root / plugin_marketplace.MARKETPLACE
+        plugin = json.loads(path.read_text(encoding="utf-8"))["plugins"][0]
+        self.assertIs(plugin.get("strict"), False)
+        self.assertEqual(plugin["repository"], "https://github.com/team/skills")
+        self.assertEqual(plugin["homepage"], "https://example.org/")
+        self.assertEqual(plugin["description"], "Test library")
+        metadata = self.root / ".standards.yaml"
+        metadata.write_text(metadata.read_text(encoding="utf-8").replace("team", "other"), encoding="utf-8")
+        self.assertEqual(self.run_tool("check")[0], 1)
+        metadata.write_text("repository: {}\n", encoding="utf-8")
+        self.assertEqual(self.run_tool("write")[0], 1)
 
     def select(self, text):
         """Write the install set."""
@@ -69,6 +91,13 @@ class PluginMarketplaceTests(unittest.TestCase):
                 status, errors = self.run_tool("write")
                 self.assertEqual(status, 1)
                 self.assertIn(reason, errors)
+
+    def test_a_second_manifest_is_refused(self):
+        """A second definition could override or expand the explicit skill list."""
+        self.assertEqual(self.run_tool("write"), (0, ""))
+        path = self.root / plugin_marketplace.MARKETPLACE
+        path.with_name("plugin.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.run_tool("check")[0], 1)
 
     def test_an_unknown_command_is_a_usage_error(self):
         """A command other than write and check returns status 2."""
