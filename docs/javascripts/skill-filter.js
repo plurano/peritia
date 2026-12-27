@@ -22,6 +22,7 @@ document$.subscribe(() => {
   const tables = [...document.querySelectorAll("table.skill-list")];
   const total = tables.reduce((sum, table) => sum + table.tBodies[0].rows.length, 0);
 
+  /** Show the rows that contain every typed word and count them. */
   const apply = () => {
     const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
     let shown = 0;
