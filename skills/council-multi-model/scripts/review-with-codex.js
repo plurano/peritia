@@ -251,6 +251,10 @@ function buildEnvironment(sourceEnv = process.env) {
   );
 }
 
+/**
+ * Validate consent and packet limits, verify tool-free support, then run a
+ * timed review in a temporary directory and return the labelled response.
+ */
 function runReview(prompt, options, dependencies = {}) {
   if (!prompt.trim()) throw new Error('review packet is empty');
   if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {

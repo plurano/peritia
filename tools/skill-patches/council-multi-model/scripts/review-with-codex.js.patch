@@ -76,7 +76,18 @@
  }
 
  function spawnCodex(spawn, launcher, args, options) {
-@@ -263,7 +264,7 @@
+@@ -250,6 +251,10 @@
+   );
+ }
+
++/**
++ * Validate consent and packet limits, verify tool-free support, then run a
++ * timed review in a temporary directory and return the labelled response.
++ */
+ function runReview(prompt, options, dependencies = {}) {
+   if (!prompt.trim()) throw new Error('review packet is empty');
+   if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
+@@ -263,7 +268,7 @@
    const spawn = dependencies.spawnSync || spawnSync;
    const environment = buildEnvironment(dependencies.env || process.env);
    const verifySupport = dependencies.verifyToollessSupport || verifyToollessSupport;
