@@ -1,6 +1,6 @@
 ---
 name: front-page
-description: "Writes or repairs the first screen of a README, project site or product page so a stranger knows what it is, who it is for and what to do first. Use when asked to write, rewrite or review a README, landing page, project site or product page, not for one-line package metadata."
+description: "Writes or repairs the first screen of a README, project site or product page so a stranger knows what it is, who it is for and what to do first. Use when asked to write, rewrite or review a README, landing page, project site or product page, including its search terms, upstream links and navigation."
 license: EUPL-1.2
 metadata:
   author: Lusoris
@@ -19,6 +19,8 @@ Collect these facts from the repository, not from memory:
 - who has the problem it solves
 - the first command or click that works today, and what appears after it
 - the latest release, or that there is none
+- the platform, language and upstream tools the reader will actually use,
+  checked against the build, imports, integration tests and support policy
 
 Run the first command yourself in an empty folder or a clean profile. If you
 cannot run it, say so to the person who asked and do not claim that it works.
@@ -46,6 +48,31 @@ Leave out any number, feature or user you cannot point to.
 6. The name: its meaning, origin and pronunciation
 7. Credits and licence, with any further badges
 8. Rules and governance, short and last
+
+## Help people find the project
+
+Use the terms a reader would search for in the opening sentence, the page
+title and relevant headings. Say what works, where and for whom. For example,
+"Read a CSV file in Go" tells a Go developer what to try.
+
+- Link a supported language or upstream project beside the step that uses it.
+  Prefer its official guide for the supported version. Explain what this
+  project adds. A build tool alone does not establish product support.
+- Give each guide a specific title and summary. Match the repository
+  description, topics and homepage to the current product. Use the existing
+  metadata source and publisher. Leave unrelated topics alone.
+- Link the README to the first useful guide, the guide to the next task and
+  the site back to the repository. On nested pages use the theme's breadcrumb
+  navigation to lead back to the parent. Skip it on a single page.
+- Keep the wording natural. Omit repeated keywords, lists of dependencies,
+  unrelated popular projects and claims of endorsement.
+
+## Check the reader's route
+
+Run the project's link checker and strict site build. Check the rendered
+README and [test the published pages](references/discovery.md) at narrow and
+wide widths. Verify the first action and follow the links you changed.
+Report a failed download even if its page loads.
 
 ## Words
 
@@ -95,4 +122,4 @@ show the person who asked what still fails.
 ## Report
 
 Give the new text, the command you ran with its result, the reader's three
-answers, and every fact you could not confirm.
+answers, the pages and links checked, and every fact you could not confirm.
