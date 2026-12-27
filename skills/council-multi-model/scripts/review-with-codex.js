@@ -128,21 +128,13 @@ function windowsPathDirs() {
     .map((dir) => path.win32.normalize(dir));
 }
 
-/** Find the installed Codex entry point without executing the command shim. */
-function readShimEntry(shimPath, readFile, exists) {
-  let shim;
-  try {
-    shim = String(readFile(shimPath, 'utf8'));
-  } catch {
-    return null;
-  }
-  const shimDir = path.win32.dirname(shimPath);
-  for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
-    if (!CODEX_ENTRY.test(match[1])) continue;
-    const entry = path.win32.join(shimDir, match[1]);
-    if (exists(entry)) return entry;
-  }
-  return null;
+/**
+ * Parse only the supported package paths. Never use a command shim as
+ * code or accept an arbitrary script from it.
+ */
+function shimEntries(shim) {
+  return Array.from(shim.matchAll(CMD_SHIM_ENTRY), (match) => match[1])
+    .filter((name) => CODEX_ENTRY.test(name));
 }
 
 /**
@@ -168,9 +160,17 @@ function resolveCodexLauncher(dependencies = {}) {
 
     const shimPath = path.win32.join(dir, 'codex.cmd');
     if (!exists(shimPath)) continue;
-    const entry = readShimEntry(shimPath, readFile, exists);
-    if (entry) return { command: execPath, prefixArgs: [entry] };
     unlaunchableShim = unlaunchableShim || shimPath;
+    let shim;
+    try {
+      shim = String(readFile(shimPath, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const name of shimEntries(shim)) {
+      const entry = path.win32.join(dir, name);
+      if (exists(entry)) return { command: execPath, prefixArgs: [entry] };
+    }
   }
   if (unlaunchableShim) {
     throw new Error(
