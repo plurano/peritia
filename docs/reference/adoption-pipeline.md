@@ -22,6 +22,10 @@ cannot be checked is recorded as an error, never guessed.
 The tools need the packages that `make tools` installs into `.venv`, so run it
 once before the first step.
 
+Adoption also runs the [`reuse`](https://reuse.software/) command when it needs a
+licence text that `LICENSES/` does not hold yet. `make tools` does not install
+it. Put it on your `PATH`, for example with `pipx install reuse`.
+
 ## Model server
 
 The model steps query any server that speaks the OpenAI-compatible chat
@@ -200,8 +204,10 @@ passed every time (pass^k).
 | `person-decides` | everything else, with the scores |
 
 Rubric scores by a judge model are advice and never decide. A skill that is
-already in the library is never dropped; it gets `replace-proposed` for a person
-to review.
+already in the library is never listed as dropped. When it loses to another
+member, or is a copy of the one to keep, the verdict is `replace-proposed`, for a
+person to review. When it wins, or nothing decides, the group gets one of the
+other verdicts.
 
 `verdicts.tsv` has one row per group: `verdict`, `decided_by`, `kept`,
 `dropped`, `scores`, `primary_class`, the two models, and `copies`, a JSON
@@ -274,8 +280,12 @@ When vectors decide copies, pass `--cache` and `--embed-model`, and
 `--embed-base-url` and `--embed-dims` as in group judging. A group with missing
 vectors is deferred as `missing-embedding-vector`, and one with an unreadable
 member as `missing-skill-text`. An original that a copy names in its front matter
-is not deferred. Fill the cache with
-`.venv/bin/python -B tools/overlap.py run --cache <path> --embed-model <name>`.
+is not deferred.
+
+To fill the cache, repeat the overlap command of [step 4](#4-overlap) with the
+same candidate table, checkout folder, output files, model and server, and with
+`--cache` and `--embed-model`. Other inputs give another set of candidates, which
+adoption refuses.
 
 ### Index
 
