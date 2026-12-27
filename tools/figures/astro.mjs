@@ -516,9 +516,7 @@ export default function figures(options = {}) {
           injectScript('head-inline', loaderScript(base));
           return undefined;
         }
-        const pending = resolveLockedPlayer(mounts, lockFile, logger, options.download);
-        if (!pending) return undefined;
-        return pending.then((ready) => {
+        return resolveLockedPlayer(mounts, lockFile, logger, options.download).then((ready) => {
           if (ready) injectScript('head-inline', loaderScript(base));
         });
       },
