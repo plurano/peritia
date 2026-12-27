@@ -26,7 +26,8 @@ in the repository.
 
 ## Get started
 
-You need Git and Python 3. Get the repository and preview the install:
+You need Git and Python 3.10 or later. Get the repository and preview the
+install:
 
 ```bash
 git clone https://github.com/plurano/peritia.git
@@ -62,7 +63,8 @@ project, updates and removal.
 ## Why these skills
 
 Skills are easy to find and hard to trust: copies lose their author, their
-licence and the version they came from. Every skill here keeps all three.
+licence and the version they came from. Every skill taken in here keeps all
+three.
 
 - **Known origin.** A file named `ORIGIN.md` gives the original repository, the
   exact version and what this library changed.
@@ -108,7 +110,6 @@ with a [list of every skill](https://plurano.github.io/peritia/skills/library/).
 | [Skill folder and licences](docs/reference/skill-folder.md) | the files of a skill and the licence rules |
 | [Installer](docs/reference/installer.md) | every command and what it writes |
 | [Adoption pipeline](docs/reference/adoption-pipeline.md) | how skills are found, judged and taken in |
-| [Decision records](docs/adr/README.md) | why the repository works the way it does |
 
 ## Contribute
 
@@ -133,7 +134,7 @@ skill improves an agent's results.
 
 The next release is 0.2.0, without a date. Its
 [milestone](https://github.com/plurano/peritia/milestone/3) lists the open work, and
-[Status and roadmap](docs/status.md) says what works today.
+[Status and roadmap](https://plurano.github.io/peritia/status/) says what works today.
 
 ## The name
 
@@ -142,9 +143,9 @@ The next release is 0.2.0, without a date. Its
 
 ## Credits and licence
 
-Every skill credits its upstream author and repository in its own `ORIGIN.md`;
-[CREDITS.md](CREDITS.md) lists all of them. Upstream text keeps its own licence,
-shipped beside the skill and recorded in `REUSE.toml`.
+Every skill taken from elsewhere credits its upstream author and repository in
+its own `ORIGIN.md`; [CREDITS.md](CREDITS.md) lists all of them. Upstream text
+keeps its own licence, shipped beside the skill and recorded in `REUSE.toml`.
 
 Text and code written here are licensed under the European Union Public Licence
 1.2 ([LICENSES/EUPL-1.2.txt](LICENSES/EUPL-1.2.txt)). The repository follows the
@@ -153,7 +154,7 @@ Text and code written here are licensed under the European Union Public Licence
 ## Standards and governance
 
 <!-- praetor:readme-governance:start -->
-![HISS Adopted][praetor-hiss-badge]
+[![HISS Adopted][praetor-hiss-badge]][praetor-hiss-agents]
 [![Documentation Governance][praetor-docs-badge]][praetor-docs-runs]
 
 Praetor manages this repository's declared governance policy. This managed
@@ -175,6 +176,7 @@ private scratch-link policy.
 0 recorded infractions; audit forbids growth.
 
 [praetor-hiss-badge]: https://img.shields.io/badge/Standards-HISS%20Adopted-blue
+[praetor-hiss-agents]: https://github.com/plurano/peritia/blob/HEAD/AGENTS.md
 [praetor-docs-badge]: https://github.com/plurano/peritia/actions/workflows/praetor-docs.yml/badge.svg
 [praetor-docs-runs]: https://github.com/plurano/peritia/actions/workflows/praetor-docs.yml
 <!-- praetor:readme-governance:end -->
