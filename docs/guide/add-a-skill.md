@@ -4,7 +4,7 @@
 
 You need Git, Python 3.12 or later, Node.js, the
 [REUSE tool](https://reuse.software) and
-[`praetorctl`](https://github.com/cordanaLLM/praetor), which runs the
+[`praetorctl`](https://github.com/tekmora/praetor), which runs the
 repository's policy checks. Fork the repository, clone your fork and create a
 branch.
 

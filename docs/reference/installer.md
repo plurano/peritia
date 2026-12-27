@@ -44,7 +44,8 @@ python3 tools/install_user_skills.py drift
 `drift` changes nothing. For each name whose copies differ it lists the
 locations, short SHA-256 digests and the first path that differs between the two
 most common contents. Dangling links and links that leave a skill's folder are
-left out of its digest and counted in the report.
+left out of its digest and counted in the report. Besides each client's own
+skill folder it scans every set below `.claude/skills/synced`.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -54,7 +55,13 @@ left out of its digest and counted in the report.
 
 The whole scan has a budget of 30 seconds (`DRIFT_SCAN_SECONDS`), although one
 blocking call can overrun it. The scan goes on after a folder error while time
-remains and reports each error on stderr.
+remains and reports each error on stderr. A diagnostic starts with the path of
+the folder. Two cases need explaining:
+
+- When the time runs out, every synced set that was found but not yet scanned
+  is listed as `not scanned`, with the limit and the elapsed time.
+- When the type of an entry below `synced` cannot be read, its folder gets one
+  error, and the scan goes on with the entries beside it.
 
 With `--json` it prints one object:
 

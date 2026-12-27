@@ -1,7 +1,7 @@
 # Install
 
 The installer sets up one tagged release for every coding client it finds on
-your machine. It needs Git and Python 3, and no Python packages.
+your machine. It needs Git and Python 3.10 or later, and no Python packages.
 
 ## Install for all your clients
 
@@ -86,14 +86,17 @@ Copy the whole folder: the licence file and `ORIGIN.md` belong to the skill.
 
 ## Update or remove
 
-To move to another release, run `plan` and `install` with its tag. Releases are
-listed on [GitHub](https://github.com/plurano/peritia/releases).
-
 To remove the links and the stored copy:
 
 ```bash
 python3 tools/install_user_skills.py uninstall --apply
 ```
 
-Without `--apply` it only prints what it would remove. The
-[installer reference](reference/installer.md) covers every command.
+Without `--apply` it only prints what it would remove.
+
+To move to another release, first uninstall as above, because the installer
+refuses to install over an existing copy. Then run `plan`, `install` and
+`verify` as in steps 2 and 3 with the new tag. Releases are listed on
+[GitHub](https://github.com/plurano/peritia/releases).
+
+The [installer reference](reference/installer.md) covers every command.

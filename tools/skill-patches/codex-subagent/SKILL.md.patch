@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# reason: leave installing the CLI to the user
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -37,7 +37,7 @@
+ ## Preflight
+ 
+ ```bash
+-codex --version       # missing? npm i -g @openai/codex  (or: brew install --cask codex)
++codex --version       # missing? stop and ask the user to install the Codex CLI
+ codex login status    # exit 0 + "Logged in using ChatGPT" = ready
+ ```
+ 

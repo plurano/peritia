@@ -72,7 +72,6 @@ MAX_YAML_DEPTH = 32
 MAX_LICENCE_NOTICES = 512
 MAX_LICENCE_NOTICE_CHARS = 200
 MAX_LICENCE_EXCEPTIONS = 128
-MAX_ATTRIBUTION_FILES = 512
 LICENCE_EXCEPTIONS_FILE = "skills/licence-exceptions.yaml"
 LICENCE_EXCEPTION_KEYS = frozenset({"rule", "path", "spdx", "sha256", "reason", "category", "entered", "expires"})
 LICENCE_EXCEPTION_DAYS = {"B": 3, "C": 10, "D": 120}
@@ -83,7 +82,7 @@ AGENT_CONTROL_FILES = frozenset({
 FRONT = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 FIELD = re.compile(r"^(?P<key>[a-z_]+):[^\S\r\n]*(?P<value>[^\r\n]*)$", re.MULTILINE)
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-GITHUB_SOURCE = re.compile(r"github\.com/([^/\s>]+/[^/\s>]+?)(?:\.git)?/?>?$")
+GITHUB_SOURCE = re.compile(r"^<?https://github\.com/([^/\s>]+/[^/\s>]+?)(?:\.git)?/?>?$")
 INLINE_CODE = re.compile(r"`[^`]*`")
 MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 CHECKED_LINK_SUFFIXES = (".md", ".markdown", ".mdx", ".py", ".sh", ".mjs", ".js", ".ts")
@@ -564,12 +563,15 @@ def _attribution_problem(skill: Path, rec: dict[str, str], meta: dict) -> str | 
     author = rec.get("author", "")
     if not author:
         return f"{label} needs 'author:'"
-    if author != str(meta.get("author", "")).strip():
+    if author != " ".join(str(meta.get("author") or "").split()):
         return f"{label}: author {author} disagrees with the front matter author {meta.get('author')}"
     link = f"{rec.get('upstream', '').strip('<> ')}/tree/{rec.get('commit', '')}/{rec.get('path', '')}"
     if rec.get("source", "").strip("<> ") != link:
         return f"{label} needs 'source: <{link}>'"
-    for path in islice(sorted(skill.rglob("*")), MAX_ATTRIBUTION_FILES):
+    entries = list(islice(skill.rglob("*"), MAX_SKILL_ENTRIES + 1))
+    if len(entries) > MAX_SKILL_ENTRIES:
+        return f"{label}: more than {MAX_SKILL_ENTRIES} entries, too many to tell text from code"
+    for path in sorted(entries):
         name = path.relative_to(skill).as_posix()
         if not path.is_dir() and not is_attribution_text(name):
             return f"{label} covers text only: {name} needs its own licence"
@@ -1196,12 +1198,33 @@ class _LicenceRegressionTests(unittest.TestCase):
             ({"source": ""}, "needs 'source: <https://github.com/sickn33/agentic-awesome-skills/tree/"),
             ({"commit": "b" * 40}, "needs 'source: <"),
             ({"upstream": "<https://github.com/o/r>"}, "licence CC-BY-4.0 not recognised"),
+            ({"upstream": "<https://example.org/github.com/sickn33/agentic-awesome-skills>"}, "licence CC-BY-4.0 not recognised"),
         ):
             with self.subTest(changes=changes):
                 self._refused(self._plant_attributed(**changes), message)
         skill = self._plant_attributed()
         (skill / "run.py").write_text("print()\n", encoding="utf-8")
         self._refused(skill, "covers text only: run.py needs its own licence")
+
+    def test_attribution_author_must_be_named(self):
+        """Refuse an empty front matter author, and compare a wrapped one by its words."""
+        skill = self._plant_attributed(author="None")
+        markdown = skill / "SKILL.md"
+        text = markdown.read_text(encoding="utf-8")
+        markdown.write_text(text.replace("author: Ada\n", "author:\n"), encoding="utf-8")
+        self._refused(skill, "disagrees with the front matter author")
+        skill = self._plant_attributed(author="Ada Lovelace")
+        markdown.write_text(text.replace("author: Ada\n", 'author: "Ada  Lovelace"\n'), encoding="utf-8")
+        self.assertEqual(skill_problems(skill), [])
+
+    def test_attribution_looks_at_every_file(self):
+        """Refuse a folder too large to look through instead of passing over its last files."""
+        skill = self._plant_attributed()
+        with patch(f"{__name__}.MAX_SKILL_ENTRIES", len(list(skill.rglob("*")))):
+            self.assertEqual(skill_problems(skill), [])
+        rec = fields((skill / "ORIGIN.md").read_text(encoding="utf-8"))
+        with patch(f"{__name__}.MAX_SKILL_ENTRIES", 1):
+            self.assertIn("more than 1 entries", _attribution_problem(skill, rec, {"author": "Ada"}))
 
     def test_pointer_requires_discovered_file(self):
         """Require the declared pointer and discovered licence file to agree."""

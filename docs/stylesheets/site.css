@@ -1085,6 +1085,13 @@ body {
   width: 100%;
 }
 
+/* The filter hides sections and rows; the display rules here and in the phone
+ * layout below would otherwise win over the hidden attribute. */
+.md-typeset table.skill-list[hidden],
+.md-typeset table.skill-list tr[hidden] {
+  display: none !important;
+}
+
 .md-typeset table.skill-list th {
   background-color: var(--vx-surface);
   font-weight: 650;

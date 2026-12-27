@@ -307,6 +307,18 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('function testing: adopted=1', totals)
         self.assertFalse((self.root / 'adopt-report.tsv').exists())
 
+    def test_attribution_author_becomes_the_holder(self):
+        """REUSE.toml names the author of a CC BY skill, not the owner of its repository."""
+        source = 'sickn33/agentic-awesome-skills'
+        shutil.copyfile(REPO / 'LICENSES/CC-BY-4.0.txt', self.root / 'LICENSES/CC-BY-4.0.txt')
+        text = MD.format(name='demo').replace('---\n\n', 'author: Ada\nlicense: CC-BY-4.0\n---\n\n', 1)
+        pin = self.source({'pack/demo/SKILL.md': text}, source=source)
+        self.candidate(source=source, pin=pin, evidence='spdx:CC-BY-4.0')['licence'] = 'CC-BY-4.0'
+        rows, _ = self.invoke()
+        self.assertEqual(rows[0]['verdict'], 'adopted', rows)
+        annotation = tomllib.loads((self.root / 'REUSE.toml').read_text(encoding='utf-8'))['annotations'][0]
+        self.assertEqual(annotation['SPDX-FileCopyrightText'], '2025 Ada')
+
     def test_collision_rewrites_frontmatter_and_records_rename(self):
         self.fixture()
         (self.root / 'skills/demo').mkdir(parents=True)

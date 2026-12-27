@@ -60,7 +60,7 @@ Confirm the current official API schema and plan before use; listed prices/limit
 ### Step 1: Search filings for the topic
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/AAPL/filings/search?query=tariffs&documentType=TenK&limit=3" \
   | jq '.data[] | {documentId, documentTypeName, filedDate, startLineNumber, url, text}'
 ```
@@ -70,7 +70,7 @@ Use `/v1/filings/search?query=...` (no ticker in the path) to search every compa
 ### Step 2: Read the surrounding lines
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/filings/$DOCUMENT_ID/lines?startLine=698&endLine=764" \
   | jq -r '.lines[] | "\(.number): \(.text)"'
 ```
@@ -80,7 +80,7 @@ Start at the excerpt's `startLineNumber` (Apple's tariff risk factor sat at line
 ### Step 3: Pull the numbers
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/MSFT/financial-statements/income?year=2025&period=FY" \
   | jq '{companyName, fiscalYear, fiscalPeriod, rows: [.data[] | {lineItem, value, unit, periodStart, periodEnd, form, filedDate}]}'
 ```
@@ -92,7 +92,7 @@ curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
 ### Example 1: Open-market insider trades
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/INTC/insider-transactions?startDate=2026-01-01&limit=100" \
   | jq '[.data[] | select(.isOpenMarketTrade) | {transactionDate, insiderName, role, transactionType, shares, pricePerShare, value}]'
 ```
@@ -102,7 +102,7 @@ Filter on `isOpenMarketTrade`. `transactionType` also labels conversions, tax wi
 ### Example 2: Top 13F holders
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/NVDA/institutional-holders?limit=10" \
   | jq '{reportDate: .meta.reportDate, holders: [.data[] | {name, shares, value, percentOfTotal}]}'
 ```
@@ -112,11 +112,11 @@ curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
 ### Example 3: An earnings call transcript
 
 ```bash
-EVENT=$(curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+EVENT=$(curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/NVDA/earnings-calls/2026/2")
 echo "$EVENT" | jq '{title, callDate, hasTranscript, transcriptDocumentId}'
 DOC=$(echo "$EVENT" | jq -r '.transcriptDocumentId')
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/filings/$DOC/lines?startLine=1&endLine=200" \
   | jq -r '.lines[] | .text'
 ```

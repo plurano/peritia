@@ -61,6 +61,12 @@ this licence is accepted only when
 
 `REUSE.toml` names the author as the copyright holder.
 
+The licence of `sickn33/agentic-awesome-skills` splits its content: original code
+stays under MIT, all other content is CC BY 4.0 unless a file says otherwise. A
+short code example inside a `SKILL.md` therefore keeps the MIT terms of that
+repository. The upstream front matter ships unchanged, so a
+`license_attribution` line in it stays with the skill.
+
 ### Reviewed variants
 
 A licence body that differs from the SPDX text needs an entry in

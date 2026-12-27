@@ -53,6 +53,8 @@ sudo sh -c 'wg pubkey < /etc/wireguard/server_private.key > /etc/wireguard/serve
 
 # Write server config — substitute the actual private key value
 # Do not store private keys in version control or share them
+# The file gets its mode before it holds the key
+sudo install -m 600 /dev/null /etc/wireguard/wg0.conf
 sudo tee /etc/wireguard/wg0.conf << 'EOF'
 [Interface]
 Address = 10.8.0.1/24              # VPN subnet — server gets .1
@@ -77,7 +79,6 @@ AllowedIPs = 10.8.0.2/32
 PublicKey = <laptop_public_key>
 AllowedIPs = 10.8.0.3/32
 EOF
-sudo chmod 600 /etc/wireguard/wg0.conf
 
 # Replace eth0 with your actual outbound interface name
 # Check with: ip route show default
