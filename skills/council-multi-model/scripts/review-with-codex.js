@@ -115,7 +115,8 @@ function buildCodexArgs(tempDir, outputFile) {
 
 // The quoted script path in an npm (`%dp0%\...`) or pnpm (`%~dp0\...`) cmd shim.
 const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
-const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
+const CODEX_ENTRIES = ['js', 'mjs', 'cjs'].map((ext) =>
+  'node_modules\\@openai\\codex\\bin\\codex.' + ext);
 
 /** Keep absolute drive paths in search order and omit network and relative paths. */
 function windowsPathDirs() {
@@ -129,12 +130,14 @@ function windowsPathDirs() {
 }
 
 /**
- * Parse only the supported package paths. Never use a command shim as
- * code or accept an arbitrary script from it.
+ * The shim can confirm a known entry, but never supplies a filesystem path.
+ * Both npm and pnpm use quoted paths relative to their command shim.
  */
-function shimEntries(shim) {
-  return Array.from(shim.matchAll(CMD_SHIM_ENTRY), (match) => match[1])
-    .filter((name) => CODEX_ENTRY.test(name));
+function shimNamesEntry(shim, name) {
+  for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
+    if (match[1].toLowerCase() === name) return true;
+  }
+  return false;
 }
 
 /**
@@ -167,7 +170,8 @@ function resolveCodexLauncher(dependencies = {}) {
     } catch {
       continue;
     }
-    for (const name of shimEntries(shim)) {
+    for (const name of CODEX_ENTRIES) {
+      if (!shimNamesEntry(shim, name)) continue;
       const entry = path.win32.join(dir, name);
       if (exists(entry)) return { command: execPath, prefixArgs: [entry] };
     }

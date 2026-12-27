@@ -46,6 +46,11 @@ assert.equal(resolve(root, '', [exe]).command, exe);
 assert.equal(resolve(root, '', [exe, 'D:\\Other\\codex.exe'], 'D:\\Other').command, exe);
 assert.deepEqual(resolve(root, '"%dp0%\\' + relative + '"', [cmd, entry]).prefixArgs, [entry]);
 const second = '"%~dp0\\' + relative + '"';
+for (const suffix of ['js', 'mjs', 'cjs']) {
+  const name = relative.slice(0, -2) + suffix;
+  const path = root + '\\' + name;
+  assert.deepEqual(resolve(root, '"%dp0%\\' + name.toUpperCase() + '"', [cmd, path]).prefixArgs, [path]);
+}
 assert.deepEqual(resolve(root, '"%dp0%\\..\\bad.js" ' + second, [cmd, entry]).prefixArgs, [entry]);
 assert.equal(resolve(root + ';D:\\Tools', '', [cmd, 'D:\\Tools\\codex.exe']).command, 'D:\\Tools\\codex.exe');
 assert.throws(() => resolve('.;..;\\\\share\\apps', '', []));

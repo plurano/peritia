@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
 # threads: peritia-codacy-98-161301864269
-# reason: resolve Codex from the host search path and parse supported package names without filesystem access
+# reason: probe only static Codex entry paths from the host search path and use command shim contents solely as confirmation
 --- a/scripts/review-with-codex.js
 +++ b/scripts/review-with-codex.js
-@@ -115,32 +115,26 @@
+@@ -115,32 +115,29 @@
 
  // The quoted script path in an npm (`%dp0%\...`) or pnpm (`%~dp0\...`) cmd shim.
  const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
@@ -14,7 +14,8 @@
 -  const pathValue = env.PATH || env.Path || env.path || '';
 -  return pathValue
 -    .split(';')
-+const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
++const CODEX_ENTRIES = ['js', 'mjs', 'cjs'].map((ext) =>
++  'node_modules\\@openai\\codex\\bin\\codex.' + ext);
 +
 +/** Keep absolute drive paths in search order and omit network and relative paths. */
 +function windowsPathDirs() {
@@ -37,26 +38,27 @@
 -    return null;
 -  }
 -  const shimDir = path.win32.dirname(shimPath);
--  for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
--    const entry = path.win32.join(shimDir, match[1]);
--    if (entry.toLowerCase().includes(CODEX_PACKAGE_SEGMENT) && exists(entry)) return entry;
--  }
--  return null;
 +    .filter((dir) => /^[A-Za-z]:[\\/]/.test(dir))
 +    .map((dir) => path.win32.normalize(dir));
 +}
 +
 +/**
-+ * Parse only the supported package paths. Never use a command shim as
-+ * code or accept an arbitrary script from it.
++ * The shim can confirm a known entry, but never supplies a filesystem path.
++ * Both npm and pnpm use quoted paths relative to their command shim.
 + */
-+function shimEntries(shim) {
-+  return Array.from(shim.matchAll(CMD_SHIM_ENTRY), (match) => match[1])
-+    .filter((name) => CODEX_ENTRY.test(name));
++function shimNamesEntry(shim, name) {
+   for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
+-    const entry = path.win32.join(shimDir, match[1]);
+-    if (entry.toLowerCase().includes(CODEX_PACKAGE_SEGMENT) && exists(entry)) return entry;
+-  }
+-  return null;
++    if (match[1].toLowerCase() === name) return true;
++  }
++  return false;
  }
 
  /**
-@@ -150,8 +144,7 @@
+@@ -150,8 +147,7 @@
   * order, as cmd.exe would: `codex.exe` runs as-is, and a `codex.cmd` shim is
   * replaced by node running the @openai/codex script it points to. A shim that
   * points elsewhere is skipped; if no launchable Codex follows, that is an
@@ -66,7 +68,7 @@
   */
  function resolveCodexLauncher(dependencies = {}) {
    const fallback = { command: 'codex', prefixArgs: [] };
-@@ -161,15 +154,23 @@
+@@ -161,15 +157,24 @@
    const readFile = dependencies.readFileSync || fs.readFileSync;
    const execPath = dependencies.execPath || process.execPath;
    let unlaunchableShim = null;
@@ -86,14 +88,15 @@
 +    } catch {
 +      continue;
 +    }
-+    for (const name of shimEntries(shim)) {
++    for (const name of CODEX_ENTRIES) {
++      if (!shimNamesEntry(shim, name)) continue;
 +      const entry = path.win32.join(dir, name);
 +      if (exists(entry)) return { command: execPath, prefixArgs: [entry] };
 +    }
    }
    if (unlaunchableShim) {
      throw new Error(
-@@ -177,7 +178,7 @@
+@@ -177,7 +182,7 @@
        + 'it does not point to an installed @openai/codex script'
      );
    }
@@ -102,7 +105,7 @@
  }
 
  function spawnCodex(spawn, launcher, args, options) {
-@@ -250,6 +251,10 @@
+@@ -250,6 +255,10 @@
    );
  }
 
@@ -113,7 +116,7 @@
  function runReview(prompt, options, dependencies = {}) {
    if (!prompt.trim()) throw new Error('review packet is empty');
    if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
-@@ -263,7 +268,7 @@
+@@ -263,7 +272,7 @@
    const spawn = dependencies.spawnSync || spawnSync;
    const environment = buildEnvironment(dependencies.env || process.env);
    const verifySupport = dependencies.verifyToollessSupport || verifyToollessSupport;
