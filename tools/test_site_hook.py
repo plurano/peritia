@@ -52,6 +52,7 @@ class SiteHookTests(unittest.TestCase):
         self.assertIn("2 skills from", page)
 
     def test_a_skill_written_here_has_its_own_section(self) -> None:
+        """A skill without an upstream is listed apart, with the licence of this repository."""
         self.add("alpha", "First skill", "owner/one")
         (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: own\n", encoding="utf-8")
         page = self.render("<!-- skills:library -->")
@@ -60,6 +61,7 @@ class SiteHookTests(unittest.TestCase):
         self.assertNotIn("github.com/)", page)
 
     def test_an_upstream_that_only_starts_with_own_stops_the_build(self) -> None:
+        """Only the exact word "own" marks a skill written here."""
         (self.root / "skills" / "alpha" / "ORIGIN.md").write_text("upstream: owner/one\nlicence: MIT\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "no GitHub upstream"):
             self.render("<!-- skills:count -->")
