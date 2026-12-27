@@ -678,7 +678,7 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     script = tool_dir / 'normalize.mjs'
     if not script.is_file():
         raise Refused('markdown-normalize')
-    patch_dir = (root / 'tools/skill-patches' / skill.name) if root is not None else None
+    patch_dir = (root / PATCHES_DIR / skill.name) if root is not None else None
     files = [
         path.relative_to(skill).as_posix()
         for path in sorted(skill.rglob('*'))[:MAX_ROWS]
@@ -1635,6 +1635,7 @@ def sync_licences(root: Path, reuse_text: str, runner=default_download_runner, *
 
 # Root metadata files publish stages and moves like every other output.
 METADATA_FILES = (REUSE_FILE, CREDITS_FILE)
+PATCHES_DIR = 'tools/skill-patches'
 REPLACED_DIR = 'replaced'  # where a refresh keeps the skills it replaces until its staging folder goes
 APPLY_LOCK_PREFIX = '.adopt-skills'
 APPLY_LOCK_NAME = f'{APPLY_LOCK_PREFIX}.lock'
@@ -2011,8 +2012,11 @@ def _undo_journal_entry(
     if not _staged_rename_ran(source):
         return
     if kind == 'skill':
-        if path.is_dir():
-            shutil.rmtree(path)
+        if path.is_dir() and source is not None:
+            # Back to where it came from: a second recovery then sees that this step is done and leaves the skill
+            # put back in its place alone.
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, source)
     elif kind == 'licence':
         path.unlink(missing_ok=True)
     elif kind == 'backup':
@@ -2036,21 +2040,38 @@ def _collect_journal_undos(
     return steps
 
 
+def _moved_aside(root: Path, staging: Path) -> list[tuple[Path, Path]]:
+    """List the skills an interrupted refresh moved aside and did not replace, each with its place."""
+    replaced = staging / REPLACED_DIR
+    if staging.is_symlink() or replaced.is_symlink() or not replaced.is_dir():
+        return []
+    pairs = [(kept, root / SKILLS_DIR / kept.name) for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]]
+    return [(kept, target) for kept, target in pairs if not (target.exists() or target.is_symlink())]
+
+
 def _put_back_replaced(root: Path, staging: Path) -> None:
     """Return the skills an interrupted refresh had moved aside."""
-    replaced = staging / REPLACED_DIR
-    if replaced.is_symlink() or not replaced.is_dir():
-        return
-    for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]:
-        target = root / SKILLS_DIR / kept.name
-        if not (target.exists() or target.is_symlink()):
-            os.replace(kept, target)
+    for kept, target in _moved_aside(root, staging):
+        os.replace(kept, target)
+
+
+def _recover_without_journal(root: Path, *, apply: bool) -> None:
+    """Return skills moved aside by a refresh that ended before it wrote its journal; a preview refuses instead."""
+    for staging in sorted(root.glob('.adopt-publish-*'))[:check_skills.MAX_SKILLS]:
+        if not _moved_aside(root, staging):
+            continue
+        if not apply:
+            raise ValueError(f'{staging}: interrupted refresh pending; rerun with --apply to put its skills back first')
+        _put_back_replaced(root, staging)
+        if not any((staging / REPLACED_DIR).iterdir()):
+            shutil.rmtree(staging)
 
 
 def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
     """Roll back an interrupted publication on --apply, or refuse preview when a journal exists."""
     journal_path = root / JOURNAL_NAME
     if not journal_path.exists() and not journal_path.is_symlink():
+        _recover_without_journal(root, apply=apply)
         return
     if journal_path.is_symlink():
         raise _journal_error(journal_path, 'symlink refused')

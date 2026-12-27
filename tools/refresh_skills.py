@@ -24,7 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import adopt_skills
@@ -57,7 +57,12 @@ PIPELINE_NOTES = re.compile('|'.join((
 )))
 PATCH_NOTE = re.compile(r'applied review patches \((.+)\)')
 PATCHED_FILE = re.compile(r'([^\s(),]+) \(')
-WORD = re.compile(r'[^\W\d_]+')
+# Layout the Markdown gate may change: list markers, heading marks, table rules, emphasis lines turned into headings.
+LIST_MARKER = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]+')
+TABLE_RULE = re.compile(r'[|:\- \t]+')
+HEADING = re.compile(r'#+[ \t]*(.*?)[ \t]*#*')
+EMPHASIS_LINE = re.compile(r'(\*\*|__|\*|_)(.+?):?\1:?')
+SOURCE_FIELDS = ('source_repo', 'license_source', 'source')
 ADDED_FENCE_LANGUAGE = re.compile(r'^([ \t>]*(?:[-*+] |\d+[.)] )?[ \t]*(?:`{3,}|~{3,}))[ \t]*text[ \t]*$', re.MULTILINE)
 NAME_LINE = re.compile(r'^name:.*$', re.MULTILINE)
 
@@ -115,13 +120,59 @@ def hand_edits(changes: str) -> list[str]:
 
 def missing_patches(changes: str, patches: Path) -> list[str]:
     """Return the files ORIGIN.md calls patched whose patch is no longer in the patch folder of the skill."""
-    note = PATCH_NOTE.search(changes)
-    return [name for name in PATCHED_FILE.findall(note.group(1)) if not (patches / f'{name}.patch').is_file()] if note else []
+    notes = [match.group(1) for note in changes.split('; ') if (match := PATCH_NOTE.fullmatch(note))]
+    return [name for note in notes for name in PATCHED_FILE.findall(note) if not (patches / f'{name}.patch').is_file()]
 
 
-def wording(text: str) -> list[str]:
-    """Return the words of a Markdown text without what the pipeline itself changes in it."""
-    return WORD.findall(ADDED_FENCE_LANGUAGE.sub(r'\1', NAME_LINE.sub('', text, count=1)))
+def wording(text: str) -> str:
+    """Return every character of a Markdown text except the layout the pipeline itself changes in it."""
+    lines = []
+    for line in ADDED_FENCE_LANGUAGE.sub(r'\1', NAME_LINE.sub('', text, count=1)).splitlines():
+        line = LIST_MARKER.sub('', line.strip())
+        if TABLE_RULE.fullmatch(line):
+            continue
+        if match := HEADING.fullmatch(line):
+            line = match.group(1)
+        elif match := EMPHASIS_LINE.fullmatch(line):
+            line = match.group(2)
+        lines.append(''.join(line.split()))
+    return ''.join(lines)
+
+
+def without_patch(root: Path, skill: str, name: str, now: str) -> list[str]:
+    """Return the texts a patched file can have had before its patch; none when no known patch explains it.
+
+    The patch in the working tree may already be the one for the next refresh, so the committed one counts as well.
+    A file that does not hold its patch yet counts as it is.
+    """
+    relative = f'{adopt_skills.PATCHES_DIR}/{skill}/{name}.patch'
+    patches = [(root / relative).read_bytes()]
+    try:
+        patches.append(adopt_skills.git(root, 'show', f'HEAD:{relative}'))
+    except (adopt_skills.Refused, subprocess.SubprocessError):  # Not committed, or no repository.
+        pass
+    texts = [now]
+    for patch in patches:
+        with tempfile.TemporaryDirectory(prefix='refresh-patch-') as folder:
+            target = Path(folder) / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(now, encoding='utf-8')
+            try:
+                adopt_skills.command(['git', 'apply', '--reverse', '--whitespace=nowarn', '-'], cwd=folder, data=patch)
+            except (adopt_skills.Refused, OSError, subprocess.SubprocessError):
+                continue
+            texts.append(target.read_text(encoding='utf-8'))
+    return texts
+
+
+def missing_files(row: dict[str, str], checkout: Path, skill: Path) -> list[str]:
+    """Return the files of the recorded commit that the skill lacks although no note says they were left out."""
+    folder = PurePosixPath(row['path']).parent
+    entries, _ = adopt_skills.filter_entries(adopt_skills.tree_files(checkout, row['commit'], folder), folder)
+    omitted = ' '.join(note for note in row['changes'].split('; ') if note.startswith('omitted '))
+    names = [entry[0].as_posix() for entry in entries if not adopt_skills.is_licence_name(entry[0].name)]
+    return [name for name in names if not (skill / name).is_file()
+            and not re.search(rf'(?<![\w./-]){re.escape(name)}(?![\w/-])', omitted)]
 
 
 def upstream_bytes(checkout: Path, commit: str, path: str) -> bytes | None:
@@ -131,25 +182,32 @@ def upstream_bytes(checkout: Path, commit: str, path: str) -> bytes | None:
     return adopt_skills.git(checkout, 'show', f'{commit}:{path}', allow_fetch=True)
 
 
-def unrecorded_edits(row: dict[str, str], checkout: Path, skill: Path, patches: Path) -> list[str]:
+def unrecorded_edits(row: dict[str, str], checkout: Path, skill: Path, root: Path) -> list[str]:
     """Return the files that say something else than upstream at the recorded commit, without a patch that explains it.
 
-    Markdown is compared by its words, as the pipeline changes only its layout; every other file by its bytes.
+    Markdown is compared without its layout, as the pipeline changes only that; every other file by its bytes. A file
+    of upstream that is gone here without a note counts as edited.
     """
+    patches = root / adopt_skills.PATCHES_DIR / skill.name
     try:
         adopt_skills.git(checkout, 'cat-file', '-e', f"{row['commit']}^{{commit}}")
     except adopt_skills.Refused:  # A shallow clone lacks the older commit.
         adopt_skills.git(checkout, 'fetch', '--quiet', '--depth', '1', 'origin', row['commit'], allow_fetch=True)
     folder = row['path'].removesuffix('SKILL.md')
-    edited = []
+    edited = missing_files(row, checkout, skill)
     for path in sorted(skill.rglob('*'))[:check_skills.MAX_SKILL_ENTRIES]:
         name = path.relative_to(skill).as_posix()
-        if path.is_dir() or name == 'ORIGIN.md' or adopt_skills.is_licence_name(name) or (patches / f'{name}.patch').is_file():
+        if path.is_dir() or name == 'ORIGIN.md' or adopt_skills.is_licence_name(name):
             continue
         before, now = upstream_bytes(checkout, row['commit'], folder + name), path.read_bytes()
         if before == now:
             continue
-        if before is None or path.suffix.lower() != '.md' or wording(before.decode('utf-8')) != wording(now.decode('utf-8')):
+        if before is None or not (path.suffix.lower() == '.md' or (patches / f'{name}.patch').is_file()):
+            edited.append(name)
+            continue
+        text = now.decode('utf-8')
+        texts = without_patch(root, skill.name, name, text) if (patches / f'{name}.patch').is_file() else [text]
+        if wording(before.decode('utf-8')) not in {wording(text) for text in texts}:
             edited.append(name)
     return edited
 
@@ -158,11 +216,13 @@ class LicenceChanged(ValueError):
     """Raised when nothing upstream states the recorded licence."""
 
 
-def licence_evidence(row: dict[str, str], names: list[str], repository_text: str, declared: str) -> str:
+def licence_evidence(row: dict[str, str], names: list[str], repository_text: str, declared: str,
+                     recorded_text: str = '') -> str:
     """Choose where the licence text comes from.
 
     The text of the SPDX list stands in only for a licence the skill itself declares. Otherwise an upstream that changes
-    its licence file would keep the recorded licence here.
+    its licence file would keep the recorded licence here. For the same reason a repository that stated the recorded
+    licence in recorded_text, its licence file at the recorded commit, and states another one now needs a reader.
     """
     if match := UPSTREAM_TEXT.search(row['changes']):
         return f'upstream:{match.group(1)}'
@@ -171,6 +231,9 @@ def licence_evidence(row: dict[str, str], names: list[str], repository_text: str
     found = identify_licence_text(repository_text)
     if found and found in normalise_licence(row['licence'])[:2]:
         return 'repository'
+    before = identify_licence_text(recorded_text)
+    if before and before in normalise_licence(row['licence'])[:2]:
+        raise LicenceChanged(f"the repository licence was {before} and is now {found or 'no known licence text'}")
     if declared == row['licence']:
         return f"spdx:{row['licence']}"
     raise LicenceChanged(f"recorded {row['licence']}, upstream has {found or 'no known licence text'} and the skill declares none")
@@ -181,6 +244,13 @@ def declared_licence(text: str) -> str:
     front = check_skills.front_matter(text, require_string_licence=True)
     spdx, _, known = normalise_licence(front.get('license') or front.get('licence') or '')
     return spdx if known else ''
+
+
+def moved_source(before: str, now: str) -> str:
+    """Say which source field of the front matter names another repository than at the recorded commit, if any."""
+    old, new = (check_skills.front_matter(text) for text in (before, now))
+    return ', '.join(f'{key} was {old.get(key)} and is now {new.get(key)}' for key in SOURCE_FIELDS
+                     if old.get(key) != new.get(key))
 
 
 def same_text(old: Path, new: Path) -> bool:
@@ -198,7 +268,9 @@ def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, s
     checkout, folder = adopt_skills.checkout_for(stage.checkouts, row, pin)
     names = [entry[0].name for entry in adopt_skills.tree_files(checkout, pin, folder) if len(entry[0].parts) == 1]
     _, repository_text = adopt_skills._repository_licence_text(checkout, pin, stage.apply)
-    row['licence_evidence'] = licence_evidence(row, names, repository_text.decode('utf-8', errors='replace'), declared)
+    _, recorded_text = adopt_skills._repository_licence_text(checkout, row['commit'], False)
+    row['licence_evidence'] = licence_evidence(row, names, repository_text.decode('utf-8', errors='replace'), declared,
+                                               recorded_text.decode('utf-8', errors='replace'))
     spdx = candidate_licence_id(row['licence'], row['source'])
     if spdx is None:
         raise ValueError(f"licence {row['licence']} is not accepted from {row['source']}")
@@ -218,12 +290,12 @@ def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, s
 
 def kept_by_hand(row: dict[str, str], checkout: Path, skill: Path, root: Path) -> str:
     """Say why a refresh would lose work done by hand on this skill, or return an empty string."""
-    patches = root / 'tools/skill-patches' / skill.name
+    patches = root / adopt_skills.PATCHES_DIR / skill.name
     if edits := hand_edits(row['changes']):
         return 'hand edits: ' + '; '.join(edits)
     if gone := missing_patches(row['changes'], patches):
         return 'review patch is gone: ' + ', '.join(gone)
-    if edited := unrecorded_edits(row, checkout, skill, patches):
+    if edited := unrecorded_edits(row, checkout, skill, root):
         return 'differs from upstream at the recorded commit without a note: ' + ', '.join(edited)
     return ''
 
@@ -241,6 +313,10 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], ready: Path | Non
         if reason := kept_by_hand(row, checkout, skill, stage.root):
             return result | {'verdict': 'manual', 'reason': reason}
         text = adopt_skills.git(checkout, 'show', f"{pin}:{row['path']}", allow_fetch=True)
+        if UPSTREAM_TEXT.search(row['changes']):  # The licence text comes from the repository these fields name.
+            before = adopt_skills.git(checkout, 'show', f"{row['commit']}:{row['path']}", allow_fetch=True)
+            if moved := moved_source(before.decode('utf-8'), text.decode('utf-8')):
+                raise LicenceChanged(moved)
         declared = declared_licence(text.decode('utf-8'))
         if declared and declared != row['licence']:
             result['reason'] = f"recorded {row['licence']}, upstream declares {declared}"
@@ -318,6 +394,7 @@ def refresh(root: Path, checkouts: Path, sources: list[str], skills: list[str],
     root, checkouts = root.resolve(), checkouts.resolve()
     wanted = {source.lower() for source in sources}
     if not apply:
+        adopt_skills._reconcile_publish_journal(root, apply=False)
         return refresh_rows(root, checkouts, wanted, skills, relicense, None)
     with adopt_skills.output_lock(root / adopt_skills.APPLY_LOCK_PREFIX):
         adopt_skills._reconcile_publish_journal(root, apply=True)

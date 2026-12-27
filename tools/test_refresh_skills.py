@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
 """Tests for refresh_skills."""
+import difflib
 import os
 import shutil
 import tempfile
@@ -106,6 +107,42 @@ class OriginTests(unittest.TestCase):
         after = '---\nname: a-owner\n---\n\n- Read it\n\n```text\nx one\n```\n'
         self.assertEqual(refresh_skills.wording(before), refresh_skills.wording(after))
         self.assertNotEqual(refresh_skills.wording(before), refresh_skills.wording(after.replace('Read', 'Skip')))
+
+    def test_wording_keeps_numbers_and_operators(self):
+        """A changed mode, address, limit, operator or flag is not layout."""
+        pairs = (('chmod 777 x', 'chmod 600 x'), ('0.0.0.0/0', '127.0.0.1/32'), ('--max-time 60', '--max-time 10'),
+                 ('a != b', 'a == b'), ('rm -r x', 'rm -f x'), ('A_KEY', 'AKEY'))
+        for before, after in pairs:
+            with self.subTest(before=before):
+                self.assertNotEqual(refresh_skills.wording(f'Run `{before}`.\n'), refresh_skills.wording(f'Run `{after}`.\n'))
+
+    def test_wording_ignores_gate_layout(self):
+        """List numbers, table rules and an emphasis line made a heading are layout."""
+        before = '**Setup**\n1. a\n1. b\n\n|x|y|\n|--|:-:|\n|1|2|\n'
+        after = '### Setup\n\n1. a\n2. b\n\n| x | y |\n| --- | :---: |\n| 1 | 2 |\n'
+        self.assertEqual(refresh_skills.wording(before), refresh_skills.wording(after))
+
+    def test_only_the_patch_note_names_patches(self):
+        """Files another note lists in brackets are not taken for patched ones."""
+        note = 'applied review patches (SKILL.md (t1)); omitted files refused by markdown gate (extra.md (MD013))'
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'SKILL.md.patch').touch()
+            self.assertEqual(refresh_skills.missing_patches(note, Path(folder)), [])
+
+    def test_a_repository_that_left_the_recorded_licence_needs_a_reader(self):
+        """The declaration of the skill does not cover a repository that changed its licence."""
+        row = {'licence': 'MIT', 'changes': ''}
+        apache = (fixtures.REPO / 'LICENSES/Apache-2.0.txt').read_text(encoding='utf-8')
+        for now in (apache, 'All rights reserved.\n', ''):
+            with self.subTest(now=now[:20]), self.assertRaises(refresh_skills.LicenceChanged):
+                refresh_skills.licence_evidence(row, [], now, 'MIT', fixtures.LICENCE)
+        self.assertEqual(refresh_skills.licence_evidence(row, [], apache, 'MIT', apache), 'spdx:MIT')
+
+    def test_a_moved_source_is_named(self):
+        """Another source repository in the front matter is returned; the same one is not."""
+        text = '---\nname: a\ndescription: Use when testing.\nsource_repo: o/a\n---\n'
+        self.assertEqual(refresh_skills.moved_source(text, text), '')
+        self.assertIn('o/b', refresh_skills.moved_source(text, text.replace('o/a', 'o/b')))
 
     def test_a_missing_patch_is_named(self):
         """A patched file without its patch is returned; one with its patch is not."""
@@ -233,8 +270,8 @@ class RefreshTests(unittest.TestCase):
         self.assertGreater(stopped, 4)
         self.assertEqual(check_skills.check(self.root), 0)
 
-    def test_next_apply_recovers_after_a_hard_kill(self):
-        """A process killed while the new skills move in leaves a journal the next run rolls back."""
+    def kill_at_second_skill(self):
+        """Refresh in a process that ends without cleanup while the new skills move in."""
         real = os.replace
 
         def killing(source, target):
@@ -250,8 +287,74 @@ class RefreshTests(unittest.TestCase):
             os._exit(0)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
         self.assertFalse((self.root / 'skills/two').exists())
+
+    def test_next_apply_recovers_after_a_hard_kill(self):
+        """A process killed while the new skills move in leaves a journal the next run rolls back."""
+        self.kill_at_second_skill()
         adopt_skills._reconcile_publish_journal(self.root, apply=True)
         self.assertEqual(self.changed() - {'.adopt-skills.lock'}, set())
+
+    def kill_at(self, function):
+        """Refresh in a process that ends without cleanup when it calls the named function of the pipeline."""
+        pid = os.fork()
+        if pid == 0:
+            with patch.object(adopt_skills, function, lambda *_, **__: os._exit(9)):
+                self.refresh()
+            os._exit(0)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+
+    def test_next_apply_recovers_from_a_kill_before_the_journal(self):
+        """Skills moved aside before the journal existed come back; a preview says so instead of reading half a tree."""
+        self.kill_at('_write_publish_journal')
+        self.assertFalse((self.root / 'skills/one').exists())
+        with self.assertRaisesRegex(ValueError, 'interrupted refresh pending'):
+            self.refresh(apply=False)
+        adopt_skills._reconcile_publish_journal(self.root, apply=True)
+        self.assertEqual(self.changed() - {'.adopt-skills.lock'}, set())
+
+    def test_a_recovery_that_stops_can_run_again(self):
+        """A recovery that fails half way does not delete a skill it had already put back."""
+        self.kill_at_second_skill()
+        real, moves = os.replace, []
+
+        def failing(source, target):
+            """Fail at the second skill that returns."""
+            if Path(source).parent.name == adopt_skills.REPLACED_DIR:
+                moves.append(source)
+                if len(moves) == 2:
+                    raise OSError('disk full')
+            real(source, target)
+
+        with patch.object(os, 'replace', failing), self.assertRaisesRegex(OSError, 'disk full'):
+            adopt_skills._reconcile_publish_journal(self.root, apply=True)
+        with self.assertRaisesRegex(ValueError, 'interrupted publication pending'):
+            self.refresh(apply=False)
+        adopt_skills._reconcile_publish_journal(self.root, apply=True)
+        self.assertEqual(self.changed() - {'.adopt-skills.lock'}, set())
+
+    def test_a_deleted_file_is_an_edit(self):
+        """A file of upstream removed by hand stops the refresh; one a note calls omitted does not."""
+        checkout, skill = self.checkout, self.root / 'skills/one'
+        self.upstream({'pack/one/run.sh': 'true\n'})
+        row = refresh_skills.origin_row(skill)
+        row['commit'] = adopt_skills.git(checkout, 'rev-parse', 'HEAD').decode().strip()
+        self.assertEqual(refresh_skills.missing_files(row, checkout, skill), ['run.sh'])
+        row['changes'] = 'omitted files refused by HISS gate (run.sh (HISS-07))'
+        self.assertEqual(refresh_skills.missing_files(row, checkout, skill), [])
+
+    def test_an_edit_beside_a_patch_is_kept(self):
+        """A patched file counts as unchanged only as far as its patch goes."""
+        markdown = self.root / 'skills/one/SKILL.md'
+        text = markdown.read_text(encoding='utf-8')
+        folder = self.root / adopt_skills.PATCHES_DIR / 'one'
+        folder.mkdir(parents=True)
+        new = text.replace('Use when testing', 'Use when checking')
+        lines = difflib.unified_diff(text.splitlines(True), new.splitlines(True), 'a/SKILL.md', 'b/SKILL.md')
+        (folder / 'SKILL.md.patch').write_text('# threads: t1\n' + ''.join(lines), encoding='utf-8')
+        for now, verdict in ((new, 'refreshed'), (text, 'refreshed'), (new + '\nOurs.\n', 'manual')):
+            with self.subTest(verdict=verdict):
+                markdown.write_text(now, encoding='utf-8')
+                self.assertEqual(self.verdicts(apply=False)['one'], verdict)
 
     def test_an_edit_without_a_note_is_kept(self):
         """A word changed by hand, or a file added by hand, stops the refresh of that skill only."""
