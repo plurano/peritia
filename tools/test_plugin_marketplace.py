@@ -48,6 +48,15 @@ class PluginMarketplaceTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("differs from install-set.txt", errors)
 
+    def test_line_endings_are_written_and_checked_exactly(self):
+        """The file has plain line feeds on every platform, and other endings fail the check."""
+        self.run_tool("write")
+        path = self.root / plugin_marketplace.MARKETPLACE
+        written = path.read_bytes()
+        self.assertNotIn(b"\r", written)
+        path.write_bytes(written.replace(b"\n", b"\r\n"))
+        self.assertEqual(self.run_tool("check")[0], 1)
+
     def test_check_refuses_a_missing_file(self):
         """No file at all fails the check."""
         self.assertEqual(self.run_tool("check")[0], 1)

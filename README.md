@@ -18,7 +18,7 @@ request, plan a change or write a postmortem.
 Use it if you work with an agent such as Antigravity, Claude Code, Codex,
 Gemini CLI or opencode and find yourself explaining the same method again and
 again. You install the skills once; your agent loads one when a task calls for
-it. Each skill says who wrote it, where it came from and under which licence.
+it. Each skill says where it came from and under which licence you may use it.
 
 It is early but usable: the current release installs 18 skills. The library in
 this repository holds more than 250, and you can copy any of them as a folder.
@@ -57,8 +57,9 @@ task from this table:
 | Prove that work is done | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) |
 | Write a postmortem | [`postmortem-writing`](skills/postmortem-writing/SKILL.md) |
 
-If you only use Claude Code, you can install the same set as a plugin instead,
-without cloning the repository. Type this in a session:
+If you only use Claude Code, version 2.1.275 or later, you can install a plugin
+instead, without cloning the repository. It follows the `main` branch, so it can
+hold a skill that is not in the release yet. Type this in a session:
 
 ```text
 /plugin install peritia --marketplace plurano/peritia

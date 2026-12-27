@@ -1,6 +1,9 @@
 ---
 name: front-page
-description: "Writes or repairs the first screen of a README, project site or product page so a stranger knows what it is, who it is for and what to do first. Use when asked to write, rewrite or review a README, landing page or project description."
+description: "Writes or repairs the first screen of a README, project site or product page so a stranger knows what it is, who it is for and what to do first. Use when asked to write, rewrite or review a README, landing page, project site or product page, not for one-line package metadata."
+license: EUPL-1.2
+metadata:
+  author: Lusoris
 ---
 
 # Front page

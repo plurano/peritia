@@ -34,23 +34,28 @@ gained `front-page`, which the next release will hold.
 
 ## Install as a Claude Code plugin
 
-Claude Code can install the same set by itself, without a clone and without
-Python. In a session, on version 2.1.275 or later:
+Claude Code can install the [install set](skills/index.md) by itself, without a
+clone and without Python. In a session, on version 2.1.275 or later:
 
 ```text
 /plugin install peritia --marketplace plurano/peritia
 ```
 
-The same command works in a shell as `claude plugin install`. Claude Code then
-lists each skill with the prefix `peritia:`. The plugin follows the main branch,
-so it can be ahead of the latest release. Use either the plugin or the installer
-for Claude Code, not both, or every skill is loaded twice.
+In a shell, on version 2.1.292 or later:
+
+```bash
+claude plugin install peritia --marketplace plurano/peritia
+```
+
+Claude Code then lists each skill with the prefix `peritia:`. The plugin follows
+the main branch, so it can be ahead of the latest release. Use either the plugin
+or the installer for Claude Code, not both, or the shared skills load twice.
 
 To see the skills and what they cost in tokens, or to remove them:
 
 ```bash
-claude plugin details peritia
-claude plugin uninstall peritia
+claude plugin details peritia@peritia
+claude plugin uninstall peritia@peritia
 ```
 
 ## Supported clients

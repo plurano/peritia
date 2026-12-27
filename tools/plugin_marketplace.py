@@ -50,13 +50,13 @@ def main(argv: list[str]) -> int:
         wanted = render(root)
         if argv[0] == "write":
             path.parent.mkdir(exist_ok=True)
-            path.write_text(wanted, encoding="utf-8")
+            path.write_bytes(wanted.encode("utf-8"))
             return 0
-        found = path.read_text(encoding="utf-8")
+        found = path.read_bytes()
     except (OSError, ValueError) as exc:
         print(f"plugin marketplace: {exc}", file=sys.stderr)
         return 1
-    if found != wanted:
+    if found != wanted.encode("utf-8"):
         print(f"{MARKETPLACE} differs from install-set.txt; run: python3 tools/plugin_marketplace.py write",
               file=sys.stderr)
         return 1
