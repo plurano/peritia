@@ -20,6 +20,8 @@ _GNU_SPDX_VARIANTS = {
     for base in GNU_WEAK_LICENCES | STRONG_LICENCES for suffix in ("only", "or-later")
 } | {base.upper(): (f"{base}-only", base) for base in GNU_WEAK_LICENCES}
 
+SPDX_IDS = frozenset(SPDX_TABLE) | {name for name, _ in _GNU_SPDX_VARIANTS.values()}
+
 LICENSE_FILENAMES = (
     "LICENSE", "LICENCE", "COPYING",
     "LICENSE.md", "LICENSE.txt", "LICENCE.md", "LICENCE.txt", "COPYING.txt",

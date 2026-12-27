@@ -396,8 +396,9 @@ def _repository_licence_text(checkout, pin, apply) -> tuple[str, bytes]:
         return (licence.name, licence.read_bytes()) if licence else ('LICENSE', b'')
 
 
-def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) -> tuple[str, bytes, str]:
+def _selected_licence_text(row, checkout, pin, skill, inputs: StageInputs) -> tuple[str, bytes, str]:
     """Get the selected basename, original bytes and optional evidence note."""
+    evidence = row['licence_evidence']
     if evidence == 'folder':
         licence = find_folder_licence_file(skill)
         if licence is not None:
@@ -410,7 +411,9 @@ def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) 
         return 'LICENSE', data, note
     elif evidence.startswith('spdx:'):
         # Upstream only names the licence, or ships a summary of it; the full text comes from the SPDX list.
-        spdx = evidence.removeprefix('spdx:')
+        spdx = candidate_licence_id(row['licence'], row['source'])
+        if spdx is None or evidence != f'spdx:{spdx}':
+            raise Refused('licence-text-missing')
         data = (_stage_licence_template(inputs, spdx) / f'{spdx}.txt').read_bytes()
         return 'LICENSE', data, f'licence text {spdx} from the SPDX licence list, as upstream ships no full text for this skill'
     return 'LICENSE', b'', ''
@@ -419,7 +422,7 @@ def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) 
 def licence_text(row, checkout, pin, skill, inputs: StageInputs):
     """Copy the licence text from the pinned source to the staged skill."""
     try:
-        name, data, note = _selected_licence_text(row['licence_evidence'], checkout, pin, skill, inputs)
+        name, data, note = _selected_licence_text(row, checkout, pin, skill, inputs)
         if not data.strip() or len(data) > MAX_BYTES:
             raise Refused('licence-text-missing')
         data.decode('utf-8')
@@ -454,7 +457,7 @@ def choose_name(row, occupied):
 
 def attribution_credit(skill, row, folder, pin):
     """Return the author and source lines an attribution licence asks for and the notice of its code examples."""
-    if row['licence'] not in ATTRIBUTION_LICENCES:
+    if candidate_licence_id(row['licence'], row['source']) not in ATTRIBUTION_LICENCES:
         return '', ''
     author = ' '.join(str(check_skills.front_matter((skill / 'SKILL.md').read_text(encoding='utf-8')).get('author') or '').split())
     if not author:
@@ -970,6 +973,7 @@ def _check_staged_skill(skill: Path, template_dir: Path, licence_scan: check_ski
 
 def stage_one(row, pin, staging, inputs: StageInputs, spdx: str):
     """Stage one skill and locate its canonical SPDX template."""
+    row = row | {'licence': spdx}
     checkout, folder = checkout_for(inputs.checkouts, row, pin)
     name = choose_name(row, inputs.occupied)
     if inputs.apply:
@@ -2049,8 +2053,14 @@ def _moved_aside(root: Path, staging: Path) -> list[tuple[Path, Path]]:
     replaced = staging / REPLACED_DIR
     if staging.is_symlink() or replaced.is_symlink() or not replaced.is_dir():
         return []
-    pairs = [(kept, root / SKILLS_DIR / kept.name) for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]]
-    return [(kept, target) for kept, target in pairs if not (target.exists() or target.is_symlink())]
+    pairs = []
+    for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]:
+        if kept.is_symlink() or not kept.is_dir() or not NAME.fullmatch(kept.name):
+            raise ValueError(f'{kept}: invalid replacement directory or symlink')
+        target = _journal_rel_path(root, f'{SKILLS_DIR}/{kept.name}', root / JOURNAL_NAME)
+        if not target.exists():
+            pairs.append((kept, target))
+    return pairs
 
 
 def _put_back_replaced(root: Path, staging: Path) -> None:
@@ -2073,6 +2083,7 @@ def _recover_without_journal(root: Path, *, apply: bool) -> None:
 
 def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
     """Roll back an interrupted publication on --apply, or refuse preview when a journal exists."""
+    _check_output_symlinks(root)
     journal_path = root / JOURNAL_NAME
     if not journal_path.exists() and not journal_path.is_symlink():
         _recover_without_journal(root, apply=apply)

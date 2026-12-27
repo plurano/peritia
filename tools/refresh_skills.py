@@ -29,9 +29,9 @@ from typing import Any
 
 import adopt_skills
 import check_skills
-from candidates import identify_licence_text
+from candidates import AGGREGATOR_UPSTREAM_KEYS, identify_licence_text
 from licence_policy import (
-    SPDX_LOOKUP,
+    SPDX_IDS,
     candidate_licence_id,
     find_folder_licence_file,
     normalise_licence,
@@ -63,7 +63,7 @@ LIST_MARKER = re.compile(r'^(?:[-*+]|\d+[.)])[ \t]+')
 TABLE_RULE = re.compile(r'[|:\- \t]+')
 HEADING = re.compile(r'#+[ \t]*(.*?)[ \t]*#*')
 EMPHASIS_LINE = re.compile(r'(\*\*|__|\*|_)(.+?):?\1:?')
-SOURCE_FIELDS = ('source_repo', 'license_source', 'source')
+SOURCE_FIELDS = (*AGGREGATOR_UPSTREAM_KEYS, 'source_type')
 ADDED_FENCE_LANGUAGE = re.compile(r'^([ \t>]*(?:[-*+] |\d+[.)] )?[ \t]*(?:`{3,}|~{3,}))[ \t]*text[ \t]*$', re.MULTILINE)
 NAME_LINE = re.compile(r'^name:.*$', re.MULTILINE)
 
@@ -140,7 +140,7 @@ def wording(text: str) -> str:
     return ''.join(lines)
 
 
-def without_patch(root: Path, skill: str, name: str, now: str) -> list[str]:
+def without_patch(root: Path, skill: str, name: str, now: bytes) -> list[bytes]:
     """Return the texts a patched file can have had before its patch; none when no known patch explains it.
 
     The patch in the working tree may already be the one for the next refresh, so the committed one counts as well.
@@ -157,12 +157,12 @@ def without_patch(root: Path, skill: str, name: str, now: str) -> list[str]:
         with tempfile.TemporaryDirectory(prefix='refresh-patch-') as folder:
             target = Path(folder) / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(now, encoding='utf-8')
+            target.write_bytes(now)
             try:
                 adopt_skills.command(['git', 'apply', '--reverse', '--whitespace=nowarn', '-'], cwd=folder, data=patch)
             except (adopt_skills.Refused, OSError, subprocess.SubprocessError):
                 continue
-            texts.append(target.read_text(encoding='utf-8'))
+            texts.append(target.read_bytes())
     return texts
 
 
@@ -203,13 +203,16 @@ def unrecorded_edits(row: dict[str, str], checkout: Path, skill: Path, root: Pat
         before, now = upstream_bytes(checkout, row['commit'], folder + name), path.read_bytes()
         if before == now:
             continue
-        if before is None or not (path.suffix.lower() == '.md' or (patches / f'{name}.patch').is_file()):
-            edited.append(name)
+        texts = without_patch(root, skill.name, name, now) if (patches / f'{name}.patch').is_file() else [now]
+        if before in texts:
             continue
-        text = now.decode('utf-8')
-        texts = without_patch(root, skill.name, name, text) if (patches / f'{name}.patch').is_file() else [text]
-        if wording(before.decode('utf-8')) not in {wording(text) for text in texts}:
-            edited.append(name)
+        if before is not None and path.suffix.lower() in adopt_skills.MARKDOWN_EXTENSIONS:
+            try:
+                if wording(before.decode('utf-8')) in {wording(text.decode('utf-8')) for text in texts}:
+                    continue
+            except UnicodeDecodeError:
+                pass  # Undecodable content is an edit, never a formatting change.
+        edited.append(name)
     return edited
 
 
@@ -279,7 +282,9 @@ def stage_refresh(row: dict[str, str], pin: str, staging: Path, present: Path, s
     # The Markdown gate reads LICENSE.md as a document; a licence text must stay as it is, so it ships as LICENSE.
     licence = find_folder_licence_file(skill)
     if licence is not None and licence.name == 'LICENSE.md' and row['licence_evidence'] == 'repository':
-        licence.rename(skill / 'LICENSE')
+        meta = check_skills.front_matter((skill / 'SKILL.md').read_text(encoding='utf-8'))
+        if not any(check_skills.licence_pointer_name(meta.get(key) or '') == licence.name for key in ('license', 'licence')):
+            licence.rename(skill / 'LICENSE')
     adopt_skills._check_staged_skill(skill, templates, stage.licence_scan)
     changed = not same_text(present, skill)
     if changed:  # An unchanged text passed these gates when it was adopted, and make verify-all reads it again.
@@ -314,10 +319,9 @@ def refresh_one(skill: Path, stage, relicense: frozenset[str], ready: Path | Non
         if reason := kept_by_hand(row, checkout, skill, stage.root):
             return result | {'verdict': 'manual', 'reason': reason}
         text = adopt_skills.git(checkout, 'show', f"{pin}:{row['path']}", allow_fetch=True)
-        if UPSTREAM_TEXT.search(row['changes']):  # The licence text comes from the repository these fields name.
-            before = adopt_skills.git(checkout, 'show', f"{row['commit']}:{row['path']}", allow_fetch=True)
-            if moved := moved_source(before.decode('utf-8'), text.decode('utf-8')):
-                raise LicenceChanged(moved)
+        before = adopt_skills.git(checkout, 'show', f"{row['commit']}:{row['path']}", allow_fetch=True)
+        if moved := moved_source(before.decode('utf-8'), text.decode('utf-8')):
+            raise LicenceChanged(moved)
         declared = declared_licence(text.decode('utf-8'))
         if declared and declared != row['licence']:
             result['reason'] = f"recorded {row['licence']}, upstream declares {declared}"
@@ -435,7 +439,7 @@ def main(argv=None) -> int:
     parser.add_argument('--root', type=Path, default=Path('.'))
     parser.add_argument('--source', action='append', required=True, help='upstream owner/repository, repeatable')
     parser.add_argument('--skill', action='append', default=[], help='refresh only this skill of the sources, repeatable')
-    parser.add_argument('--relicense', action='append', default=[], choices=sorted(SPDX_LOOKUP.values()),
+    parser.add_argument('--relicense', action='append', default=[], choices=sorted(SPDX_IDS),
                         help='accept this licence where upstream now declares it, repeatable')
     parser.add_argument('--apply', action='store_true', help='replace the skills that pass every check')
     args = parser.parse_args(argv)

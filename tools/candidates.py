@@ -435,7 +435,17 @@ def resolve_licence(
         detail = " ".join(str(exc).split())
         return LicenceResolution("unreadable", "frontmatter", verdict="refused",
                                  reason=f"front matter unreadable: {detail}")
-    if census_row.source in aggregators:
+    aggregator = census_row.source in aggregators
+    # A reviewed attribution source can licence the skill text separately from its repository.
+    # An external contribution must still be traced to its own upstream.
+    declared, _, _ = normalise_licence(meta.get("license") or meta.get("licence") or "")
+    if declared in licence_policy.ATTRIBUTION_LICENCES and (
+        not aggregator or str(meta.get("source_type", "")).strip().lower() == "self"
+    ):
+        if local := find_folder_licence_file(folder):
+            return _folder_licence_resolution(local)
+        return LicenceResolution(declared, f"spdx:{declared}")
+    if aggregator:
         return _resolve_aggregator_licence(census_row, meta, tracer)
     return _resolve_non_aggregator_licence(census_row, meta, folder)
 

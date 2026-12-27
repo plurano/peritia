@@ -2,7 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
 """Tests for refresh_skills."""
+import contextlib
 import difflib
+import io
 import os
 import shutil
 import tempfile
@@ -11,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import adopt_skills
+import candidates
 import check_skills
 import refresh_skills
 import test_adopt_skills as fixtures
@@ -143,6 +146,13 @@ class OriginTests(unittest.TestCase):
         text = '---\nname: a\ndescription: Use when testing.\nsource_repo: o/a\n---\n'
         self.assertEqual(refresh_skills.moved_source(text, text), '')
         self.assertIn('o/b', refresh_skills.moved_source(text, text.replace('o/a', 'o/b')))
+
+    def test_explicit_weak_licence_id_is_accepted(self):
+        """The command accepts the exact GNU SPDX id returned by the parser."""
+        name = 'LGPL-3.0-only'
+        with patch.object(refresh_skills, 'refresh', return_value=[]) as refresh, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(refresh_skills.main(['--checkouts', '.', '--source', 'owner/repo', '--relicense', name]), 0)
+            self.assertEqual(refresh.call_args.args[4], frozenset({name}))
 
     def test_a_missing_patch_is_named(self):
         """A patched file without its patch is returned; one with its patch is not."""
@@ -343,6 +353,63 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(refresh_skills.missing_files(row, checkout, skill), ['run.sh'])
         row['changes'] = 'omitted files refused by HISS gate (run.sh (HISS-07))'
         self.assertEqual(refresh_skills.missing_files(row, checkout, skill), [])
+
+    def test_source_change_needs_a_reader_even_without_an_upstream_note(self):
+        """Reject a new external source before reusing a repository licence."""
+        before = fixtures.MD.format(name='one')
+        for key in (*candidates.AGGREGATOR_UPSTREAM_KEYS, 'source_type'):
+            with self.subTest(key=key):
+                text = before.replace('---\n\n', f'{key}: other/project\n---\n\n')
+                self.assertIn(key, refresh_skills.moved_source(before, text))
+        self.upstream({'pack/one/SKILL.md': before.replace('---\n\n', 'source_type: third-party\n---\n\n')})
+        self.assertEqual(self.verdicts(apply=False)['one'], 'licence')
+
+    def test_keep_the_licence_named_in_the_skill(self):
+        """Do not rename the file a complete front matter pointer names."""
+        (self.checkout / 'LICENSE').rename(self.checkout / 'LICENSE.md')
+        text = fixtures.MD.format(name='one').replace('---\n\n', 'license: See LICENSE.md\n---\n\n')
+        self.upstream({'pack/one/SKILL.md': text})
+        result = self.refresh()['one']
+        self.assertEqual(result['verdict'], 'refreshed', result)
+        self.assertTrue((self.root / 'skills/one/LICENSE.md').is_file())
+
+    def test_only_the_recorded_code_patch_is_explained(self):
+        """Unlike Markdown formatting, indentation and line endings in code are significant."""
+        before = 'if ready:\n    run()\n    finish()\n'
+        after = before.replace('ready', 'safe')
+        self.upstream({'pack/one/run.py': before})
+        skill = self.root / 'skills/one'
+        row = refresh_skills.origin_row(skill)
+        row['commit'] = adopt_skills.git(self.checkout, 'rev-parse', 'HEAD').decode().strip()
+        folder = self.root / adopt_skills.PATCHES_DIR / 'one'
+        folder.mkdir(parents=True)
+        lines = difflib.unified_diff(before.splitlines(True), after.splitlines(True), 'a/run.py', 'b/run.py', n=1)
+        (folder / 'run.py.patch').write_text('# threads: t1\n' + ''.join(lines), encoding='utf-8')
+        for data, changed in ((after.encode(), False), (after.replace('    finish', 'finish').encode(), True),
+                              (b'\xff', True)):
+            with self.subTest(data=data):
+                (skill / 'run.py').write_bytes(data)
+                edited = refresh_skills.unrecorded_edits(row, self.checkout, skill, self.root)
+                self.assertEqual('run.py' in edited, changed)
+
+    def test_recovery_refuses_unsafe_replacements(self):
+        """Check interrupted replacement paths before restoring even one skill."""
+        staging = self.root / '.adopt-publish-test'
+        replaced = staging / adopt_skills.REPLACED_DIR
+        replaced.mkdir(parents=True)
+        (replaced / 'link').symlink_to(self.root / 'skills/one')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            adopt_skills._moved_aside(self.root, staging)
+        (replaced / 'link').unlink()
+        (replaced / 'bad.name').mkdir()
+        with self.assertRaisesRegex(ValueError, 'invalid'):
+            adopt_skills._moved_aside(self.root, staging)
+        (replaced / 'bad.name').rmdir()
+        sandbox = self.root / 'sandbox'
+        sandbox.mkdir()
+        (sandbox / 'skills').symlink_to(self.root / 'skills')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            adopt_skills._reconcile_publish_journal(sandbox, apply=False)
 
     def test_an_edit_beside_a_patch_is_kept(self):
         """A patched file counts as unchanged only as far as its patch goes."""
