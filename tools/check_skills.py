@@ -215,6 +215,14 @@ def _load_yaml(text: str, loader: type[yaml.SafeLoader], *, error_prefix: str = 
         raise _YamlReadError(message) from exc
 
 
+def read_mapping(path: Path) -> dict:
+    """Read one configuration map with the same duplicate-key checks as skill metadata."""
+    data = _load_yaml(path.read_text(encoding="utf-8"), _UniqueKeyLoader)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected a mapping")
+    return data
+
+
 @dataclass(frozen=True)
 class _LicenceException:
     """Identify the reviewed bytes and expiry for one skill licence."""

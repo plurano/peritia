@@ -11,13 +11,13 @@
 site_name: Peritia
 site_url: https://plurano.github.io/peritia/
 site_description: >-
-  A library of expert skills for coding agents, each adapted from a named
-  upstream with its pinned commit, licence and credit.
+  Find skills for debugging, reviews, planning and documentation. Each adapted
+  skill names its upstream source, pinned commit and licence.
 site_author: Lusoris
 repo_url: https://github.com/plurano/peritia
 repo_name: plurano/peritia
 edit_uri: blob/main/docs/
-copyright: Copyright &copy; 2026 Lusoris, EUPL-1.2; each skill keeps its upstream licence
+copyright: Copyright &copy; 2026 Lusoris, EUPL-1.2; imported skills keep their upstream licences
 
 docs_dir: docs
 site_dir: site
@@ -29,6 +29,7 @@ exclude_docs: |
 hooks:
   - tools/figures/mkdocs_hook.py
   - tools/site_hook.py
+  - tools/figure_palette_hook.py
 
 validation:
   omitted_files: warn

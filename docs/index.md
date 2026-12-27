@@ -97,11 +97,25 @@ or ask on [Discord](https://discord.gg/xrNmh56vb7).
 skill-path
 ```
 
+<div class="vx-pair" markdown>
+
+<div markdown>
+
+## What an adopted skill keeps
+
 An adopted skill keeps its upstream text, licence and credit; its `ORIGIN.md`
 lists what this library changed. The
 [adoption pipeline](reference/adoption-pipeline.md) describes each check.
+
+</div>
+
+<div markdown>
 
 ## The name
 
 *Peritia* is Latin for expertise: practical skill that comes from experience
 (from *peritus*, experienced). It is pronounced PEH-ree-tee-ah.
+
+</div>
+
+</div>

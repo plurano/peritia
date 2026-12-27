@@ -30,7 +30,34 @@ later, and no Python packages.
 4. Start a new session in your client. [Use a skill](guide/use-a-skill.md)
    shows how to try one.
 
-Release v0.1.0 holds the 18 skills of the [install set](skills/index.md).
+Release v0.1.0 holds 18 skills. The [install set](skills/index.md) has since
+gained `front-page`, which the next release will hold.
+
+## Install as a Claude Code plugin
+
+Claude Code can install the [install set](skills/index.md) by itself, without a
+clone and without Python. In a session, on version 2.1.275 or later:
+
+```text
+/plugin install peritia --marketplace plurano/peritia
+```
+
+In a shell, on version 2.1.292 or later:
+
+```bash
+claude plugin install peritia --marketplace plurano/peritia
+```
+
+Claude Code then lists each skill with the prefix `peritia:`. The plugin follows
+the main branch, so it can be ahead of the latest release. Use either the plugin
+or the installer for Claude Code, not both, or the shared skills load twice.
+
+To see the skills and what they cost in tokens, or to remove them:
+
+```bash
+claude plugin details peritia@peritia
+claude plugin uninstall peritia@peritia
+```
 
 ## Supported clients
 
@@ -61,9 +88,18 @@ mkdir -p .claude/skills
 cp -r ../peritia/skills/security-bounty-hunter .claude/skills/
 ```
 
-Copy the whole folder: the licence file and `ORIGIN.md` belong to the skill.
+Copy the whole folder to keep `ORIGIN.md` and any upstream licence file.
+For skills written here, see [Skill folder and licences](reference/skill-folder.md).
 
 ## Update or remove
+
+For a plugin installation, refresh the marketplace and the plugin, then
+restart Claude Code to load the change.
+
+```bash
+claude plugin marketplace update peritia
+claude plugin update peritia@peritia
+```
 
 The installer keeps one copy of the skills, which the links point to. Removing
 an install deletes that copy, with every change you made in it. Check it first,

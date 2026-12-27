@@ -18,11 +18,10 @@ request, plan a change or write a postmortem.
 Use it if you work with an agent such as Antigravity, Claude Code, Codex,
 Gemini CLI or opencode and find yourself explaining the same method again and
 again. You install the skills once; your agent loads one when a task calls for
-it. You can also see where each skill came from, because its author, version and
-licence stay with it.
+it. Each skill says where it came from and under which licence you may use it.
 
-It works today and is still early: 18 skills are released, and more than 250 are
-in the repository.
+It is early but usable: the current release installs 18 skills. The library in
+this repository holds more than 250, and you can copy any of them as a folder.
 
 ## Get started
 
@@ -35,11 +34,12 @@ cd peritia
 python3 tools/install_user_skills.py plan --tag v0.1.0
 ```
 
-You see one line for each coding client. For a client on your machine it names
-the number of skills it would get and their folder; a client that is not
-installed is skipped. Nothing is written yet.
+This only prints what would happen: for each coding client on your machine, how
+many skills it would get and in which folder. A client that is not installed is
+skipped.
 
-Then install for every coding client found on your machine, and check the result:
+Then install them and check the result. If you already have a skill of the same
+name, the installer keeps yours and skips its own:
 
 ```bash
 python3 tools/install_user_skills.py install --tag v0.1.0 --apply
@@ -58,20 +58,30 @@ task from this table:
 | Prove that work is done | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) |
 | Write a postmortem | [`postmortem-writing`](skills/postmortem-writing/SKILL.md) |
 
+If you only use Claude Code, version 2.1.275 or later, you can install a plugin
+instead, without cloning the repository. It follows the `main` branch, so it can
+hold a skill that is not in the release yet. Type this in a session:
+
+```text
+/plugin install peritia --marketplace plurano/peritia
+```
+
 [Install](docs/install.md) covers the folders it uses, a single skill for one
 project, updates and removal.
 
 ## Why these skills
 
 Skills are easy to find and hard to trust: copies lose their author, their
-licence and the version they came from. Every skill taken in here keeps all
-three.
+licence and the version they came from. Peritia keeps all three for each
+skill it imports.
 
-- **Known origin.** A file named `ORIGIN.md` gives the original repository, the
-  exact version and what this library changed.
-- **Checked licence.** The licence text ships in the skill's folder, and the
-  repository's checks compare it with the declared licence.
-- **A small default.** The installer adds 18 skills, not the whole library,
+- **Imported skills.** `ORIGIN.md` names the source, pinned commit and changes.
+  The checks compare the licence file in each folder with the declared licence.
+- **Skills written here.** [front-page](skills/front-page/SKILL.md) records
+  `upstream: own`. Its [EUPL licence](LICENSES/EUPL-1.2.txt) covers the whole folder,
+  as [recorded in REUSE.toml](REUSE.toml) and
+  explained in [Skill folder and licences](docs/reference/skill-folder.md).
+- **A small default.** You get fewer than 20 skills, not the whole library,
   because every installed skill takes up space in your agent's working memory.
 
 ## How a skill reaches your agent
@@ -128,9 +138,9 @@ Ask on [Discord](https://discord.gg/xrNmh56vb7) or
 
 ## Status and roadmap
 
-Peritia is in use and still early. Release v0.1.0 holds the 18 skills of the
-install set. The `main` branch holds more than 250; those are not in a release
-yet, so copy them from `main`. No measurement published here shows how much a
+Peritia is in use and still early. Release v0.1.0 holds 18 skills. The `main`
+branch holds more than 250; the others are not in a release yet, so copy them
+from `main`. No measurement published here shows how much a
 skill improves an agent's results.
 
 The next release is 0.2.0, without a date. Its

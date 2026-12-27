@@ -70,6 +70,13 @@ jobs:
       - name: Install the pinned documentation dependencies
         run: python -m pip install --disable-pip-version-check --require-hashes -r requirements/docs.txt
 
+      # This required job runs on every candidate tree, including merge groups.
+      # The installer matrix only runs for changes to the installer.
+      - name: Check the published plugin against the install set
+        run: |
+          make tools PYTHON=python
+          .venv/bin/python -B tools/test_plugin_marketplace.py
+
       - name: Build the site in strict mode
         run: python -m mkdocs build --strict
 

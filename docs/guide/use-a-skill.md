@@ -37,8 +37,10 @@ you rely on it. Each entry in the [library](../skills/library.md) links to its
 folder:
 
 - `SKILL.md` holds the instructions.
-- `ORIGIN.md` names the upstream, the pinned commit and every change made here.
-- The licence file holds the upstream terms.
+- An imported skill has an `ORIGIN.md` naming the upstream, pinned commit
+  and local changes. Its licence file holds the upstream terms.
+- A skill written here records `upstream: own`. See
+  [Skill folder and licences](../reference/skill-folder.md) for its terms.
 
 ## If a skill does not load
 

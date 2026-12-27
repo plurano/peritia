@@ -22,7 +22,8 @@ licence: MIT
 changes: dropped two executable scripts; Markdown formatting normalised
 ```
 
-A skill written in this repository says so there.
+A skill written in this repository has the single line `upstream: own` there. It
+carries no licence file; `REUSE.toml` records its licence.
 
 ## Licence check
 

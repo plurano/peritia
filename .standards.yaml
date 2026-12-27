@@ -4,7 +4,7 @@ repository:
   owner: plurano
   name: peritia
   visibility: "public"
-  description: "Peritia: one library of expert agent skills (methodology and domain experts), adapted from upstream with pin, licence and credit per skill"
+  description: "Peritia provides coding agents with skills for debugging, reviews, planning and documentation. Adapted skills include their source, commit and licence."
   homepage: "https://plurano.github.io/peritia/"
   topics: []
 profiles:

@@ -51,6 +51,7 @@ python-lint: tools
 
 build: tools
 	@$(BIN)/python -B tools/check_skills.py
+	@$(BIN)/python -B tools/plugin_marketplace.py check
 
 # The documentation site as .github/workflows/pages.yml builds it. Strict mode fails on a broken
 # link and on a skill that the generated lists cannot read.
