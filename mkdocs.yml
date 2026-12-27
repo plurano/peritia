@@ -29,6 +29,7 @@ exclude_docs: |
 hooks:
   - tools/figures/mkdocs_hook.py
   - tools/site_hook.py
+  - tools/figure_palette_hook.py
 
 validation:
   omitted_files: warn

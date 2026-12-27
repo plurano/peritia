@@ -1050,10 +1050,69 @@ body {
 
 /* -------------------------------------------------------------- figures */
 
-/* A figure is an image with its own background; the frame makes it a card. */
-.md-typeset .praetor-figure picture img {
+/* The frame makes a figure a card as wide as the column. The image keeps its own
+ * size in the middle; tools/figure_palette_hook.py gives it the page's colours. */
+.md-typeset .praetor-figure {
+  --fig-accent: var(--vx-link);
+
+  width: auto;
+}
+
+.md-typeset .praetor-figure picture {
+  background-color: var(--vx-bg);
   border: 0.05rem solid var(--vx-border);
   border-radius: var(--vx-radius-m);
+  display: block;
+  padding: var(--vx-space-3);
+}
+
+.md-typeset .praetor-figure picture img {
+  display: block;
+  margin: 0 auto;
+}
+
+.md-typeset .praetor-figure figcaption {
+  margin: var(--vx-space-3) auto 0;
+}
+
+/* On a phone the labels would shrink to a third; the card scrolls sideways instead. */
+@media screen and (max-width: 44.9375em) {
+  .md-typeset .praetor-figure picture {
+    overflow-x: auto;
+  }
+
+  .md-typeset .praetor-figure picture img {
+    max-width: none;
+    width: 34rem;
+  }
+}
+
+/* The text description belongs to the figure and is as wide. */
+.md-typeset .praetor-figure__text,
+.md-typeset .praetor-figure__text li {
+  max-width: none;
+}
+
+.md-typeset .praetor-figure__text:not([open]) > summary {
+  padding-bottom: var(--vx-space-3);
+}
+
+/* ------------------------------------------------------- paired sections */
+
+/* Two short sections side by side, each half of the card grid above them. */
+.md-typeset .vx-pair {
+  display: grid;
+  column-gap: var(--vx-space-4);
+}
+
+.md-typeset .vx-pair p {
+  max-width: none;
+}
+
+@media screen and (min-width: 60em) {
+  .md-typeset .vx-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* ----------------------------------------------------------- skill list */
