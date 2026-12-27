@@ -11,3 +11,6 @@ listing skills past a limit.
 names the set. The [whole library](library.md) holds the rest.
 
 <!-- skills:install-set -->
+The table is built with the documentation site:
+[open it there](https://plurano.github.io/peritia/skills/).
+<!-- /skills -->
