@@ -42,6 +42,13 @@ Every public function requires:
 - **Negative tests**: Invalid inputs, expected error returns.
 - **Boundary tests**: Zero, one, max limits, off-by-one bounds.
 
+### Pull Requests
+
+A pull request says `Closes #N` only when it covers every requirement of the
+issue. [Open a pull request](docs/guide/add-a-skill.md#open-a-pull-request)
+gives the form that the check "Closing scope" reads. It applies to every change,
+also to the tools.
+
 ### Commit Messages
 
 We enforce Conventional Commits:

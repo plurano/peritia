@@ -1,7 +1,8 @@
 # Install
 
 The installer sets up one tagged release for every coding client it finds on
-your machine. It needs Git and Python 3.10 or later, and no Python packages.
+your machine. It needs Git and Python 3.10 or later, on Windows Python 3.12 or
+later, and no Python packages.
 
 ## Install for all your clients
 

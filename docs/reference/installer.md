@@ -45,7 +45,8 @@ python3 tools/install_user_skills.py drift
 locations, short SHA-256 digests and the first path that differs between the two
 most common contents. Dangling links and links that leave a skill's folder are
 left out of its digest and counted in the report. Besides each client's own
-skill folder it scans every set below `.claude/skills/synced`.
+skill folder it scans `.copilot/skills`, `.pi/agent/skills`, the `.system` folder
+in Codex's skill folder, and every set below `.claude/skills/synced`.
 
 | Exit status | Meaning |
 | --- | --- |
