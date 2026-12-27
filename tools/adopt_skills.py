@@ -461,6 +461,7 @@ def attribution_credit(skill, row, folder, pin):
 
 
 def attribution(skill, row, folder, pin, note, fence_changed=False):
+    """Record source, commit, licence and changes in ORIGIN.md; correct the skill name if it differs from the folder."""
     md = skill / 'SKILL.md'
     text = md.read_text(encoding='utf-8')
     front = check_skills.FRONT.match(text)
