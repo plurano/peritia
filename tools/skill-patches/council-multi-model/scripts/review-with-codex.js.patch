@@ -4,13 +4,15 @@
 # reason: reject relative and network search paths and require the expected Codex package entry point
 --- a/scripts/review-with-codex.js
 +++ b/scripts/review-with-codex.js
-@@ -115,17 +115,15 @@
+@@ -115,19 +115,19 @@
 
  // The quoted script path in an npm (`%dp0%\...`) or pnpm (`%~dp0\...`) cmd shim.
  const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
 -const CODEX_PACKAGE_SEGMENT = '\\node_modules\\@openai\\codex\\';
+-
 +const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
-
++
++/** Keep absolute drive paths in search order and omit network and relative paths. */
  function windowsPathDirs(env) {
    const pathValue = env.PATH || env.Path || env.path || '';
 -  return pathValue
@@ -22,12 +24,17 @@
 -    // cmd.exe resolves a relative entry against the caller's directory; the
 -    // spawns run from a temp dir, so the launcher must be absolute.
 -    .map((dir) => path.win32.resolve(dir));
+-}
+-
 +    .filter((dir) => /^[A-Za-z]:[\\/]/.test(dir))
 +    .map((dir) => path.win32.normalize(dir));
- }
-
++}
++
++/** Find the installed Codex entry point without executing the command shim. */
  function readShimEntry(shimPath, readFile, exists) {
-@@ -137,8 +135,9 @@
+   let shim;
+   try {
+@@ -137,8 +137,9 @@
    }
    const shimDir = path.win32.dirname(shimPath);
    for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
@@ -38,7 +45,7 @@
    }
    return null;
  }
-@@ -150,8 +149,7 @@
+@@ -150,8 +151,7 @@
   * order, as cmd.exe would: `codex.exe` runs as-is, and a `codex.cmd` shim is
   * replaced by node running the @openai/codex script it points to. A shim that
   * points elsewhere is skipped; if no launchable Codex follows, that is an
@@ -48,7 +55,7 @@
   */
  function resolveCodexLauncher(dependencies = {}) {
    const fallback = { command: 'codex', prefixArgs: [] };
-@@ -177,7 +175,7 @@
+@@ -177,7 +177,7 @@
        + 'it does not point to an installed @openai/codex script'
      );
    }

@@ -117,6 +117,7 @@ function buildCodexArgs(tempDir, outputFile) {
 const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
 const CODEX_ENTRY = /^node_modules\\@openai\\codex\\bin\\codex\.[cm]?js$/i;
 
+/** Keep absolute drive paths in search order and omit network and relative paths. */
 function windowsPathDirs(env) {
   const pathValue = env.PATH || env.Path || env.path || '';
   // Never resolve a relative PATH entry against the project or read a network share.
@@ -126,6 +127,7 @@ function windowsPathDirs(env) {
     .map((dir) => path.win32.normalize(dir));
 }
 
+/** Find the installed Codex entry point without executing the command shim. */
 function readShimEntry(shimPath, readFile, exists) {
   let shim;
   try {
