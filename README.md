@@ -78,7 +78,8 @@ skill it imports.
 - **Imported skills.** `ORIGIN.md` names the source, pinned commit and changes.
   The checks compare the licence file in each folder with the declared licence.
 - **Skills written here.** [front-page](skills/front-page/SKILL.md) records
-  `upstream: own`. Its [licence](REUSE.toml) applies to the whole folder, as
+  `upstream: own`. Its [EUPL licence](LICENSES/EUPL-1.2.txt) covers the whole folder,
+  as [recorded in REUSE.toml](REUSE.toml) and
   explained in [Skill folder and licences](docs/reference/skill-folder.md).
 - **A small default.** You get fewer than 20 skills, not the whole library,
   because every installed skill takes up space in your agent's working memory.

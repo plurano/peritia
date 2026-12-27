@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { checkPage } from "../../skills/front-page/scripts/check-page.mjs";
 
+/** Exercise metadata, rendered text, navigation and layout with no network requests. */
 export async function testPageChecks(page) {
   const expected = {
     canonical: "https://example.org/project/guide/",
@@ -26,6 +27,14 @@ export async function testPageChecks(page) {
     <a href="#start">Read the <em>guide</em></a></main>`;
   for (const [needle, replacement, issue] of [
     ["Package   reader", "Package   reader", null],
+    ["<main>", '<main style="display:contents">', null],
+    ['<a href="#start">', '<a style="display:contents" href="#start">', null],
+    ['<a href="../">', '<a style="display:contents" href="../">', null],
+    ['<a href="../">Project', '<a style="display:contents" href="../"><span hidden>Project</span>',
+      "missing breadcrumb parent"],
+    ['<a href="../">', '<a style="display:contents;visibility:hidden" href="../">', "missing breadcrumb parent"],
+    ['<a href="../">', '<a style="display:contents;opacity:0" href="../">', "missing breadcrumb parent"],
+    ['<a href="../">Project', '<a style="display:contents" href="../"><span>Project</span>', null],
     ["Package   reader", "Viewer", "missing text: package reader"],
     ["#start", "#other", "missing link: Read the guide"],
     ["#start", "#start\" hidden=\"hidden", "missing link: Read the guide"],
@@ -45,4 +54,26 @@ export async function testPageChecks(page) {
   assert.deepEqual(await page.evaluate(checkPage, go), []);
   await page.setContent(clean.replace(/<nav.*<\/nav>/u, ""));
   assert.deepEqual(await page.evaluate(checkPage, { ...expected, breadcrumb: null }), []);
+  await testDocumentBoundaries(page, clean, expected);
+}
+
+/** Separate head metadata, article content and the viewport from their surrounding markup. */
+async function testDocumentBoundaries(page, clean, expected) {
+  await page.setContent(clean);
+  await page.evaluate(() => {
+    const main = document.querySelector("main");
+    main.append(document.querySelector("link[rel=canonical]"), document.querySelector("meta"));
+  });
+  assert.deepEqual(await page.evaluate(checkPage, expected), ["missing description", "wrong or missing canonical"]);
+  await page.setContent(clean.replace("<main>", '<main><article>Only this text</article>'));
+  assert.deepEqual(await page.evaluate(checkPage, expected), ["missing text: package reader", "missing link: Read the guide"]);
+  await page.setContent(clean);
+  assert.deepEqual(await page.evaluate(checkPage, { canonical: expected.canonical }), []);
+  // Model a classic scrollbar even when the headless browser uses overlay scrollbars.
+  await page.evaluate(() => {
+    document.body.style.height = "200vh";
+    Object.defineProperty(document.documentElement, "clientWidth", { value: window.innerWidth - 15 });
+    Object.defineProperty(document.documentElement, "scrollWidth", { value: window.innerWidth - 14 });
+  });
+  assert.deepEqual(await page.evaluate(checkPage, expected), ["horizontal overflow"]);
 }

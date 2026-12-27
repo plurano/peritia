@@ -34,18 +34,19 @@ const guide = {
   breadcrumb: { selector: 'nav[aria-label="Breadcrumb"]', parent: "../" },
 };
 
+const response = await page.goto(guide.canonical, { timeout: 30000 });
+assert.ok(response?.ok());
 for (const width of [390, 1440]) {
   await page.setViewportSize({ width, height: 900 });
-  const response = await page.goto(guide.canonical, { timeout: 30000 });
-  assert.ok(response?.ok());
   await page.evaluate(() => document.fonts.ready.then(() => true));
   assert.deepEqual(await page.evaluate(checkPage, guide), []);
 }
 ```
 
 The check expects a title, description, one canonical URL and no horizontal
-page overflow. It looks for text and visible text links inside `main` or, if
-absent, the page body. Relative targets resolve against the expected canonical
+page overflow. It looks for text and visible links inside `main`, falling back
+to the page body. When there is one `article`, it checks that article so
+sidebar navigation cannot satisfy the test. Relative targets use the canonical
 URL. The optional selector identifies the breadcrumb containing the parent
 link. This checks destinations in the markup without requesting them.
 
