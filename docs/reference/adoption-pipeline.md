@@ -19,6 +19,9 @@ cannot be checked is recorded as an error, never guessed.
 `<folder>` in the commands holds one checkout per source, named
 `<owner>__<name>`, at the commit the census recorded.
 
+The tools need the packages that `make tools` installs into `.venv`, so run it
+once before the first step.
+
 ## Model server
 
 The model steps query any server that speaks the OpenAI-compatible chat
@@ -37,7 +40,7 @@ A base URL needs a scheme and a host; one with a query or a fragment is refused.
 ## 1. Census
 
 ```bash
-python3 tools/census.py run --out census.tsv
+.venv/bin/python -B tools/census.py run --out census.tsv
 ```
 
 The census lists the public `SKILL.md` files of the repositories in
@@ -48,9 +51,9 @@ writes the rows it has and fails.
 ## 2. Classification
 
 ```bash
-python3 tools/classify.py run --census census.tsv --checkouts <folder> \
+.venv/bin/python -B tools/classify.py run --census census.tsv --checkouts <folder> \
   --out classified.tsv --model <name>
-python3 tools/classify.py summary --out classified.tsv
+.venv/bin/python -B tools/classify.py summary --out classified.tsv
 ```
 
 Each unique skill gets labels on two axes: what it does, and which domain it
@@ -60,14 +63,15 @@ it again. A skill whose answer fails twice gets the status `error`.
 A resumed run compares the latest row of each skill with the model, the
 endpoint, the prompt, the exact text sent and the request settings, and appends
 a revision when one of them changed. The summary and the next step read the same
-latest rows. `summary` also names the domains no skill serves.
+latest rows. A table with more rows than the tool's limit is refused by name
+instead of being read in part. `summary` also names the domains no skill serves.
 
 ## 3. Candidates
 
 ```bash
-python3 tools/candidates.py run --census census.tsv --classified classified.tsv \
+.venv/bin/python -B tools/candidates.py run --census census.tsv --classified classified.tsv \
   --checkouts <folder> --out candidates.tsv
-python3 tools/candidates.py summary --candidates candidates.tsv
+.venv/bin/python -B tools/candidates.py summary --candidates candidates.tsv
 ```
 
 A skill qualifies when it has a function other than `none` and either serves a
@@ -90,9 +94,10 @@ translations, are refused as `copy-of:<canonical path>`.
 ## 4. Overlap
 
 ```bash
-python3 tools/overlap.py run --candidates candidates.tsv --checkouts <folder> \
-  --out overlap.tsv --groups groups.tsv --judge-model <name>
-python3 tools/overlap.py summary --overlap overlap.tsv --groups groups.tsv \
+.venv/bin/python -B tools/overlap.py run --candidates candidates.tsv --checkouts <folder> \
+  --out overlap.tsv --groups groups.tsv --judge-model <name> \
+  --cache <overlap-cache.json> --embed-model <name>
+.venv/bin/python -B tools/overlap.py summary --overlap overlap.tsv --groups groups.tsv \
   --candidates candidates.tsv
 ```
 
@@ -100,7 +105,11 @@ For every candidate the tool shortlists the nearest neighbours by embedding and
 every skill with the same normalised name, among the other candidates and the
 library. A chat model then judges whether each pair serves the same use. A
 resumed run judges pairs again when their text, the model, the endpoint, the
-prompts or the settings changed.
+prompts or the settings changed. A judgment that fails is recorded as unjudged,
+and `summary` counts those pairs.
+
+Keep the cache file: group judging and grouped adoption read the same vectors
+when they decide which skills are copies.
 
 ### Files that belong together
 
@@ -110,7 +119,7 @@ Each run writes three files. Copy them together; readers check their hashes.
 | --- | --- |
 | `groups.tsv` | the groups |
 | `groups.tsv.pairs.tsv` | the current pairs with cosine and rank |
-| `groups.tsv.generation.json` | the endpoints without credentials, the digests of the other two files, and `candidates_sha256` for the set of candidates compared |
+| `groups.tsv.generation.json` | `judge_endpoint` and `embed_endpoint` without credentials, `groups_sha256` and `pairs_sha256` for the other two files, and `candidates_sha256` for the set of candidates compared |
 
 Adoption stops when its candidate table holds a different set, for example after
 an overlap run with `--limit` or with a checkout missing. Give both commands the
@@ -153,12 +162,12 @@ the selected one is an error that names the file and the entry.
 ## 5. Group judging
 
 ```bash
-python3 -B tools/judge_groups.py run --groups groups.tsv \
+.venv/bin/python -B tools/judge_groups.py run --groups groups.tsv \
   --candidates candidates.tsv --checkouts <folder> \
   --cache <overlap-cache.json> --embed-model <name> \
   --eval-tasks tools/eval-tasks.json --out verdicts.tsv \
   --trials-out trials.jsonl --model <name> --judge-model <name>
-python3 -B tools/judge_groups.py summary --verdicts verdicts.tsv
+.venv/bin/python -B tools/judge_groups.py summary --verdicts verdicts.tsv
 ```
 
 ### Copies
@@ -178,8 +187,11 @@ sources must be ranked and the normalised names must match; the lower `rank` in
 
 ### Trials
 
-The remaining members vote for one primary function, and the three tasks of that
-function run several times each. Regular expressions decide pass or fail.
+The remaining members vote for one primary function; a tie goes to the function
+listed first in `FUNCTIONS` in `tools/classify.py`. The three tasks of that
+function run `--k` times each. Regular expressions decide pass or fail. The
+scores give the share of tasks passed at least once (pass@k) and the share
+passed every time (pass^k).
 
 | Verdict | Condition |
 | --- | --- |
@@ -191,10 +203,16 @@ Rubric scores by a judge model are advice and never decide. A skill that is
 already in the library is never dropped; it gets `replace-proposed` for a person
 to review.
 
+`verdicts.tsv` has one row per group: `verdict`, `decided_by`, `kept`,
+`dropped`, `scores`, `primary_class`, the two models, and `copies`, a JSON
+object that maps each copy to `copy-of:<original>`.
+
 Each member is tried in the version the candidate table records. If the checkout
 changed since, the tool reads that version from its Git history and stops when
 it is missing. A resumed run reuses an answer when the skill text, prompt,
-message layout, model, endpoint, temperature and seed match.
+message layout, model, endpoint, temperature and seed match. A changed rule or
+grader version grades the stored answer again without a model call; a changed
+rubric or judge request asks the judge again.
 
 Manifests of version 1 lack the endpoints: group judging warns and compares
 descriptions, and adoption with `--include-grouped` stops. Run overlap again
@@ -206,14 +224,19 @@ groups came from someone else.
 ## 6. Adoption
 
 ```bash
-python3 -B tools/adopt_skills.py --candidates candidates.tsv \
+.venv/bin/python -B tools/adopt_skills.py --candidates candidates.tsv \
   --groups groups.tsv --census census.tsv --checkouts <folder> --root .
 ```
 
 This previews the adoption and leaves the repository unchanged. With `--apply`
 it writes the accepted skills, credits them in `REUSE.toml` and `CREDITS.md`,
 rebuilds `skills/INDEX.tsv` and fetches missing licence texts with `reuse`.
-`--report <path>` saves the report.
+A preview may fetch missing files at the census pin, but it does not change
+which paths a sparse checkout shows.
+
+`--report <path>` saves the report; if the path is a folder, the file is named
+`adopt-report.tsv`. The root of the repository and the files the tool itself
+writes there are refused as a location.
 
 ### Checks
 
@@ -223,7 +246,9 @@ These cases are refused one by one, with the rule and the file:
 - a folder over 200 files or 2 MiB
 - a symbolic link or an unsafe path
 - a missing licence text
-- a failure of the skill checker, the Markdown gate or the policy gate
+- a failure of the skill checker, the Markdown gate or the policy gate, which
+  runs `praetorctl baseline --verify --all-violations` on the skill alone in a
+  temporary folder
 
 A name that is taken gets the owner as a suffix. An opening code fence without a
 language becomes `text`, which `ORIGIN.md` records. A missing `praetorctl` fails
@@ -231,27 +256,39 @@ the run.
 
 ### Grouped skills
 
-Without `--include-grouped`, skills in an overlap group wait for the group
-judge. With it, adoption applies the copy rules above to the skill texts at the
+Without `--include-grouped`, every skill in an overlap group is reported as
+`skipped-grouped`, also after group judging: adoption does not read
+`verdicts.tsv`. The verdicts are advice for you.
+
+To adopt only the members you decided to keep, change the `verdict` of the
+others in `candidates.tsv` from `candidate` to `refused`. Run overlap again with
+that table, because adoption accepts only the set of candidates that overlap
+compared. Pairs already judged are not judged again. Then adopt with
+`--include-grouped`.
+
+With `--include-grouped`, adoption applies the copy rules above to the skill texts at the
 census pins and refuses copies as `copy-of:<original candidate>`. The survivors
 run the same checks. An original that a check refuses does not promote its copy.
 
 When vectors decide copies, pass `--cache` and `--embed-model`, and
 `--embed-base-url` and `--embed-dims` as in group judging. A group with missing
 vectors is deferred as `missing-embedding-vector`, and one with an unreadable
-member as `missing-skill-text`. Fill the cache with
-`python3 tools/overlap.py run --cache <path> --embed-model <name>`.
+member as `missing-skill-text`. An original that a copy names in its front matter
+is not deferred. Fill the cache with
+`.venv/bin/python -B tools/overlap.py run --cache <path> --embed-model <name>`.
 
 ### Index
 
 `skills/INDEX.tsv` lists every skill with its `source`, its `functions` and
 `domains` from the candidate table and its `overlap_group`. Skills that did not
-come through the census have empty label columns.
+come through the census have empty label columns. Rows of skills that the
+current tables do not name keep their values.
 
 ### Interrupted runs
 
 `--apply` stages every output before it moves files into place and rolls back on
-failure. Two runs in one repository wait for each other for up to 30 seconds.
+failure. Two runs in one repository wait for each other through
+`.adopt-skills.lock`, for up to 30 seconds.
 After a crash, `.adopt-publish.journal.json` stays behind: previews refuse to
 run, and the next `--apply` first rolls the interrupted run back. If a recovery
 step fails, the journal and the backups stay in place and the message names

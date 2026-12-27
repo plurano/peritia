@@ -6,7 +6,8 @@ Listed under `hooks:` in mkdocs.yml. Three markers in a page are replaced when t
 
   <!-- skills:count -->        the number of skills in the library
   <!-- skills:install-set -->  one table with the skills named in install-set.txt
-  <!-- skills:library -->      one heading and table per upstream repository, largest first
+  <!-- skills:library -->      one heading and table per upstream repository, largest first,
+                               and one for the skills written here
 
 Nothing is committed, so a list cannot fall behind the library. Names and descriptions come from
 the front matter of SKILL.md, source and licence from ORIGIN.md. Both hold upstream text, so every
@@ -24,9 +25,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 MARKER = re.compile(r"<!-- skills:([a-z-]+) -->")
-FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 UPSTREAM = re.compile(r"^upstream:\s*<?https://github\.com/([\w.-]+/[\w.-]+?)/?>?\s*$", re.MULTILINE)
 LICENCE = re.compile(r"^licence:\s*(\S.*?)\s*$", re.MULTILINE)
+# A skill written in this repository has no upstream and carries the repository's own licence.
+OWN = re.compile(r"^upstream:[^\S\n]*own[^\S\n]*$", re.MULTILINE)
+OWN_LICENCE = "EUPL-1.2"
 
 
 class Skill(NamedTuple):
@@ -43,11 +47,16 @@ def read_skill(folder: Path) -> Skill:
     front = FRONT_MATTER.match((folder / "SKILL.md").read_text(encoding="utf-8"))
     if front is None:
         raise ValueError(f"{folder.name}: SKILL.md has no front matter")
-    description = yaml.safe_load(front[1]).get("description")
+    fields = yaml.safe_load(front[1])
+    if not isinstance(fields, dict):
+        raise ValueError(f"{folder.name}: the front matter of SKILL.md is not a mapping")
+    description = fields.get("description")
     origin = (folder / "ORIGIN.md").read_text(encoding="utf-8")
     source, licence = UPSTREAM.search(origin), LICENCE.search(origin)
     if not isinstance(description, str) or not description.strip():
         raise ValueError(f"{folder.name}: SKILL.md has no description")
+    if OWN.search(origin):
+        return Skill(folder.name, " ".join(description.split()), "", OWN_LICENCE)
     if source is None or licence is None:
         raise ValueError(f"{folder.name}: ORIGIN.md names no GitHub upstream or no licence")
     return Skill(folder.name, " ".join(description.split()), source[1], licence[1])
@@ -62,10 +71,13 @@ def read_library(root: Path) -> list[Skill]:
 
 
 def read_install_set(root: Path, library: list[Skill]) -> list[Skill]:
-    """Return the skills install-set.txt names; a name the library lacks is an error."""
+    """Return the skills install-set.txt names; a name the library lacks is an error.
+
+    A comment starts at `#`, also behind a name, as the installer reads the file.
+    """
     by_name = {skill.name: skill for skill in library}
-    lines = (line.strip() for line in (root / "install-set.txt").read_text(encoding="utf-8").splitlines())
-    names = [line for line in lines if line and not line.startswith("#")]
+    lines = (root / "install-set.txt").read_text(encoding="utf-8").splitlines()
+    names = [name for name in (line.split("#", 1)[0].strip() for line in lines) if name]
     unknown = [name for name in names if name not in by_name]
     if unknown:
         raise ValueError(f"install-set.txt names skills the library lacks: {', '.join(unknown)}")
@@ -92,6 +104,9 @@ def library_sections(library: list[Skill], repo_url: str) -> str:
     ordered = sorted(groups.items(), key=lambda item: (-len(item[1]), item[0].lower()))
     sections = []
     for source, skills in ordered:
+        if not source:
+            sections.append(f"## Written for this library\n\n{table(skills, repo_url)}")
+            continue
         noun = "skill" if len(skills) == 1 else "skills"
         intro = f"{len(skills)} {noun} from [github.com/{source}](https://github.com/{source})."
         sections.append(f"## {source}\n\n{intro}\n\n{table(skills, repo_url)}")

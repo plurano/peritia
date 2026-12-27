@@ -5,6 +5,8 @@
 // page is complete without it. `document$` is Material's page event; it fires
 // again when instant navigation swaps the page.
 
+/* global document$ */
+
 document$.subscribe(() => {
   const holder = document.getElementById("skill-filter");
   if (!holder || holder.childElementCount > 0) return;
