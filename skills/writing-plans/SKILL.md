@@ -58,7 +58,7 @@ independently testable deliverable.
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** [One sentence describing what this builds]
 
@@ -98,7 +98,7 @@ owns the code, in that task's own step style.]
 
 **Files:**
 - Create: `exact/path/to/file.py`
-- Modify: `exact/path/to/existing.py:123-145`
+- Modify: `exact/path/to/existing.py`
 - Test: `tests/exact/path/to/test.py`
 
 **Interfaces:**
@@ -110,12 +110,10 @@ owns the code, in that task's own step style.]
 - [ ] **Step 1: Write the failing test**
 
 ```python
-
 def test_specific_behavior():
     result = function(input)
     assert result == expected
-
-```text
+```
 
 - [ ] **Step 2: Run test to verify it fails**
 
@@ -136,11 +134,9 @@ Expected: PASS
 - [ ] **Step 5: Commit**
 
 ```bash
-
 git add tests/path/test.py src/path/file.py
-git commit -m "feat: add specific feature"
-
-```text
+git commit -m "add specific feature"
+```
 ````
 
 ## What a Step Contains
@@ -151,15 +147,12 @@ of step carries what makes it unambiguous and nothing more:
 
 - **A test step:** the test's name and its assertions, as code, with the
   spec's exact values in them.
-
 - **A code step:** the exact signature (name, parameters, return type), the
   file it lives in, and the specific values the spec pins. The implementer
   writes the body. A body appears only for an algorithm the signature and
   tests do not determine, or for exact copy the spec fixes.
-
 - **A verification step:** the command to run and the output that means it
   passed.
-
 - **A reference to another task:** that task's Interfaces block says what
   to use; the plan does not repeat that task's code.
 

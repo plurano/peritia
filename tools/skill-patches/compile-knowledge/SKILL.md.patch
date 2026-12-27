@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# ideas from: Gentleman-Programming/engram at abdb970fadb6452de4c58aa56c0906b553b760c0 (MIT)
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -65,6 +65,10 @@
+ 
+ Grep the store and skim the index for the topic. A near-duplicate is worse than no entry,
+ because recall then has two answers and no way to choose between them.
++
++Read a candidate in full before you update or merge it; a search snippet does not prove it is
++the same fact. A failed or ambiguous search does not prove the fact is missing: write nothing
++until the search works, because a fallback entry becomes the duplicate you wanted to avoid.
+ 
+ ### Step 4: Write one atomic file
+ 

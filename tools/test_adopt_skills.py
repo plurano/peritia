@@ -31,6 +31,7 @@ import tomllib
 # isort: split
 
 import adopt_skills as adopt
+import candidates
 import census
 import check_skills
 import input_identity
@@ -306,6 +307,37 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(check_skills.check(self.root), 0)
         self.assertIn('function testing: adopted=1', totals)
         self.assertFalse((self.root / 'adopt-report.tsv').exists())
+
+    def test_unmatched_evidence_never_selects_a_template(self):
+        """Only the candidate's approved identifier may select a local file or a download."""
+        row = self.fixture()
+        with patch.object(adopt, '_stage_licence_template', side_effect=ValueError('unexpected')) as stage:
+            for name in ('unknown', 'Apache-2.0', ' --option', '../other', 'mit'):
+                with self.subTest(name=name), self.assertRaises(adopt.Refused):
+                    row['licence_evidence'] = 'spdx:' + name
+                    adopt.licence_text(row, self.checkouts, '', self.root, None)
+            stage.assert_not_called()
+
+    def test_attribution_author_becomes_the_holder(self):
+        """REUSE.toml names the author of a CC BY skill, not the owner of its repository."""
+        source = 'sickn33/agentic-awesome-skills'
+        shutil.copyfile(REPO / 'LICENSES/CC-BY-4.0.txt', self.root / 'LICENSES/CC-BY-4.0.txt')
+        text = MD.format(name='demo').replace('---\n\n', 'author: Ada\nlicense: CC-BY-4.0\n---\n\n', 1)
+        text = text.replace('author: Ada', 'source_type: self\nauthor: Ada')
+        pin = self.source({'pack/demo/SKILL.md': text, 'LICENSE': LICENCE}, source=source)
+        path = 'pack/demo/SKILL.md'
+        item = candidates.CensusRow(source, pin, path, 'demo', 'b', 'n', 'MIT', '', '', '')
+        match = candidates.ClassifiedRow('b', source, path, 'demo', 'coding', 'core', '', 'ok')
+        for aggregators in (set(), {source}):
+            selected = candidates.decide_row(item, match, self.checkouts, aggregators, candidates.UpstreamTracer(None))
+            self.assertEqual((selected.verdict, selected.licence_evidence), ('candidate', 'spdx:CC-BY-4.0'))
+        self.candidate(source=source, pin=pin, evidence=selected.licence_evidence)['licence'] = selected.licence.lower()
+        rows, _ = self.invoke()
+        self.assertEqual(rows[0]['verdict'], 'adopted', rows)
+        annotation = tomllib.loads((self.root / 'REUSE.toml').read_text(encoding='utf-8'))['annotations'][0]
+        self.assertEqual(annotation['SPDX-FileCopyrightText'], ['2025 Ada', '2026 Antigravity User'])
+        self.assertEqual(annotation['SPDX-License-Identifier'], 'CC-BY-4.0 AND MIT')
+        self.assertIn('Permission is hereby granted', (self.root / 'skills/demo/ORIGIN.md').read_text(encoding='utf-8'))
 
     def test_collision_rewrites_frontmatter_and_records_rename(self):
         self.fixture()

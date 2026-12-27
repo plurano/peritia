@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# ideas from: Gentleman-Programming/engram at abdb970fadb6452de4c58aa56c0906b553b760c0 (MIT)
+# ideas from: addyosmani/agent-skills at 702dac3bb2282d8c88c003acb15070e21331cd08 (MIT)
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -108,6 +108,20 @@
+ ❌ Trust agent report
+ ```
+ 
++**Checks that ran elsewhere, or not at all:**
++
++```text
++✅ "Unit tests pass here (34/34). The hosted build is still pending."
++❌ "CI will cover the rest" (a pending or skipped check is missing evidence)
++```
++
++**A new check or gate:**
++
++```text
++✅ Run it on a known violation (MUST FAIL) → Run it on a clean case (pass) → Call it enforced
++❌ "The rule is in the config" (nobody has seen it stop anything)
++```
++
+ ## When To Apply
+ 
+ **ALWAYS before:**

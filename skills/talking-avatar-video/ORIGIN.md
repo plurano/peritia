@@ -1,5 +1,5 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/talking-avatar-video
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
 licence: MIT-0
-changes: licence text from <https://github.com/beatra-ai/talking-avatar-video-skill> at commit ba809bda0e686956ee5f90a229d2bb94aa9916b0; added provenance and licence attribution
+changes: applied review patches (SKILL.md (peritia-codacy-98-161301864269)); licence text from <https://github.com/beatra-ai/talking-avatar-video-skill> at commit d2a686c6f74911e3039c0af6d539a57638956f06; added provenance and licence attribution

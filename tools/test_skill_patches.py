@@ -20,6 +20,56 @@ if str(_TOOLS_DIR) not in sys.path:
 import adopt_skills
 
 
+class ImportSafetyTests(unittest.TestCase):
+    """Keep local safety changes in the copied skill and its recorded patch."""
+
+    def test_windows_launcher_restricts_lookup(self) -> None:
+        """Only local, absolute paths and supported package entry points are launchable."""
+        script = _REPO_ROOT / "skills/council-multi-model/scripts/review-with-codex.js"
+        # Exercise only the pure resolver with fake filesystem calls, never launch the client.
+        check = r"""
+const assert = require('node:assert/strict');
+const {resolveCodexLauncher} = require(process.argv[1]);
+const resolve = (PATH, shim, files, override = PATH) => {
+  process.env.PATH = PATH;
+  return resolveCodexLauncher({
+    platform: 'win32', env: {PATH: override}, execPath: 'node.exe',
+    existsSync: file => files.includes(file), readFileSync: () => shim,
+  });
+};
+const root = 'C:\\Tools';
+const exe = root + '\\codex.exe';
+const cmd = root + '\\codex.cmd';
+const relative = 'node_modules\\@openai\\codex\\bin\\codex.js';
+const entry = root + '\\' + relative;
+assert.equal(resolve(root, '', [exe]).command, exe);
+assert.equal(resolve(root, '', [exe, 'D:\\Other\\codex.exe'], 'D:\\Other').command, exe);
+assert.deepEqual(resolve(root, '"%dp0%\\' + relative + '"', [cmd, entry]).prefixArgs, [entry]);
+const second = '"%~dp0\\' + relative + '"';
+for (const suffix of ['js', 'mjs', 'cjs']) {
+  const name = relative.slice(0, -2) + suffix;
+  const path = root + '\\' + name;
+  assert.deepEqual(resolve(root, '"%dp0%\\' + name.toUpperCase() + '"', [cmd, path]).prefixArgs, [path]);
+}
+assert.deepEqual(resolve(root, '"%dp0%\\..\\bad.js" ' + second, [cmd, entry]).prefixArgs, [entry]);
+assert.equal(resolve(root + ';D:\\Tools', '', [cmd, 'D:\\Tools\\codex.exe']).command, 'D:\\Tools\\codex.exe');
+assert.throws(() => resolve('.;..;\\\\share\\apps', '', []));
+assert.throws(() => resolve(root, '"%dp0%\\..\\' + relative + '"', [cmd, 'C:\\' + relative]));
+assert.throws(() => resolve(root, '"%dp0%\\' + relative + '.js"', [cmd, entry + '.js']));
+"""
+        node = shutil.which("node")
+        self.assertIsNotNone(node)
+        subprocess.run([node, "-e", check, str(script)], timeout=15, check=True)
+
+    def test_config_uses_a_private_new_file(self) -> None:
+        """A repeated setup must leave an existing configuration alone."""
+        guide = (_REPO_ROOT / "skills/homelab-wireguard-vpn/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("set -o noclobber", guide)
+        self.assertLess(guide.index("set -o noclobber"), guide.index("wg genkey"))
+        self.assertLess(guide.index("for file in server_private.key server_public.key wg0.conf"), guide.index("wg genkey"))
+        self.assertNotIn("install -m 600 /dev/null", guide)
+
+
 def _patch_files() -> list[Path]:
     """Every committed review patch, sorted and bounded."""
     return sorted(_PATCH_ROOT.rglob("*.patch"))[: adopt_skills.MAX_ROWS]

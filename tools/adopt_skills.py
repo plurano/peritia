@@ -59,8 +59,11 @@ from judge_groups import (
     load_sources,
 )
 from licence_policy import (
+    ATTRIBUTION_LICENCES,
     LICENSE_BASENAME_PATTERN,
     candidate_licence_id,
+    examples_notice,
+    reuse_terms,
 )
 from licence_text import (
     LICENCE_NOTICES_FILE,
@@ -393,8 +396,9 @@ def _repository_licence_text(checkout, pin, apply) -> tuple[str, bytes]:
         return (licence.name, licence.read_bytes()) if licence else ('LICENSE', b'')
 
 
-def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) -> tuple[str, bytes, str]:
+def _selected_licence_text(row, checkout, pin, skill, inputs: StageInputs) -> tuple[str, bytes, str]:
     """Get the selected basename, original bytes and optional evidence note."""
+    evidence = row['licence_evidence']
     if evidence == 'folder':
         licence = find_folder_licence_file(skill)
         if licence is not None:
@@ -405,13 +409,20 @@ def _selected_licence_text(evidence, checkout, pin, skill, inputs: StageInputs) 
     elif evidence.startswith('upstream:'):
         data, note = upstream_licence(evidence.removeprefix('upstream:'), inputs.reader)
         return 'LICENSE', data, note
+    elif evidence.startswith('spdx:'):
+        # Upstream only names the licence, or ships a summary of it; the full text comes from the SPDX list.
+        spdx = candidate_licence_id(row['licence'], row['source'])
+        if spdx is None or evidence != f'spdx:{spdx}':
+            raise Refused('licence-text-missing')
+        data = (_stage_licence_template(inputs, spdx) / f'{spdx}.txt').read_bytes()
+        return 'LICENSE', data, f'licence text {spdx} from the SPDX licence list, as upstream ships no full text for this skill'
     return 'LICENSE', b'', ''
 
 
 def licence_text(row, checkout, pin, skill, inputs: StageInputs):
     """Copy the licence text from the pinned source to the staged skill."""
     try:
-        name, data, note = _selected_licence_text(row['licence_evidence'], checkout, pin, skill, inputs)
+        name, data, note = _selected_licence_text(row, checkout, pin, skill, inputs)
         if not data.strip() or len(data) > MAX_BYTES:
             raise Refused('licence-text-missing')
         data.decode('utf-8')
@@ -444,7 +455,19 @@ def choose_name(row, occupied):
     return name
 
 
+def attribution_credit(skill, row, folder, pin):
+    """Return the author and source lines an attribution licence asks for and the notice of its code examples."""
+    if candidate_licence_id(row['licence'], row['source']) not in ATTRIBUTION_LICENCES:
+        return '', ''
+    author = ' '.join(str(check_skills.front_matter((skill / 'SKILL.md').read_text(encoding='utf-8')).get('author') or '').split())
+    if not author:
+        raise Refused(f"attribution-author-missing: {row['licence']}")
+    credit = f'author: {author}\nsource: <https://github.com/{row["source"]}/tree/{pin}/{folder}>\n'
+    return credit, examples_notice(row['source'])
+
+
 def attribution(skill, row, folder, pin, note, fence_changed=False):
+    """Record source, commit, licence and changes in ORIGIN.md; correct the skill name if it differs from the folder."""
     md = skill / 'SKILL.md'
     text = md.read_text(encoding='utf-8')
     front = check_skills.FRONT.match(text)
@@ -461,8 +484,9 @@ def attribution(skill, row, folder, pin, note, fence_changed=False):
     if note:
         changes.append(note)
     changes.append('added provenance and licence attribution')
+    credit, notice = attribution_credit(skill, row, folder, pin)
     origin = (f'upstream: <https://github.com/{row["source"]}>\npath: {folder}\ncommit: {pin}\n'
-              f'licence: {row["licence"]}\nchanges: {"; ".join(changes)}\n')
+              f'licence: {row["licence"]}\n{credit}changes: {"; ".join(changes)}\n{notice}')
     (skill / 'ORIGIN.md').write_text(origin, encoding='utf-8')
 
 
@@ -660,7 +684,7 @@ def normalize_skill_markdown(root: Path, skill: Path) -> tuple[dict[str, list[st
     script = tool_dir / 'normalize.mjs'
     if not script.is_file():
         raise Refused('markdown-normalize')
-    patch_dir = (root / 'tools/skill-patches' / skill.name) if root is not None else None
+    patch_dir = (root / PATCHES_DIR / skill.name) if root is not None else None
     files = [
         path.relative_to(skill).as_posix()
         for path in sorted(skill.rglob('*'))[:MAX_ROWS]
@@ -949,6 +973,7 @@ def _check_staged_skill(skill: Path, template_dir: Path, licence_scan: check_ski
 
 def stage_one(row, pin, staging, inputs: StageInputs, spdx: str):
     """Stage one skill and locate its canonical SPDX template."""
+    row = row | {'licence': spdx}
     checkout, folder = checkout_for(inputs.checkouts, row, pin)
     name = choose_name(row, inputs.occupied)
     if inputs.apply:
@@ -979,12 +1004,14 @@ def initial_metadata(root):
 
 def add_metadata(reuse, credits_text, row, name, year):
     """Add a skill's REUSE annotation and update its upstream credits row."""
-    spdx = candidate_licence_id(row['licence'])
+    spdx = candidate_licence_id(row['licence'], row['source'])
     path_line = f'path = ["skills/{name}/**"]\n'
+    holder = row.get('author') or f"{row['source'].split('/')[0]} and contributors"
+    expression, holders = reuse_terms(spdx, f'{year} {holder}', row['source'])
     annotation = ('\n[[annotations]]\n' + path_line +
                   'precedence = "override"\n' +
-                  f'SPDX-FileCopyrightText = {json.dumps(year + " " + row["source"].split("/")[0] + " and contributors")}\n' +
-                  f'SPDX-License-Identifier = {json.dumps(spdx)}\n')
+                  f'SPDX-FileCopyrightText = {json.dumps(holders)}\n' +
+                  f'SPDX-License-Identifier = {json.dumps(expression)}\n')
     if path_line not in reuse:
         reuse = reuse + annotation
     url = f'https://github.com/{row["source"]}'
@@ -1467,7 +1494,7 @@ def evaluate(row, staging, stage: StageInputs, inputs: EvaluationInputs):
         if len(stage.occupied) >= check_skills.MAX_SKILLS:
             raise Refused('skill-count-limit')
         pin = inputs.pins[row['source']]
-        spdx = candidate_licence_id(row['licence'])
+        spdx = candidate_licence_id(row['licence'], row['source'])
         if spdx is None:
             raise Refused(f"licence {row['licence']} not recognised")
         skill, year, folder, state, template_dir = stage_one(row, pin, staging, stage, spdx)
@@ -1616,6 +1643,8 @@ def sync_licences(root: Path, reuse_text: str, runner=default_download_runner, *
 
 # Root metadata files publish stages and moves like every other output.
 METADATA_FILES = (REUSE_FILE, CREDITS_FILE)
+PATCHES_DIR = 'tools/skill-patches'
+REPLACED_DIR = 'replaced'  # where a refresh keeps the skills it replaces until its staging folder goes
 APPLY_LOCK_PREFIX = '.adopt-skills'
 APPLY_LOCK_NAME = f'{APPLY_LOCK_PREFIX}.lock'
 JOURNAL_NAME = '.adopt-publish.journal.json'
@@ -1991,8 +2020,11 @@ def _undo_journal_entry(
     if not _staged_rename_ran(source):
         return
     if kind == 'skill':
-        if path.is_dir():
-            shutil.rmtree(path)
+        if path.is_dir() and source is not None:
+            # Back to where it came from: a second recovery then sees that this step is done and leaves the skill
+            # put back in its place alone.
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(path, source)
     elif kind == 'licence':
         path.unlink(missing_ok=True)
     elif kind == 'backup':
@@ -2016,10 +2048,45 @@ def _collect_journal_undos(
     return steps
 
 
+def _moved_aside(root: Path, staging: Path) -> list[tuple[Path, Path]]:
+    """List the skills an interrupted refresh moved aside and did not replace, each with its place."""
+    replaced = staging / REPLACED_DIR
+    if staging.is_symlink() or replaced.is_symlink() or not replaced.is_dir():
+        return []
+    pairs = []
+    for kept in sorted(replaced.iterdir())[:check_skills.MAX_SKILLS]:
+        if kept.is_symlink() or not kept.is_dir() or not NAME.fullmatch(kept.name):
+            raise ValueError(f'{kept}: invalid replacement directory or symlink')
+        target = _journal_rel_path(root, f'{SKILLS_DIR}/{kept.name}', root / JOURNAL_NAME)
+        if not target.exists():
+            pairs.append((kept, target))
+    return pairs
+
+
+def _put_back_replaced(root: Path, staging: Path) -> None:
+    """Return the skills an interrupted refresh had moved aside."""
+    for kept, target in _moved_aside(root, staging):
+        os.replace(kept, target)
+
+
+def _recover_without_journal(root: Path, *, apply: bool) -> None:
+    """Return skills moved aside by a refresh that ended before it wrote its journal; a preview refuses instead."""
+    for staging in sorted(root.glob('.adopt-publish-*'))[:check_skills.MAX_SKILLS]:
+        if not _moved_aside(root, staging):
+            continue
+        if not apply:
+            raise ValueError(f'{staging}: interrupted refresh pending; rerun with --apply to put its skills back first')
+        _put_back_replaced(root, staging)
+        if not any((staging / REPLACED_DIR).iterdir()):
+            shutil.rmtree(staging)
+
+
 def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
     """Roll back an interrupted publication on --apply, or refuse preview when a journal exists."""
+    _check_output_symlinks(root)
     journal_path = root / JOURNAL_NAME
     if not journal_path.exists() and not journal_path.is_symlink():
+        _recover_without_journal(root, apply=apply)
         return
     if journal_path.is_symlink():
         raise _journal_error(journal_path, 'symlink refused')
@@ -2041,6 +2108,7 @@ def _reconcile_publish_journal(root: Path, *, apply: bool) -> None:
             failures.append((kind, target, other))
     if failures:
         raise _rollback_error(staging, failures, journal_path) from first_error
+    _put_back_replaced(root, staging)
     journal_path.unlink(missing_ok=True)
     if staging.exists():
         shutil.rmtree(staging)
@@ -2199,7 +2267,9 @@ def _evaluate_candidates(selected, stage: StageInputs, evaluation: EvaluationInp
             result, skill, year = evaluate(row, staging, stage, evaluation)
             rows.append(result)
             if skill is not None:
-                reuse, credits_text = add_metadata(reuse, credits_text, row, skill.name, year)
+                origin = check_skills.fields((skill / 'ORIGIN.md').read_text(encoding='utf-8'))
+                credited = row | {'author': origin.get('author', '')}
+                reuse, credits_text = add_metadata(reuse, credits_text, credited, skill.name, year)
                 stage.occupied.add(skill.name)
                 shutil.move(str(skill), saved / skill.name)
                 adopted_map[skill.name] = row

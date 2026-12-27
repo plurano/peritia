@@ -1,5 +1,5 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: skills/sshepherd
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
 licence: MIT
-changes: code fences without a language marked text; licence text from <https://github.com/Antheurus/sshepherd> at commit 492ae7b40da6965363ab0a8656be24326fa5a99b; added provenance and licence attribution
+changes: code fences without a language marked text; licence text from <https://github.com/Antheurus/sshepherd> at commit e03a20f2304900ac16d732c58af53e6fa8957b68; added provenance and licence attribution

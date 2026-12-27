@@ -12,6 +12,7 @@ need it only to survey or adopt skills in bulk; to add one skill by hand, see
 | 4. Find overlap | `tools/overlap.py` | groups of skills that serve the same use |
 | 5. Judge groups | `tools/judge_groups.py` | which member of a group to keep |
 | 6. Adopt | `tools/adopt_skills.py` | the skill folders with origin, credit and licence |
+| 7. Refresh | `tools/refresh_skills.py` | adopted skills at a newer upstream commit |
 
 Steps 2, 4 and 5 call a model. Every step pins its input, and an answer that
 cannot be checked is recorded as an error, never guessed.
@@ -304,6 +305,49 @@ run, and the next `--apply` first rolls the interrupted run back. If a recovery
 step fails, the journal and the backups stay in place and the message names
 them.
 
+## 7. Refresh
+
+`tools/refresh_skills.py` moves adopted skills to the commit that is checked out
+in `<folder>`:
+
+```bash
+python3 -B tools/refresh_skills.py --checkouts <folder> \
+  --source obra/superpowers
+```
+
+Without `--apply` it only reports. Every skill runs through the same staging and
+the same checks as an adoption, and it keeps its present copy when one of them
+fails. The report gives each skill a verdict:
+
+| Verdict | Meaning |
+| --- | --- |
+| `current` | the pin already names the checked-out commit |
+| `repinned` | the text is unchanged upstream, only the pin moves |
+| `refreshed` | new text, all checks passed |
+| `manual` | the skill holds an edit the tool cannot repeat; rebuild it by hand |
+| `licence` | upstream declares another licence, its licence file changed, or the skill names another source repository; read it, then name a declared licence with `--relicense` |
+| `refused` | the folder is gone upstream, or a check refuses the new text |
+
+The command exits with 1 when a skill was refused.
+
+An edit by hand is found in two ways. Either `ORIGIN.md` has a note the pipeline
+does not write itself, or the skill differs from upstream at the recorded commit.
+That comparison ignores only layout in Markdown files, such as list numbers and
+table rules, and takes the bytes of all others. A patched file must equal upstream
+plus its patch, and an upstream file that is gone here needs a note.
+
+With `--apply`, all accepted skills, `REUSE.toml`, `CREDITS.md` and the index move
+into place together. A failure puts the old copies back. After a hard kill the next
+`--apply` does so, and a run without it stops and says that this is pending.
+Commit before you refresh.
+
+### Changes of our own
+
+A change this library makes to an adopted skill lives in
+`tools/skill-patches/<skill>/<file>.patch`, so a refresh applies it again and
+stops when it no longer fits. The header of the patch names the reason and, for
+an idea taken from another project, that project with its commit and licence.
+
 ## Moving from older versions
 
 - Pass `--embed-model` with `--cache` when vectors decide copies, and
@@ -326,5 +370,5 @@ For callers of the Python modules:
 ## Tests
 
 The behaviour on this page is covered by `test_classify.py`, `test_overlap.py`,
-`test_judge_groups.py` and `test_adopt_skills.py` in
+`test_judge_groups.py`, `test_adopt_skills.py` and `test_refresh_skills.py` in
 [`tools/`](https://github.com/plurano/peritia/tree/main/tools).

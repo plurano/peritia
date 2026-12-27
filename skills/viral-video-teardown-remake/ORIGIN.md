@@ -1,5 +1,5 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/viral-video-teardown-remake
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
 licence: MIT-0
-changes: licence text from <https://github.com/beatra-ai/viral-video-remake-skill> at commit 18cc18563420d8c4344e5cfe5710fc16b5e67766; added provenance and licence attribution
+changes: applied review patches (SKILL.md (peritia-codacy-98-161301864269)); licence text from <https://github.com/beatra-ai/viral-video-remake-skill> at commit 9b14d4534c7733e51479caf988962042a7d175f1; added provenance and licence attribution

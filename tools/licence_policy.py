@@ -20,6 +20,8 @@ _GNU_SPDX_VARIANTS = {
     for base in GNU_WEAK_LICENCES | STRONG_LICENCES for suffix in ("only", "or-later")
 } | {base.upper(): (f"{base}-only", base) for base in GNU_WEAK_LICENCES}
 
+SPDX_IDS = frozenset(SPDX_TABLE) | {name for name, _ in _GNU_SPDX_VARIANTS.values()}
+
 LICENSE_FILENAMES = (
     "LICENSE", "LICENCE", "COPYING",
     "LICENSE.md", "LICENSE.txt", "LICENCE.md", "LICENCE.txt", "COPYING.txt",
@@ -29,11 +31,35 @@ LICENSE_FILE_PATTERN = re.compile(rf"\b{_LICENCE_BASENAME}\b", re.IGNORECASE)
 LICENSE_BASENAME_PATTERN = re.compile(rf"^{_LICENCE_BASENAME}$", re.IGNORECASE)
 
 CANDIDATE_LICENCE_CLASSES = ("permissive", "weak")
+# Attribution licences are read source by source: a repository joins ATTRIBUTION_SOURCES after a person
+# has read which of its files the licence covers. Skills under them carry text only, never code files. The
+# value is the copyright line of the MIT licence that covers the code examples inside that text.
+ATTRIBUTION_LICENCES = frozenset({"CC-BY-4.0"})
+ATTRIBUTION_SOURCES = {"sickn33/agentic-awesome-skills": "Copyright (c) 2026 Antigravity User"}
+EXAMPLES_LICENCE = "MIT"
+ATTRIBUTION_TEXT_SUFFIXES = (".md", ".txt")
+ATTRIBUTION_TEXT_FILES = ("agents/openai.yaml",)  # display name, description and prompt of the skill
 # Candidate discovery also searches free-form prose for filenames. Validation
 # permits only complete pointers, using the same filename grammar as discovery.
 LICENCE_POINTERS = re.compile(
     rf"(?:see license in |see |complete terms in )?(?P<name>{_LICENCE_BASENAME})", re.IGNORECASE,
 )
+
+
+def examples_notice(source: str) -> str:
+    """Return the licence of the code examples in the text of an attribution source, as Markdown for ORIGIN.md."""
+    template = Path(__file__).resolve().parent.parent / "LICENSES" / f"{EXAMPLES_LICENCE}.txt"
+    text = template.read_text(encoding="utf-8").strip()
+    text = text.replace("Copyright (c) <year> <copyright holders>", ATTRIBUTION_SOURCES[source.lower()])
+    quoted = "\n".join(f"> {line}".rstrip() for line in text.splitlines())
+    return f"\n# Licence of the code examples\n\nCode examples in the text of this skill keep the {EXAMPLES_LICENCE} licence of the source:\n\n{quoted}\n"
+
+
+def reuse_terms(spdx: str, holder: str, source: str) -> tuple[str, str | list[str]]:
+    """Return the licence expression and the copyright lines REUSE.toml states for a skill folder."""
+    if spdx not in ATTRIBUTION_LICENCES:
+        return spdx, holder
+    return f"{spdx} AND {EXAMPLES_LICENCE}", [holder, ATTRIBUTION_SOURCES[source.lower()].removeprefix("Copyright (c) ")]
 
 
 def licence_pointer_name(raw: str) -> str | None:
@@ -77,12 +103,22 @@ def licence_class(spdx: str) -> str:
     return "other"
 
 
-def candidate_licence_id(raw: str) -> str | None:
-    """Return a candidate SPDX ID safe to use as a canonical template filename."""
+def candidate_licence_id(raw: str, source: str = "") -> str | None:
+    """Return a candidate SPDX ID safe to use as a canonical template filename.
+
+    An attribution licence is a candidate only for a source whose terms were read.
+    """
     spdx, _, known = normalise_licence(raw)
     if known and licence_class(spdx) in CANDIDATE_LICENCE_CLASSES:
         return spdx
+    if known and spdx in ATTRIBUTION_LICENCES and source.lower() in ATTRIBUTION_SOURCES:
+        return spdx
     return None
+
+
+def is_attribution_text(path: str) -> bool:
+    """Tell whether a file of a skill folder is text that an attribution licence may cover."""
+    return path == "LICENSE" or path in ATTRIBUTION_TEXT_FILES or path.lower().endswith(ATTRIBUTION_TEXT_SUFFIXES)
 
 
 def find_folder_licence_file(folder: Path) -> Path | None:

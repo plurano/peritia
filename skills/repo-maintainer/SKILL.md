@@ -112,6 +112,12 @@ Run the repository's required pre-PR suite, then inspect the final diff for unre
 
 Use required checks and the repository-native merge path. A user request to “push to main” describes the desired final state; it does not bypass branch protection. For releases, use the scripted release workflow and verify external publication rather than inferring success from a local tag.
 
+When working from a fork, branch from the canonical repository and push to the fork. Permission for one step does not cover the next: creating a fork, pushing, opening a pull request, labelling and merging are separate. If a push is rejected, report the rule that rejected it. Do not retry it, switch the destination or use an exempt branch name.
+
+### 6. Triage the backlog when asked
+
+Read what the maintainers wrote in recent issues and pull requests first. Where their comments and the written policy differ, follow the comments and name the difference. Give each item one proposed outcome: merge, request changes, close, needs design, or accept. Propose it; closing or merging needs its own authorization.
+
 ## Stop Condition
 
 Finish when every in-scope finding is repaired or has one exact blocker, required validation passes, the remote integration path is verified when requested, and unrelated user work remains unchanged.

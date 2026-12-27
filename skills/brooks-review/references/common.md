@@ -165,7 +165,7 @@ and fixed structural headers from the template below (`Findings`, `Summary`,
 graph TD
     ...
 
-```text
+```
 
 ---
 

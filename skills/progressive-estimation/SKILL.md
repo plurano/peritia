@@ -266,6 +266,16 @@ need larger buffers due to wider actual/estimate spreads:
 Early-phase estimates have wider ranges. The skill widens min/max spread
 based on how well-defined the work is, preventing false precision.
 
+### Input Provenance
+
+Mark each number that goes into an estimate as stated, derived, assumed or unknown.
+
+- A result is only as good as its weakest input: one assumed input makes the total assumed.
+- Keep unknown items out of the total and list them next to it.
+- A configured maximum is not typical load. Ask for the typical value.
+- Turning a rate into a total needs the share of time it applies. State that share.
+- When two inputs contradict each other, ask about that first.
+
 ### Anti-Pattern Guards
 
 The skill warns against common estimation mistakes: oversized tasks,

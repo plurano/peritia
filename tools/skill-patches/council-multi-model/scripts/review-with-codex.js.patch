@@ -1,0 +1,127 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-codacy-98-161301864269
+# reason: probe only static Codex entry paths from the host search path and use command shim contents solely as confirmation
+--- a/scripts/review-with-codex.js
++++ b/scripts/review-with-codex.js
+@@ -115,32 +115,29 @@
+
+ // The quoted script path in an npm (`%dp0%\...`) or pnpm (`%~dp0\...`) cmd shim.
+ const CMD_SHIM_ENTRY = /"%(?:dp0%|~dp0)\\([^"%]+\.[cm]?js)"/gi;
+-const CODEX_PACKAGE_SEGMENT = '\\node_modules\\@openai\\codex\\';
+-
+-function windowsPathDirs(env) {
+-  const pathValue = env.PATH || env.Path || env.path || '';
+-  return pathValue
+-    .split(';')
++const CODEX_ENTRIES = ['js', 'mjs', 'cjs'].map((ext) =>
++  'node_modules\\@openai\\codex\\bin\\codex.' + ext);
++
++/** Keep absolute drive paths in search order and omit network and relative paths. */
++function windowsPathDirs() {
++  // Child environment overrides must never choose the executable we launch.
++  const pathValue = process.env.PATH || process.env.Path || process.env.path || '';
++  // Never resolve a relative PATH entry against the project or read a network share.
++  return pathValue.split(';')
+     .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
+-    .filter(Boolean)
+-    // cmd.exe resolves a relative entry against the caller's directory; the
+-    // spawns run from a temp dir, so the launcher must be absolute.
+-    .map((dir) => path.win32.resolve(dir));
+-}
+-
+-function readShimEntry(shimPath, readFile, exists) {
+-  let shim;
+-  try {
+-    shim = String(readFile(shimPath, 'utf8'));
+-  } catch {
+-    return null;
+-  }
+-  const shimDir = path.win32.dirname(shimPath);
++    .filter((dir) => /^[A-Za-z]:[\\/]/.test(dir))
++    .map((dir) => path.win32.normalize(dir));
++}
++
++/**
++ * The shim can confirm a known entry, but never supplies a filesystem path.
++ * Both npm and pnpm use quoted paths relative to their command shim.
++ */
++function shimNamesEntry(shim, name) {
+   for (const match of shim.matchAll(CMD_SHIM_ENTRY)) {
+-    const entry = path.win32.join(shimDir, match[1]);
+-    if (entry.toLowerCase().includes(CODEX_PACKAGE_SEGMENT) && exists(entry)) return entry;
+-  }
+-  return null;
++    if (match[1].toLowerCase() === name) return true;
++  }
++  return false;
+ }
+
+ /**
+@@ -150,8 +147,7 @@
+  * order, as cmd.exe would: `codex.exe` runs as-is, and a `codex.cmd` shim is
+  * replaced by node running the @openai/codex script it points to. A shim that
+  * points elsewhere is skipped; if no launchable Codex follows, that is an
+- * error rather than "not installed". Other platforms, and a Windows PATH with
+- * neither file, keep the bare `codex`.
++ * error rather than "not installed". Other platforms keep the bare `codex`.
+  */
+ function resolveCodexLauncher(dependencies = {}) {
+   const fallback = { command: 'codex', prefixArgs: [] };
+@@ -161,15 +157,24 @@
+   const readFile = dependencies.readFileSync || fs.readFileSync;
+   const execPath = dependencies.execPath || process.execPath;
+   let unlaunchableShim = null;
+-  for (const dir of windowsPathDirs(dependencies.env || process.env)) {
++  for (const dir of windowsPathDirs()) {
+     const exePath = path.win32.join(dir, 'codex.exe');
+     if (exists(exePath)) return { command: exePath, prefixArgs: [] };
+
+     const shimPath = path.win32.join(dir, 'codex.cmd');
+     if (!exists(shimPath)) continue;
+-    const entry = readShimEntry(shimPath, readFile, exists);
+-    if (entry) return { command: execPath, prefixArgs: [entry] };
+     unlaunchableShim = unlaunchableShim || shimPath;
++    let shim;
++    try {
++      shim = String(readFile(shimPath, 'utf8'));
++    } catch {
++      continue;
++    }
++    for (const name of CODEX_ENTRIES) {
++      if (!shimNamesEntry(shim, name)) continue;
++      const entry = path.win32.join(dir, name);
++      if (exists(entry)) return { command: execPath, prefixArgs: [entry] };
++    }
+   }
+   if (unlaunchableShim) {
+     throw new Error(
+@@ -177,7 +182,7 @@
+       + 'it does not point to an installed @openai/codex script'
+     );
+   }
+-  return fallback;
++  throw new Error('Codex CLI not found in a local, absolute Windows PATH directory');
+ }
+
+ function spawnCodex(spawn, launcher, args, options) {
+@@ -250,6 +255,10 @@
+   );
+ }
+
++/**
++ * Validate consent and packet limits, verify tool-free support, then run a
++ * timed review in a temporary directory and return the labelled response.
++ */
+ function runReview(prompt, options, dependencies = {}) {
+   if (!prompt.trim()) throw new Error('review packet is empty');
+   if (Buffer.byteLength(prompt, 'utf8') > MAX_PROMPT_BYTES) {
+@@ -263,7 +272,7 @@
+   const spawn = dependencies.spawnSync || spawnSync;
+   const environment = buildEnvironment(dependencies.env || process.env);
+   const verifySupport = dependencies.verifyToollessSupport || verifyToollessSupport;
+-  const launcher = resolveCodexLauncher({ ...dependencies, env: environment });
++  const launcher = resolveCodexLauncher(dependencies);
+   verifySupport({ spawnSync: spawn, env: environment, launcher });
+   const makeTemp = dependencies.mkdtempSync || fs.mkdtempSync;
+   const readFile = dependencies.readFileSync || fs.readFileSync;

@@ -344,6 +344,16 @@ const data = await withRetry(() => fetch('/api/data').then(r => r.json()), {
 })
 ```
 
+### Writes Whose Answer Got Lost
+
+A timeout on a write does not say whether the write happened. Retrying it blindly can create the record twice.
+
+1. Create one operation id before the first attempt and send the same id and the same payload every time. The server must store the id with the write and carry it out once; without that, do not retry.
+2. After a lost answer, ask the server for the result of that id before sending anything again.
+3. Send the write again only when the server says it does not know the id, and limit the attempts. The first attempt may still be running, which is why the same id has to go along.
+4. Treat 500, 502, 503 and 504 as a lost answer too: the write may have happened. After 429, wait for `Retry-After` and send the same id again. Any other 4xx is an answer; do not replay it.
+5. If the result stays unclear, report it as unknown, never as saved.
+
 ## User-Facing Error Messages
 
 Map error codes to human-readable messages. Keep technical details out of user-visible text.

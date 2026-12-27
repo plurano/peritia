@@ -1,5 +1,5 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/ai-logo-maker
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
 licence: MIT-0
-changes: licence text from <https://github.com/beatra-ai/ai-logo-maker-skill> at commit 953fd89ab89f5a60720eb4ee1660bb9b25664567; added provenance and licence attribution
+changes: applied review patches (SKILL.md (peritia-codacy-98-161301864269)); licence text from <https://github.com/beatra-ai/ai-logo-maker-skill> at commit 1b3adacba2d5cd39799abc730112cf784a7b1cf2; added provenance and licence attribution

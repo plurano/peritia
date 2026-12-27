@@ -1,5 +1,5 @@
 upstream: <https://github.com/obra/superpowers>
 path: skills/systematic-debugging
-commit: bb92a77741419a4ab5f06e711a283343f1ada0c3
+commit: 522986dabe61efd8bee711a6ffe30df679cf6195
 licence: MIT
-changes: dropped executable scripts condition-based-waiting-example.ts and find-polluter.sh; markdown formatting normalized for this repository's markdown gate (fence languages, blank lines, list numbering, table spacing, emphasis lines as headings), wording otherwise unchanged
+changes: dropped executable scripts condition-based-waiting-example.ts and find-polluter.sh and noted it where they are named; markdown formatting normalized for this repository's markdown gate (fence languages, blank lines, list numbering, table spacing, emphasis lines as headings), wording otherwise unchanged; applied review patches (SKILL.md (peritia-skill-packs-refresh-20261226))

@@ -1,5 +1,5 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/beatra
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
 licence: MIT-0
-changes: licence text from <https://github.com/beatra-ai/ai-media-generator-skill> at commit 0c76e9990715006a946b35ccb72047b6c93f3ea3; added provenance and licence attribution
+changes: applied review patches (SKILL.md (peritia-codacy-98-161301864269)); licence text from <https://github.com/beatra-ai/ai-media-generator-skill> at commit 5a887efd7f6c77114ae7838e305e5d354c173a7d; added provenance and licence attribution

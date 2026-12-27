@@ -23,6 +23,7 @@ const MARKDOWNLINT_ROOT_ENTRY = "./lib/exports.mjs";
 const MARKDOWNLINT_SYNC_ENTRY = "./lib/exports-sync.mjs";
 const NORMALIZE_CONFIG = Object.freeze({
   default: false,
+  MD012: true,
   MD022: true,
   MD031: true,
   MD032: true,

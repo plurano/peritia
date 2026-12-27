@@ -9,6 +9,9 @@ date_added: "2026-10-08"
 author: equibles
 tags: [finance, stocks, sec-filings, earnings-calls, insider-trading, 13f, rest-api, mcp]
 tools: [claude, cursor, gemini]
+license: CC-BY-4.0
+license_source: "https://github.com/sickn33/agentic-awesome-skills/blob/680176d8f9cf47178fe90b512460566cb3850980/LICENSE-CONTENT"
+license_attribution: "Original AAS prose contributed in PR #1837. Code and third-party material have separate terms."
 ---
 
 # Equibles: US Stock Market Data
@@ -28,6 +31,8 @@ The same data is available through a hosted MCP server and a JSON REST API. This
 - Do not use for order execution, crypto or non-US macro series. Equibles never places trades.
 
 ## Access and Authentication
+
+Confirm the current official API schema and plan before use; listed prices/limits and tool names are versioned guidance. Use an existing authorized connection; account setup is separate. Data is research evidence, not a trade recommendation. Cross-check material figures against the linked SEC filing, including amendments and units. Shell header expansion can expose credentials in process arguments: prefer the Python helper or a protected curl config, and never enable verbose tracing.
 
 ### MCP server (preferred when the client supports it)
 
@@ -55,7 +60,7 @@ The same data is available through a hosted MCP server and a JSON REST API. This
 ### Step 1: Search filings for the topic
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/AAPL/filings/search?query=tariffs&documentType=TenK&limit=3" \
   | jq '.data[] | {documentId, documentTypeName, filedDate, startLineNumber, url, text}'
 ```
@@ -65,7 +70,7 @@ Use `/v1/filings/search?query=...` (no ticker in the path) to search every compa
 ### Step 2: Read the surrounding lines
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/filings/$DOCUMENT_ID/lines?startLine=698&endLine=764" \
   | jq -r '.lines[] | "\(.number): \(.text)"'
 ```
@@ -75,7 +80,7 @@ Start at the excerpt's `startLineNumber` (Apple's tariff risk factor sat at line
 ### Step 3: Pull the numbers
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/MSFT/financial-statements/income?year=2025&period=FY" \
   | jq '{companyName, fiscalYear, fiscalPeriod, rows: [.data[] | {lineItem, value, unit, periodStart, periodEnd, form, filedDate}]}'
 ```
@@ -87,7 +92,7 @@ curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
 ### Example 1: Open-market insider trades
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/INTC/insider-transactions?startDate=2026-01-01&limit=100" \
   | jq '[.data[] | select(.isOpenMarketTrade) | {transactionDate, insiderName, role, transactionType, shares, pricePerShare, value}]'
 ```
@@ -97,7 +102,7 @@ Filter on `isOpenMarketTrade`. `transactionType` also labels conversions, tax wi
 ### Example 2: Top 13F holders
 
 ```bash
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/NVDA/institutional-holders?limit=10" \
   | jq '{reportDate: .meta.reportDate, holders: [.data[] | {name, shares, value, percentOfTotal}]}'
 ```
@@ -107,11 +112,11 @@ curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
 ### Example 3: An earnings call transcript
 
 ```bash
-EVENT=$(curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+EVENT=$(curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/stocks/NVDA/earnings-calls/2026/2")
 echo "$EVENT" | jq '{title, callDate, hasTranscript, transcriptDocumentId}'
 DOC=$(echo "$EVENT" | jq -r '.transcriptDocumentId')
-curl -s -H "Authorization: Bearer $EQUIBLES_API_KEY" \
+curl -s -H @<(printf 'Authorization: Bearer %s\n' "$EQUIBLES_API_KEY") \
   "https://api.equibles.com/v1/filings/$DOC/lines?startLine=1&endLine=200" \
   | jq -r '.lines[] | .text'
 ```
@@ -130,18 +135,21 @@ HEADERS = {"Authorization": f"Bearer {os.environ['EQUIBLES_API_KEY']}"}
 def equibles_get(path, **params):
     resp = requests.get(f"{BASE_URL}{path}", params=params, headers=HEADERS, timeout=30)
     if resp.status_code == 429:
-        raise RuntimeError("Daily request allowance used up; it resets at 00:00 UTC.")
+        raise RuntimeError("Rate limit reached; inspect Retry-After and current plan limits.")
     resp.raise_for_status()
     return resp.json()
 
 def equibles_get_all(path, page_size=100, **params):
     rows, offset = [], 0
-    while True:
+    for _ in range(100):  # bound cost and avoid malformed endless pagination
         body = equibles_get(path, limit=page_size, offset=offset, **params)
         rows += body["data"]
         if not body["meta"]["hasMore"]:
             return rows
+        if not body["data"]:
+            raise RuntimeError("Empty page claims more results; stop and inspect pagination")
         offset += page_size
+    raise RuntimeError("Page budget reached; narrow the query")
 
 prices = equibles_get_all("/stocks/AAPL/prices", startDate="2026-01-01")
 for bar in prices[:5]:

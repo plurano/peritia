@@ -45,15 +45,29 @@ Traffic is encrypted end-to-end with no central server or certificate authority.
 ```bash
 # Install WireGuard
 sudo apt update && sudo apt install wireguard -y
+```
 
-# Generate server keypair — create files with private permissions from the start
-sudo mkdir -p /etc/wireguard
-sudo sh -c 'umask 077; wg genkey > /etc/wireguard/server_private.key'
-sudo sh -c 'wg pubkey < /etc/wireguard/server_private.key > /etc/wireguard/server_public.key'
+In an authorized root shell, create a **new** server key pair and configuration.
+If any file exists, stop and review it before making a change. Keep keys out
+of shell history and version control. Replace the placeholder in a private
+editor before starting WireGuard.
 
-# Write server config — substitute the actual private key value
-# Do not store private keys in version control or share them
-sudo tee /etc/wireguard/wg0.conf << 'EOF'
+```bash
+(
+set -e
+set -o noclobber
+umask 077
+mkdir -p /etc/wireguard
+cd /etc/wireguard
+for file in server_private.key server_public.key wg0.conf; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        printf 'Review existing file: %s\n' "$file" >&2
+        exit 1
+    fi
+done
+wg genkey > server_private.key
+wg pubkey < server_private.key > server_public.key
+cat > wg0.conf << 'EOF'
 [Interface]
 Address = 10.8.0.1/24              # VPN subnet — server gets .1
 ListenPort = 51820
@@ -77,7 +91,7 @@ AllowedIPs = 10.8.0.2/32
 PublicKey = <laptop_public_key>
 AllowedIPs = 10.8.0.3/32
 EOF
-sudo chmod 600 /etc/wireguard/wg0.conf
+)
 
 # Replace eth0 with your actual outbound interface name
 # Check with: ip route show default
@@ -230,10 +244,10 @@ stays reachable after an IP change.
   #!/bin/sh
   set -eu
   . /etc/ddns.env
-  curl --fail --silent --show-error --max-time 10 \
+  printf '%s' "$DUCKDNS_TOKEN" | curl --fail --silent --show-error --max-time 10 \
     --get "https://www.duckdns.org/update" \
     --data-urlencode "domains=myhome" \
-    --data-urlencode "token=${DUCKDNS_TOKEN}" \
+    --data-urlencode "token@-" \
     --data-urlencode "ip="
 
   # Cron job:

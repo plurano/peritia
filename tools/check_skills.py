@@ -27,10 +27,15 @@ import yaml
 from markdown_it import MarkdownIt
 
 try:
+    from census import MARKDOWN_SUFFIXES
     from install_user_skills import read_install_set
     from licence_policy import (
+        ATTRIBUTION_LICENCES,
+        EXAMPLES_LICENCE,
         candidate_licence_id,
+        examples_notice,
         find_folder_licence_file,
+        is_attribution_text,
         licence_pointer_name,
     )
     from licence_text import (
@@ -42,10 +47,15 @@ try:
         verify_licence,
     )
 except ImportError:
+    from tools.census import MARKDOWN_SUFFIXES
     from tools.install_user_skills import read_install_set
     from tools.licence_policy import (
+        ATTRIBUTION_LICENCES,
+        EXAMPLES_LICENCE,
         candidate_licence_id,
+        examples_notice,
         find_folder_licence_file,
+        is_attribution_text,
         licence_pointer_name,
     )
     from tools.licence_text import (
@@ -78,10 +88,16 @@ AGENT_CONTROL_FILES = frozenset({
 FRONT = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
 FIELD = re.compile(r"^(?P<key>[a-z_]+):[^\S\r\n]*(?P<value>[^\r\n]*)$", re.MULTILINE)
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+GITHUB_SOURCE = re.compile(r"^<?https://github\.com/([^/\s>]+/[^/\s>]+?)(?:\.git)?/?>?$")
 INLINE_CODE = re.compile(r"`[^`]*`")
 MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 CHECKED_LINK_SUFFIXES = (".md", ".markdown", ".mdx", ".py", ".sh", ".mjs", ".js", ".ts")
 # run-time installs and remote code: a skill must use the tools the project already pins
+# A secret in an argument is readable for every user of the machine in the process list.
+SECRET_ARGUMENT = re.compile(
+    r"""(?<!\S)(?:-H|--header|-u|--user|--oauth2-bearer|-d|--data(?:-[a-z]+)?|-F|--form)[ \t=]*"""
+    r"""(?:"[^"\n]*|[^\s'"<>]*)\$\{?\w*(?:KEY|TOKEN|SECRET|PASS)\w*""", re.IGNORECASE,
+)
 FETCH = re.compile(r"\b(?:pip install|uv pip install|uvx |npx |npm install|pnpm add|yarn add|go install|cargo install|"
                    r"curl[^\n|]*\|\s*(?:ba)?sh|wget[^\n|]*\|\s*(?:ba)?sh)")
 
@@ -471,7 +487,7 @@ def _skill_md_link_problems(skill: Path, text: str) -> list[str]:
     return out
 
 
-def _front_licence_problem(meta: dict, spdx: str, path: Path | None) -> str | None:
+def _front_licence_problem(meta: dict, spdx: str, path: Path | None, source: str = "") -> str | None:
     """Require each front matter licence to be an agreeing ID or a complete pointer."""
     for key in ("license", "licence"):
         if key not in meta:
@@ -488,7 +504,7 @@ def _front_licence_problem(meta: dict, spdx: str, path: Path | None) -> str | No
             if name != path.name:
                 return f"{label} pointer names {name}, discovered {path.name}"
             continue
-        front_id = candidate_licence_id(raw)
+        front_id = candidate_licence_id(raw, source)
         if front_id is None:
             return f"{label} {raw} not recognised"
         if front_id != spdx:
@@ -552,16 +568,43 @@ def _licence_text_problem(path: Path, template_dir: Path, spdx: str,
     return None
 
 
-def _licence_problem(skill: Path, declared: str, meta: dict, template_dir: Path,
+def _attribution_problem(skill: Path, rec: dict[str, str], meta: dict) -> str | None:
+    """Require the credit an attribution licence asks for, and refuse anything but text under it."""
+    label = f"{skill.name}/ORIGIN.md: licence {rec['licence']}"
+    author = rec.get("author", "")
+    if not author:
+        return f"{label} needs 'author:'"
+    if author != " ".join(str(meta.get("author") or "").split()):
+        return f"{label}: author {author} disagrees with the front matter author {meta.get('author')}"
+    link = f"{rec.get('upstream', '').strip('<> ')}/tree/{rec.get('commit', '')}/{rec.get('path', '')}"
+    if rec.get("source", "").strip("<> ") != link:
+        return f"{label} needs 'source: <{link}>'"
+    source = GITHUB_SOURCE.search(rec.get("upstream", ""))[1]
+    if examples_notice(source) not in _normalize_line_endings(read_utf8(skill / "ORIGIN.md", MAX_ORIGIN_BYTES)):
+        return f"{label} needs the {EXAMPLES_LICENCE} notice for the code examples of {source}"
+    entries = list(islice(skill.rglob("*"), MAX_SKILL_ENTRIES + 1))
+    if len(entries) > MAX_SKILL_ENTRIES:
+        return f"{label}: more than {MAX_SKILL_ENTRIES} entries, too many to tell text from code"
+    for path in sorted(entries):
+        name = path.relative_to(skill).as_posix()
+        if not path.is_dir() and not is_attribution_text(name):
+            return f"{label} covers text only: {name} needs its own licence"
+    return None
+
+
+def _licence_problem(skill: Path, rec: dict[str, str], meta: dict, template_dir: Path,
                      scan: LicenceScan | None) -> str | None:
     """Report the first licence problem or record the verified SPDX ID."""
     if scan is not None:
         scan.checked.add(f"skills/{skill.name}/LICENSE")
-    spdx = candidate_licence_id(declared)
+    declared = rec["licence"]
+    match = GITHUB_SOURCE.search(rec.get("upstream", ""))
+    source = match[1] if match else ""
+    spdx = candidate_licence_id(declared, source)
     if spdx is None:
         return f"{skill.name}/ORIGIN.md: licence {declared} not recognised"
     path = find_folder_licence_file(skill)
-    if front_problem := _front_licence_problem(meta, spdx, path):
+    if front_problem := _front_licence_problem(meta, spdx, path, source):
         return f"{skill.name}/SKILL.md: {front_problem}"
     try:
         notices = scan.notices if scan is not None else read_licence_notices(skill.parent.parent)
@@ -569,9 +612,29 @@ def _licence_problem(skill: Path, declared: str, meta: dict, template_dir: Path,
         return str(exc)
     if problem := _licence_text_problem(path or (skill / "LICENSE"), template_dir, spdx, scan, notices):
         return problem
+    if spdx in ATTRIBUTION_LICENCES and (problem := _attribution_problem(skill, rec, meta)):
+        return problem
     if scan is not None:
         scan.verified[spdx] += 1
     return None
+
+
+def _secret_argument_problems(skill: Path) -> list[str]:
+    """Report commands in the Markdown of a skill that pass a secret as an argument."""
+    problems = []
+    for path in sorted(islice(skill.rglob("*"), MAX_SKILL_ENTRIES)):
+        if path.suffix.lower() not in MARKDOWN_SUFFIXES or not path.is_file():
+            continue
+        label = f"{skill.name}/{path.relative_to(skill).as_posix()}"
+        try:
+            text = read_utf8(path, MAX_SKILL_MD_BYTES, refuse_links=True)
+        except (OSError, ValueError) as error:
+            problems.append(f"{label}: {error}")
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if SECRET_ARGUMENT.search(line):
+                problems.append(f"{label}:{n}: passes a secret as a command argument")
+    return problems
 
 
 def _skill_content_problems(skill: Path, text: str, meta: dict) -> list[str]:
@@ -585,6 +648,7 @@ def _skill_content_problems(skill: Path, text: str, meta: dict) -> list[str]:
     for n, line in enumerate(text.splitlines(), 1):
         if FETCH.search(line):
             out.append(f"{skill.name}/SKILL.md:{n}: installs or fetches code at run time")
+    out.extend(_secret_argument_problems(skill))
     out.extend(_skill_md_link_problems(skill, text))
     out.extend(_workbench_problems(skill))
     return out
@@ -603,7 +667,7 @@ def _origin_problems(skill: Path, meta: dict, template_dir: Path,
            for key in ("upstream", "path", "commit", "licence", "changes") if not rec.get(key)]
     if rec.get("commit") and not COMMIT.match(rec["commit"]):
         out.append(f"{skill.name}/ORIGIN.md: commit must be the full 40-hex SHA")
-    if (declared := rec.get("licence")) and (problem := _licence_problem(skill, declared, meta, template_dir, licence_scan)):
+    if rec.get("licence") and (problem := _licence_problem(skill, rec, meta, template_dir, licence_scan)):
         out.append(problem)
     return out
 
@@ -1146,6 +1210,86 @@ class _LicenceRegressionTests(unittest.TestCase):
                 (self.templates / f"{spdx}.txt").write_text(self.mit, encoding="utf-8")
                 self.assertIsNone(candidate_licence_id(spdx))
                 self._refused(self._plant(self.mit, spdx), f"licence {spdx} not recognised")
+
+    def test_a_secret_is_not_a_command_argument(self):
+        """Refuse a key in the arguments of a command, in any Markdown file; accept it on a file descriptor."""
+        skill = self._plant(self.mit, "MIT")
+        guide = skill / "guide.md"
+        for line in ('curl -H "Authorization: Bearer $API_KEY" x', 'curl --data-urlencode "token=${DNS_TOKEN}" x',
+                     'curl -u "me:$PASSWORD" x'):
+            with self.subTest(line=line):
+                guide.write_text(f"{line}\n", encoding="utf-8")
+                self._refused(skill, "guide.md:1: passes a secret as a command argument")
+        guide.write_text("curl -H @<(printf 'Authorization: Bearer %s\\n' \"$API_KEY\") -H \"Accept: text/plain\" x\n"
+                         "printf '%s' \"$DNS_TOKEN\" | curl --data-urlencode \"token@-\" x\n", encoding="utf-8")
+        self.assertEqual(skill_problems(skill), [])
+
+    def test_secret_argument_boundaries(self):
+        """Check form fields, raw variables, related Markdown suffixes and bounded reads."""
+        skill = self._plant(self.mit, "MIT")
+        for suffix, line in ((".mdx", "curl -F key=$API_KEY"), (".markdown", "curl --oauth2-bearer $TOKEN"),
+                             (".MD", "curl -u me:$PASS")):
+            guide = skill / ("guide" + suffix)
+            guide.write_text(line, encoding="utf-8")
+            self._refused(skill, f"{guide.name}:1: passes a secret as a command argument")
+            guide.write_text('other --note-H "$TOKEN"', encoding="utf-8")
+            self.assertEqual(_secret_argument_problems(skill), [])
+        with patch(f"{__name__}.MAX_SKILL_MD_BYTES", 4):
+            self.assertTrue(any("guide.MD exceeds" in error for error in _secret_argument_problems(skill)))
+
+    def _plant_attributed(self, **changes) -> Path:
+        """Plant a CC-BY-4.0 skill from the reviewed source, with some provenance fields replaced."""
+        text = _fixture_licence("CC-BY-4.0")
+        (self.templates / "CC-BY-4.0.txt").write_text(text, encoding="utf-8")
+        skill = self._plant(text, "CC-BY-4.0", front="author: Ada\nlicense: CC-BY-4.0\n")
+        upstream, commit = "https://github.com/sickn33/agentic-awesome-skills", "a" * 40
+        fields_ = {"upstream": f"<{upstream}>", "path": "skills/x", "commit": commit, "licence": "CC-BY-4.0",
+                   "author": "Ada", "source": f"<{upstream}/tree/{commit}/skills/x>", "changes": "none"} | changes
+        (skill / "ORIGIN.md").write_text("".join(f"{k}: {v}\n" for k, v in fields_.items() if v)
+                                         + examples_notice("sickn33/agentic-awesome-skills"), encoding="utf-8")
+        return skill
+
+    def test_attribution_licence_needs_credit_text_and_a_read_source(self):
+        """Accept CC-BY-4.0 text with its credit; refuse missing credit, code and unread sources."""
+        self.assertEqual(skill_problems(self._plant_attributed()), [])
+        for changes, message in (
+            ({"author": ""}, "needs 'author:'"),
+            ({"author": "Bob"}, "author Bob disagrees with the front matter author Ada"),
+            ({"source": ""}, "needs 'source: <https://github.com/sickn33/agentic-awesome-skills/tree/"),
+            ({"commit": "b" * 40}, "needs 'source: <"),
+            ({"upstream": "<https://github.com/o/r>"}, "licence CC-BY-4.0 not recognised"),
+            ({"upstream": "<https://example.org/github.com/sickn33/agentic-awesome-skills>"}, "licence CC-BY-4.0 not recognised"),
+        ):
+            with self.subTest(changes=changes):
+                self._refused(self._plant_attributed(**changes), message)
+        skill = self._plant_attributed()
+        origin = (skill / "ORIGIN.md").read_text(encoding="utf-8")
+        self.assertIn("Copyright (c) 2026 Antigravity User", origin)
+        (skill / "ORIGIN.md").write_text(origin.replace("The above copyright notice", "This notice"), encoding="utf-8")
+        self._refused(skill, "needs the MIT notice for the code examples of sickn33/agentic-awesome-skills")
+        skill = self._plant_attributed()
+        (skill / "run.py").write_text("print()\n", encoding="utf-8")
+        self._refused(skill, "covers text only: run.py needs its own licence")
+
+    def test_attribution_author_must_be_named(self):
+        """Refuse an empty front matter author, and compare a wrapped one by its words."""
+        skill = self._plant_attributed(author="None")
+        markdown = skill / "SKILL.md"
+        text = markdown.read_text(encoding="utf-8")
+        markdown.write_text(text.replace("author: Ada\n", "author:\n"), encoding="utf-8")
+        self._refused(skill, "disagrees with the front matter author")
+        skill = self._plant_attributed(author="Ada Lovelace")
+        markdown.write_text(text.replace("author: Ada\n", 'author: "Ada  Lovelace"\n'), encoding="utf-8")
+        self.assertEqual(skill_problems(skill), [])
+
+    def test_attribution_looks_at_every_file(self):
+        """Refuse a folder too large to look through instead of passing over its last files."""
+        skill = self._plant_attributed()
+        with patch(f"{__name__}.MAX_SKILL_ENTRIES", len(list(skill.rglob("*")))):
+            self.assertEqual(skill_problems(skill), [])
+        rec = fields((skill / "ORIGIN.md").read_text(encoding="utf-8"))
+        with patch(f"{__name__}.MAX_SKILL_ENTRIES", 1):
+            self.assertIn("more than 1 entries", _attribution_problem(skill, rec, {"author": "Ada"}))
 
     def test_pointer_requires_discovered_file(self):
         """Require the declared pointer and discovered licence file to agree."""

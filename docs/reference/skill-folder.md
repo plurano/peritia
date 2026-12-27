@@ -17,7 +17,7 @@ One `key: value` per line:
 ```text
 upstream: <https://github.com/obra/superpowers>
 path: skills/systematic-debugging
-commit: bb92a77741419a4ab5f06e711a283343f1ada0c3
+commit: 522986dabe61efd8bee711a6ffe30df679cf6195
 licence: MIT
 changes: dropped two executable scripts; Markdown formatting normalised
 ```
@@ -44,6 +44,29 @@ Related Rights` stay in the body comparison.
 
 Adoption lists each proposed notice in its report and writes a sorted register
 without duplicates. Review each new line in the diff.
+
+### CC BY 4.0
+
+Creative Commons Attribution 4.0 asks for credit with every copy. A skill under
+this licence is accepted only when
+
+- its upstream is listed in `ATTRIBUTION_SOURCES` in
+  [`tools/licence_policy.py`](https://github.com/plurano/peritia/blob/main/tools/licence_policy.py),
+  added after the terms of that source were read,
+- `ORIGIN.md` has two more lines, `author:` as named in the front matter of
+  `SKILL.md`, and `source:` with a link to the folder at the pinned commit,
+- `changes:` says what this library changed,
+- `ORIGIN.md` carries the licence notice of the code examples in the text, and
+- the folder holds text only. A code file needs a licence of its own.
+
+`REUSE.toml` names the author and the owner of the code examples as copyright
+holders, under `CC-BY-4.0 AND MIT`.
+
+The licence of `sickn33/agentic-awesome-skills` splits its content: original code
+stays under MIT, all other content is CC BY 4.0 unless a file says otherwise. A
+short code example inside a `SKILL.md` therefore keeps the MIT terms of that
+repository, and `ORIGIN.md` repeats its copyright line and the permission text. The upstream front matter ships unchanged, so a
+`license_attribution` line in it stays with the skill.
 
 ### Reviewed variants
 

@@ -1,5 +1,30 @@
 upstream: <https://github.com/sickn33/agentic-awesome-skills>
 path: plugins/agentic-awesome-skills-claude/skills/diagnose-android-overheating
-commit: a3072641b750a1fb2f6ce695a5f984ea3d4c3ec1
-licence: MIT
-changes: added provenance and licence attribution
+commit: 750863cdbb8724b6973d95e88911fbe5d76199c0
+licence: CC-BY-4.0
+author: Antigravity Awesome Skills maintainers
+source: <https://github.com/sickn33/agentic-awesome-skills/tree/750863cdbb8724b6973d95e88911fbe5d76199c0/plugins/agentic-awesome-skills-claude/skills/diagnose-android-overheating>
+changes: licence text CC-BY-4.0 from the SPDX licence list, as upstream ships no full text for this skill; added provenance and licence attribution
+
+# Licence of the code examples
+
+Code examples in the text of this skill keep the MIT licence of the source:
+
+> MIT License
+>
+> Copyright (c) 2026 Antigravity User
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+> associated documentation files (the "Software"), to deal in the Software without restriction, including
+> without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+> following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial
+> portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+> LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+> EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+> IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+> USE OR OTHER DEALINGS IN THE SOFTWARE.

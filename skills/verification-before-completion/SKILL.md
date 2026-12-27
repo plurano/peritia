@@ -108,6 +108,20 @@ Skip any step = lying, not verifying
 ❌ Trust agent report
 ```
 
+**Checks that ran elsewhere, or not at all:**
+
+```text
+✅ "Unit tests pass here (34/34). The hosted build is still pending."
+❌ "CI will cover the rest" (a pending or skipped check is missing evidence)
+```
+
+**A new check or gate:**
+
+```text
+✅ Run it on a known violation (MUST FAIL) → Run it on a clean case (pass) → Call it enforced
+❌ "The rule is in the config" (nobody has seen it stop anything)
+```
+
 ## When To Apply
 
 **ALWAYS before:**

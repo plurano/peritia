@@ -128,6 +128,10 @@ This step is complete when tests cover sibling-prefix paths, nested `..`, absolu
 
 This step is complete when file-mode checks, forced-error cleanup tests, and log-capture tests show that secret values never persist outside the approved boundary.
 
+Where you can, keep credentials out of the agent process: let a gateway or proxy add them to outgoing requests. Search the agent's code for direct HTTP clients to find the calls that still need a secret of their own.
+
+When a policy check fails, never widen the access to make it pass. Record a rule the policy language cannot express as open, and count an incomplete check as not verified.
+
 ### 5. Bound and Sanitize Tool Output
 
 Read tool output with a byte limit rather than collecting an unbounded stream. Preserve structured fields, remove disallowed control characters, and append an explicit truncation marker with the original byte count. Keep a content hash when later forensic comparison matters.

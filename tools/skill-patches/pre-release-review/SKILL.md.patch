@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -74,7 +74,7 @@
+    that commit to the head commit.
+ 4. If the user provides no scope, compare the previous usable release tag to `HEAD`.
+ 5. Resolve base and head to immutable full SHAs and record both. For PRs use the actual PR merge-base comparison; an endpoint base..head diff is a different scope when branches diverge. Explicit ranges keep their requested meaning. Tag creator date alone is not release chronology: check ancestry and the project release convention.
+-5. Choose the previous usable release tag carefully:
++6. Choose the previous usable release tag carefully:
+    - Prefer the repository's visible release-tag convention when one is obvious, such as semantic
+      versions, `v*`, or `release-*`. If tag naming is mixed, state the assumption.
+    - If `HEAD` is exactly at one or more tags, treat those as the current release point and compare

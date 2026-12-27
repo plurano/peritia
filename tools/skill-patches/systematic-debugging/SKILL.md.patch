@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
+# SPDX-License-Identifier: EUPL-1.2
+# threads: peritia-skill-packs-refresh-20261226
+# ideas from: aws/agent-toolkit-for-aws at 554ab0a7d67c5f12181c09873c1cf19afa3b270a (Apache-2.0)
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -121,6 +121,15 @@
+    - What called this with bad value?
+    - Keep tracing up until you find the source
+    - Fix at source, not at symptom
++
++6. **Separate What You Read from What You Infer**
++
++   - Note the source of each claim: the file, log line or query that shows it
++   - Mark a mechanism you did not read as `UNVERIFIED`
++   - Check what is actually deployed; the newest stored version may not be running
++   - After a deploy, read the logs before the traces: a crash at startup leaves no new trace
++   - Count affected things and raw log lines separately
++   - Before you name the root cause, reread it against every fact you collected
+ 
+ ### Phase 2: Pattern Analysis
+ 
