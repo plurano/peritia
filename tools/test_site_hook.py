@@ -14,6 +14,7 @@ class SiteHookTests(unittest.TestCase):
     """Each test builds a small library in a temporary folder."""
 
     def setUp(self) -> None:
+        """Build a library of three skills from two sources, with one of them in the install set."""
         holder = tempfile.TemporaryDirectory()
         self.addCleanup(holder.cleanup)
         self.root = Path(holder.name)
@@ -34,17 +35,21 @@ class SiteHookTests(unittest.TestCase):
         return site_hook.render(text, self.root, URL)
 
     def test_page_without_marker_is_unchanged(self) -> None:
+        """A page that asks for no list passes through as it is."""
         self.assertEqual(self.render("# Page\n"), "# Page\n")
 
     def test_count(self) -> None:
+        """The count marker becomes the number of skill folders."""
         self.assertEqual(self.render("<!-- skills:count --> skills"), "3 skills")
 
     def test_install_set_lists_only_named_skills(self) -> None:
+        """The short list links the skills of install-set.txt and leaves out the rest."""
         page = self.render("<!-- skills:install-set -->")
         self.assertIn(f'<a href="{URL}/tree/main/skills/gamma">gamma</a>', page)
         self.assertNotIn("alpha", page)
 
     def test_library_groups_by_source_largest_first(self) -> None:
+        """Sources with more skills come first; skills are in alphabetical order."""
         page = self.render("<!-- skills:library -->")
         self.assertLess(page.index("## owner/two"), page.index("## owner/one"))
         self.assertLess(page.index(">beta<"), page.index(">gamma<"))
@@ -67,16 +72,19 @@ class SiteHookTests(unittest.TestCase):
             self.render("<!-- skills:count -->")
 
     def test_upstream_text_is_escaped(self) -> None:
+        """Markup in an upstream description is shown as text and never runs."""
         self.add("alpha", "'<script>alert(1)</script> & [x](y)'", "owner/one")
         page = self.render("<!-- skills:library -->")
         self.assertNotIn("<script>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt; &amp;", page)
 
     def test_multi_line_description_becomes_one_line(self) -> None:
+        """A YAML block description fits into one table cell."""
         self.add("alpha", "|\n  one\n\n  two", "owner/one")
         self.assertIn("<td>one two</td>", self.render("<!-- skills:library -->"))
 
     def test_defects_stop_the_build(self) -> None:
+        """An unknown marker, an unknown skill, a missing licence or description is an error."""
         cases = {
             "unknown marker": ("<!-- skills:other -->", lambda: None),
             "lacks": ("<!-- skills:install-set -->", lambda: (self.root / "install-set.txt").write_text("nope\n")),
@@ -91,10 +99,12 @@ class SiteHookTests(unittest.TestCase):
                     self.render(page)
 
     def test_empty_library_stops_the_build(self) -> None:
+        """A folder without skills is an error, not an empty page."""
         with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(ValueError, "no skills under"):
             site_hook.render("<!-- skills:count -->", Path(empty), URL)
 
     def test_this_library_renders(self) -> None:
+        """The real skill folders and install set can be read without an error."""
         library = site_hook.read_library(site_hook.ROOT)
         self.assertEqual(len(library), len(list((site_hook.ROOT / "skills").glob("*/SKILL.md"))))
         self.assertTrue(site_hook.read_install_set(site_hook.ROOT, library))

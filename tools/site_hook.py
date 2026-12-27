@@ -119,6 +119,7 @@ def render(markdown: str, root: Path, repo_url: str) -> str:
     }
 
     def replace(match: re.Match[str]) -> str:
+        """Return the text for one marker; an unknown name stops the build."""
         if match[1] not in values:
             raise ValueError(f"unknown marker {match[0]}")
         return values[match[1]]()

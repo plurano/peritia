@@ -47,11 +47,13 @@ class CachedReader:
     """
 
     def __init__(self, reader, folder: Path):
+        """Keep the reader that asks the forge and the folder for its answers."""
         self.reader = reader
         self.folder = folder
         self.missing: dict[str, Exception] = {}
 
     def __call__(self, endpoint: str) -> Any:
+        """Return the answer for one endpoint, from the folder when it is less than a day old."""
         if endpoint in self.missing:
             raise self.missing[endpoint]
         kept = self.folder / f'{hashlib.sha256(endpoint.encode()).hexdigest()}.json'
@@ -106,6 +108,7 @@ def declared_licence(text: str) -> str:
 def same_text(old: Path, new: Path) -> bool:
     """Compare two skill folders, leaving out ORIGIN.md."""
     def files(folder: Path) -> dict[str, bytes]:
+        """Map each path below folder to its bytes."""
         return {path.relative_to(folder).as_posix(): path.read_bytes() for path in sorted(folder.rglob('*'))
                 if path.is_file() and path.name != 'ORIGIN.md'}
     return files(old) == files(new)
