@@ -27,6 +27,7 @@ import yaml
 from markdown_it import MarkdownIt
 
 try:
+    from census import MARKDOWN_SUFFIXES
     from install_user_skills import read_install_set
     from licence_policy import (
         ATTRIBUTION_LICENCES,
@@ -46,6 +47,7 @@ try:
         verify_licence,
     )
 except ImportError:
+    from tools.census import MARKDOWN_SUFFIXES
     from tools.install_user_skills import read_install_set
     from tools.licence_policy import (
         ATTRIBUTION_LICENCES,
@@ -92,8 +94,10 @@ MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 CHECKED_LINK_SUFFIXES = (".md", ".markdown", ".mdx", ".py", ".sh", ".mjs", ".js", ".ts")
 # run-time installs and remote code: a skill must use the tools the project already pins
 # A secret in an argument is readable for every user of the machine in the process list.
-SECRET_ARGUMENT = re.compile(r"""(?:-H|--header|-u|--user|--oauth2-bearer|-d|--data(?:-[a-z]+)?|--form)[ =]?"[^"\n]*"""
-                             r"""\$\{?\w*(?:KEY|TOKEN|SECRET|PASS)\w*""", re.IGNORECASE)
+SECRET_ARGUMENT = re.compile(
+    r"""(?<!\S)(?:-H|--header|-u|--user|--oauth2-bearer|-d|--data(?:-[a-z]+)?|-F|--form)[ \t=]*"""
+    r"""(?:"[^"\n]*|[^\s'"<>]*)\$\{?\w*(?:KEY|TOKEN|SECRET|PASS)\w*""", re.IGNORECASE,
+)
 FETCH = re.compile(r"\b(?:pip install|uv pip install|uvx |npx |npm install|pnpm add|yarn add|go install|cargo install|"
                    r"curl[^\n|]*\|\s*(?:ba)?sh|wget[^\n|]*\|\s*(?:ba)?sh)")
 
@@ -617,10 +621,20 @@ def _licence_problem(skill: Path, rec: dict[str, str], meta: dict, template_dir:
 
 def _secret_argument_problems(skill: Path) -> list[str]:
     """Report commands in the Markdown of a skill that pass a secret as an argument."""
-    return [f"{skill.name}/{path.relative_to(skill).as_posix()}:{n}: passes a secret as a command argument"
-            for path in sorted(islice(skill.rglob("*.md"), MAX_SKILL_ENTRIES)) if path.is_file()
-            for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
-            if SECRET_ARGUMENT.search(line)]
+    problems = []
+    for path in sorted(islice(skill.rglob("*"), MAX_SKILL_ENTRIES)):
+        if path.suffix.lower() not in MARKDOWN_SUFFIXES or not path.is_file():
+            continue
+        label = f"{skill.name}/{path.relative_to(skill).as_posix()}"
+        try:
+            text = read_utf8(path, MAX_SKILL_MD_BYTES, refuse_links=True)
+        except (OSError, ValueError) as error:
+            problems.append(f"{label}: {error}")
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if SECRET_ARGUMENT.search(line):
+                problems.append(f"{label}:{n}: passes a secret as a command argument")
+    return problems
 
 
 def _skill_content_problems(skill: Path, text: str, meta: dict) -> list[str]:
@@ -1209,6 +1223,19 @@ class _LicenceRegressionTests(unittest.TestCase):
         guide.write_text("curl -H @<(printf 'Authorization: Bearer %s\\n' \"$API_KEY\") -H \"Accept: text/plain\" x\n"
                          "printf '%s' \"$DNS_TOKEN\" | curl --data-urlencode \"token@-\" x\n", encoding="utf-8")
         self.assertEqual(skill_problems(skill), [])
+
+    def test_secret_argument_boundaries(self):
+        """Check form fields, raw variables, related Markdown suffixes and bounded reads."""
+        skill = self._plant(self.mit, "MIT")
+        for suffix, line in ((".mdx", "curl -F key=$API_KEY"), (".markdown", "curl --oauth2-bearer $TOKEN"),
+                             (".MD", "curl -u me:$PASS")):
+            guide = skill / ("guide" + suffix)
+            guide.write_text(line, encoding="utf-8")
+            self._refused(skill, f"{guide.name}:1: passes a secret as a command argument")
+            guide.write_text('other --note-H "$TOKEN"', encoding="utf-8")
+            self.assertEqual(_secret_argument_problems(skill), [])
+        with patch(f"{__name__}.MAX_SKILL_MD_BYTES", 4):
+            self.assertTrue(any("guide.MD exceeds" in error for error in _secret_argument_problems(skill)))
 
     def _plant_attributed(self, **changes) -> Path:
         """Plant a CC-BY-4.0 skill from the reviewed source, with some provenance fields replaced."""
