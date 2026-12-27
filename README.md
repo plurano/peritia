@@ -25,8 +25,8 @@ this repository holds more than 250, and you can copy any of them as a folder.
 
 ## Get started
 
-You need Git and Python 3.10 or later. Get the repository and preview the
-install:
+You need Git and Python 3.10 or later, on Windows Python 3.12 or later. Get the
+repository and preview the install:
 
 ```bash
 git clone https://github.com/plurano/peritia.git
@@ -34,8 +34,9 @@ cd peritia
 python3 tools/install_user_skills.py plan --tag v0.1.0
 ```
 
-This only prints what would happen: which coding clients it found, how many
-skills each would get, and in which folder.
+This only prints what would happen: for each coding client on your machine, how
+many skills it would get and in which folder. A client that is not installed is
+skipped.
 
 Then install them and check the result. If you already have a skill of the same
 name, the installer keeps yours and skips its own:

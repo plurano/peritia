@@ -12,3 +12,6 @@ from this list, [copy its folder](../install.md#use-one-skill-in-one-project).
 <div id="skill-filter"></div>
 
 <!-- skills:library -->
+The list is built with the documentation site:
+[open it there](https://plurano.github.io/peritia/skills/library/).
+<!-- /skills -->

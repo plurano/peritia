@@ -24,10 +24,11 @@ from typing import Any, NamedTuple
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-MARKER = re.compile(r"<!-- skills:([a-z-]+) -->")
+# Text between a marker and its end marker is what a reader of the plain file sees; the site replaces it.
+MARKER = re.compile(r"<!-- skills:([a-z-]+) -->(?:(?:(?!<!-- skills:).)*?<!-- /skills -->)?", re.DOTALL)
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.DOTALL)
-UPSTREAM = re.compile(r"^upstream:\s*<?https://github\.com/([\w.-]+/[\w.-]+?)/?>?\s*$", re.MULTILINE)
-LICENCE = re.compile(r"^licence:\s*(\S.*?)\s*$", re.MULTILINE)
+UPSTREAM = re.compile(r"^upstream:[^\S\n]*<?https://github\.com/([\w.-]+/[\w.-]+?)/?>?[^\S\n]*$", re.MULTILINE)
+LICENCE = re.compile(r"^licence:[^\S\n]*(\S.*?)[^\S\n]*$", re.MULTILINE)
 # A skill written in this repository has no upstream and carries the repository's own licence.
 OWN = re.compile(r"^upstream:[^\S\n]*own[^\S\n]*$", re.MULTILINE)
 OWN_LICENCE = "EUPL-1.2"
@@ -44,14 +45,14 @@ class Skill(NamedTuple):
 
 def read_skill(folder: Path) -> Skill:
     """Read one skill folder; a missing value is an error that names the folder."""
-    front = FRONT_MATTER.match((folder / "SKILL.md").read_text(encoding="utf-8"))
+    front = FRONT_MATTER.match((folder / "SKILL.md").read_text(encoding="utf-8-sig"))
     if front is None:
         raise ValueError(f"{folder.name}: SKILL.md has no front matter")
     fields = yaml.safe_load(front[1])
     if not isinstance(fields, dict):
         raise ValueError(f"{folder.name}: the front matter of SKILL.md is not a mapping")
     description = fields.get("description")
-    origin = (folder / "ORIGIN.md").read_text(encoding="utf-8")
+    origin = (folder / "ORIGIN.md").read_text(encoding="utf-8-sig")
     source, licence = UPSTREAM.search(origin), LICENCE.search(origin)
     if not isinstance(description, str) or not description.strip():
         raise ValueError(f"{folder.name}: SKILL.md has no description")
@@ -107,9 +108,10 @@ def library_sections(library: list[Skill], repo_url: str) -> str:
         if not source:
             sections.append(f"## Written for this library\n\n{table(skills, repo_url)}")
             continue
+        shown = source.replace("_", r"\_")  # an underscore at an edge would start emphasis
         noun = "skill" if len(skills) == 1 else "skills"
-        intro = f"{len(skills)} {noun} from [github.com/{source}](https://github.com/{source})."
-        sections.append(f"## {source}\n\n{intro}\n\n{table(skills, repo_url)}")
+        intro = f"{len(skills)} {noun} from [github.com/{shown}](https://github.com/{source})."
+        sections.append(f"## {shown}\n\n{intro}\n\n{table(skills, repo_url)}")
     return "\n\n".join(sections)
 
 
@@ -127,7 +129,7 @@ def render(markdown: str, root: Path, repo_url: str) -> str:
     def replace(match: re.Match[str]) -> str:
         """Return the text for one marker; an unknown name stops the build."""
         if match[1] not in values:
-            raise ValueError(f"unknown marker {match[0]}")
+            raise ValueError(f"unknown marker {match[1]}")
         return values[match[1]]()
 
     return MARKER.sub(replace, markdown)
