@@ -87,7 +87,12 @@ async function testDocumentBoundaries(page, clean, expected) {
     main.append(document.querySelector("link[rel=canonical]"), document.querySelector("meta"));
   });
   assert.deepEqual(await page.evaluate(checkPage, expected), ["missing description", "wrong or missing canonical"]);
-  await page.setContent(clean.replace("<main>", '<main><article>Only this text</article>'));
+  await page.setContent(clean);
+  await page.locator("main").evaluate((main) => {
+    const article = document.createElement("article");
+    article.textContent = "Only this text";
+    main.prepend(article);
+  });
   assert.deepEqual(await page.evaluate(checkPage, expected), ["missing text: package reader", "missing link: Read the guide"]);
   await page.setContent(clean);
   assert.deepEqual(await page.evaluate(checkPage, { canonical: expected.canonical }), []);
