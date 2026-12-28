@@ -96,8 +96,10 @@ class ClosingTests(unittest.TestCase):
         """A bare "done" is no evidence."""
         body = "Closes #33\n## Covers #33\n- The parser reads tabs -> done\n- The docs name the flag -> `x`\n"
         status, errors = self.run_tool(body)
-        self.assertEqual((status, len(errors.splitlines())), (1, 1))
-        self.assertIn("reads tabs", errors)
+        self.assertEqual((status, len(errors.splitlines())), (1, 2))
+        self.assertIn('is not one plain line', errors.splitlines()[0])
+        self.assertIn("issue #33 requirement not covered", errors.splitlines()[1])
+        self.assertNotIn("docs name", errors)
 
     def test_other_repository_is_refused(self):
         """An issue elsewhere is neither fetched nor accepted."""
@@ -156,12 +158,48 @@ class ClosingTests(unittest.TestCase):
                         "### Done when: not yet", "Acceptance criteria: not met", "### Covers #33 later",
                         "### Covers #33 (not done)", "> ## Covers #33 (remaining)", "> ## Covers #33", "### \u274c Done when",
                         "### [ ] Done when", "### Done when", "---", '<p title="<!--">Not done</p>', "<details>",
-                        '<img alt="Not done" src="x.png">', "<!-- a --!>Not done", "![Not done](x.png)"):
+                        '<img alt="Not done" src="x.png">', "<!-- a --!>Not done <!-- -->", "![Not done](x.png)"):
             with self.subTest(between=between):
                 body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n{between}\n\n{second}\n"
                 status, errors = self.run_tool(body)
                 self.assertEqual((status, len(errors.splitlines())), (1, 1))
                 self.assertIn("docs name the flag", errors)
+
+    def test_item_in_another_form_is_refused(self):
+        """Planted cases: only one plain line is an item; what else a reader may see is not guessed."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        text = second.removeprefix("- ")
+        for item in (f"- <div>Not done:</div>\n\n  {text}", f"- <h3>Not done</h3>\n\n  {text}", f"- > {text}",
+                     f"- ```\n  {text}\n  ```", f"- [ ]\n\n  [x] {text}", f"- # {text}", f"- Not done:\n\n  {text}",
+                     f"- Not done:\n{second}", f"- ![Not done]()\n{second}", f"- ~~{text}~~", f"- <del>{text}</del>",
+                     "- The docs name the flag -> [](https://example.test)", "- The docs name the flag -> [ ](https://example.test)",
+                     "- The docs name the flag -> [<!-- hidden -->](https://example.test)", "- The docs name the flag -> \\`fake\\`",
+                     "- The docs name the flag -> ` `", "- The docs name the flag -> ~~`x`~~", "- The docs name the flag -> <code>x</code>"):
+            with self.subTest(item=item):
+                status, errors = self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{item}\n")
+                self.assertEqual(status, 1)
+                self.assertIn("is not one plain line", errors)
+
+    def test_heading_with_anything_else_opens_no_section(self):
+        """A struck-out or annotated heading does not cover."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        for heading in ("<del>Covers #33</del>", "~~Covers #33~~", "Covers #33 ![Not done]()", "Covers #33 <img alt=\"Not done\">",
+                        "[Covers #33]()", "`Covers #33`", "Covers #33 <!-- x -->"):
+            with self.subTest(heading=heading):
+                body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n## {heading}\n\n{second}\n"
+                self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_plain_item_forms(self):
+        """Links, emphasis, a wrapped line and an address in the requirement are plain."""
+        issue = FakeGh({4: {"body": "Done when\n- See <https://example.test/docs>\n- it is **bold**\n- `` a`b `` works\n"}})
+        body = ("Closes #4\n\n## Covers #4\n\n- See https://example.test/docs -> [the page](https://example.test)\n"
+                "- it is\n  bold -> *`x`*\n- `` a`b `` works -> `` ` x ``\n")
+        self.assertEqual(self.run_tool(body, issue), (0, ""))
+
+    def test_requirement_without_plain_text_is_kept(self):
+        """An issue item that holds only an image or an HTML block is still a requirement."""
+        issue = "Done when\n- a\n- ![Name the flag]()\n- <img alt=\"b\">\n- <div>Do c</div>\n- [ ]\n\n  [x] d\n"
+        self.assertEqual(check_closing.requirements(issue), ["a", "![Name the flag]()", '<img alt="b">', "Do c", "[x] d"])
 
     def test_open_box_or_nested_item_does_not_count(self):
         """An unticked box says "not done", and a nested or quoted item may stand below text that says so."""
@@ -183,24 +221,30 @@ class ClosingTests(unittest.TestCase):
         for item in ("- a -> done `<!-- z -->` <!-- z -->", "- a -> done ![<!-- `x` -->](img)"):
             with self.subTest(item=item):
                 inline = next(token for token in check_closing.parse(item) if token.type == "inline")
-                self.assertNotIn("<!-- z --> ", check_closing.visible(inline))
-                self.assertNotIn("`x`", check_closing.visible(inline))
+                shown = check_closing.visible(inline).replace(check_closing.CODE, "`")
+                self.assertNotIn("<!-- z --> ", shown)
+                self.assertNotIn("`x`", shown)
         self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a -> ![<!-- `x` -->](img)\n",
                                        FakeGh({4: {"body": "Done when\n- a\n"}}))[0], 1)
         for text, shown in (("done `<!-- z -->` <!-- z -->", "done `<!-- z -->`"),
                             ("\\<!-- z --> <!-- z -->", "<!-- z -->"), ("a<!-- z -->b", "a b")):
             with self.subTest(text=text):
                 inline = next(token for token in check_closing.parse(text) if token.type == "inline")
-                self.assertEqual(check_closing.visible(inline).strip(), shown)
+                self.assertEqual(check_closing.visible(inline).replace(check_closing.CODE, "`").strip(), shown)
 
     def test_reference_inside_a_raw_html_block_counts(self):
         """Tags between the keyword and the number hide nothing from a reader."""
         for body in ("<p>Closes <b>#33</b></p>", '<div title=">">\nFixes <a href="x">#33</a>\n</div>',
                      "<p>Closes &#35;33</p>", "<p>Done</p><p>Closes <b>#33</b></p>",
-                     '<p title="<!--">Closes #33</p><!-- -->', "<div><!-- a --!>Closes #33</div>"):
+                     '<p title="<!--">Closes #33</p><!-- -->', "<div><!-- a --!>Closes #33</div>",
+                     "<p>Closes<br/>#33</p>", "<p>Closes<br />#33</p>", "<p>Closes<br>\n#33</p>", "Closes<br>\n#33",
+                     '<p>Closes <a href="https://github.com/octo/repo/issues/33">the issue</a></p>',
+                     'Closes <a href="https://github.com/octo/repo/issues/33">the issue</a>', "<p>Closes <time>#33</time></p>"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body)[0], 1)
-        for body in ("<p>Closes</p><p>#33</p>", "<table><tr><td>Closes</td><td>#33</td></tr></table>"):
+        for body in ("<p>Closes</p><p>#33</p>", "<table><tr><td>Closes</td><td>#33</td></tr></table>",
+                     "<p>This dis<b>closes #33</b></p>", "<p>Closes #33<b>x</b></p>", '<div title="Closes #33">Hello</div>',
+                     "This dis**closes #33**"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body), (0, ""))
         self.assertEqual(self.run_tool("<div>\n<!-- Closes #33 -->\n</div>"), (0, ""))
@@ -209,11 +253,12 @@ class ClosingTests(unittest.TestCase):
         """Extra words never drop requirements without a word."""
         for title in ("## Acceptance criteria: docs", "## Done when all of this holds", "## Acceptance criteria - docs",
                       "Done when all of this holds:", "**Acceptance criteria:** docs", "__Acceptance criteria:__ docs", "_Done when_: all pass",
-                      "`Done when` - docs", "Done  when: docs", "**Done** when: docs"):
+                      "`Done when` - docs", "Done  when: docs", "**Done** when: docs", "## Done when:docs", "## Acceptance:docs", "Done when:docs",
+                      "Acceptance:docs", "## Done when:`make test`", "## Acceptance: of risk", "Acceptance (docs)", "Acceptance (docs) - all"):
             with self.subTest(title=title):
                 issue = f"## Done when\n- a\n\n## Notes\n- n\n\n{title}\n\n- b\n"
                 self.assertEqual(check_closing.requirements(issue), ["a", "b"])
-        for title in ("## Acceptances", "Acceptance of the plan is pending.", "Acceptance of the plan requires:",
+        for title in ("## Acceptances", "Acceptance of the plan is pending.", "Acceptance of the plan requires:", "Acceptance (see below) is pending.",
                       "## Acceptance of risk"):
             with self.subTest(title=title):
                 self.assertEqual(check_closing.requirements(f"{title}\n\n- b\n"), [])

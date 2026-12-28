@@ -64,10 +64,17 @@ the wording of the requirement, then gives a code span or a URL as evidence:
 - The parser reads tabs -> `tools/test_parser.py`
 ```
 
-The heading says `Covers #N` and nothing else, and only the list right below it
-counts. Any sub-heading, line of text, quote or rule ends the section, an
-introduction included, so items listed under "Not done" never count. An item with
-an open box `[ ]` or inside another item does not count either.
+The check accepts this one form and refuses everything else:
+
+- The heading says `Covers #N` and nothing else, and the list stands right below
+  it. Any other block, such as a line of text or a sub-heading, ends the section.
+- Each item is one plain line with an arrow. Text, code, bold, italics and links
+  are fine; a nested list, an image, raw HTML or an open box `[ ]` is not.
+- Every item under the heading needs this form. Put work that is not done, and
+  notes, under a heading of their own.
+
+The check reads the form, not the meaning: whether the evidence is true is for
+the reviewer to judge.
 
 The workflow "Closing scope" checks this with
 [`tools/check_closing.py`](https://github.com/plurano/peritia/blob/main/tools/check_closing.py),

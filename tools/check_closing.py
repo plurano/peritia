@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Check that a pull request closes an issue only when it covers every requirement the issue lists.
 
-Requirements are the list items under "Done when", "Acceptance criteria" or "Acceptance", sub-headings included, and
-every task-list item. A section opened by a plain label line runs to the next heading. The pull request body covers
-them in a section headed "Covers #N", one item each: `<requirement> -> <evidence>`, where the item repeats the wording
-of the requirement and the evidence holds a code span or a URL. The heading holds nothing else, and only the list right
-below it counts: a sub-heading, a line of text, a quote or a rule ends the section, so a list of what is not done never
-counts. Nor does a nested item, or a task item whose box is not ticked. A hidden comment changes nothing.
+Requirements are the Markdown list items under "Done when", "Acceptance criteria" or "Acceptance", sub-headings
+included, and every task-list item. A section opened by a plain label line runs to the next heading.
+
+The pull request body covers them in a section headed "Covers #N". The check does not work out what a reader would make
+of free Markdown there: it accepts one form and refuses the rest. The heading holds nothing else. Right below it stands
+a list, and each item is one line `<requirement> -> <evidence>` that repeats the wording of the requirement and names a
+code span or a URL. Text, code, bold, italics and links may stand in an item. Any other item under the heading is a
+finding, also one with an open box, and any other block ends the section. A hidden comment between lists changes nothing.
+The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
 not say it skips them, so this check takes the safe side. Keywords inside HTML comments of the body do not count. The
@@ -26,7 +29,7 @@ import re
 import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell, deadline (category D, expires 2027-04-22)
 import sys
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -51,20 +54,31 @@ CLOSING = re.compile(
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|\Z))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
-MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000})
-MARKUP = re.compile(r"[*_:`]")
+MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000}).enable("strikethrough")
+MARKUP = re.compile(r"[*_`\0]")
 # A requirement title with words after it; "acceptance of" something is no list of requirements.
 EXTENDED_TITLE = re.compile(r"(acceptance criteria|acceptance(?! of\b)|done when)\b")
-LABEL = re.compile(r"\W*(?:acceptance criteria|acceptance|done when) ?[(:\u2013\u2014-]", re.IGNORECASE)
+LABEL = re.compile(  # a title with a separator, or with nothing but a remark in brackets after it
+    r"\W*(?:acceptance criteria|acceptance|done when) ?(?:\([^()]*\)(?:\W*\Z| ?[:\u2013\u2014-])|[:\u2013\u2014-])", re.IGNORECASE
+)
 COVERS = re.compile(r"covers:? #(?P<number>\d{1,10}):?", re.IGNORECASE)
-LIST_TOKENS = frozenset({"bullet_list_open", "bullet_list_close", "ordered_list_open", "ordered_list_close"})
-INLINE_TAGS = frozenset(
-    "a abbr b bdi bdo cite code del dfn em font i ins kbd mark q s samp small span strike strong sub sup tt u var".split()
+PLAIN_HEADING = frozenset("text strong_open strong_close em_open em_close".split())
+PLAIN_ITEM = PLAIN_HEADING | frozenset("code_inline softbreak hardbreak link_open link_close".split())
+# Tags that end a paragraph. Any other tag leaves its text in the line, so an unknown tag never hides a reference.
+BLOCK_TAGS = frozenset(
+    "address article aside blockquote caption dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4"
+    " h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul".split()
+)
+SECTION_TOKENS = frozenset(
+    "heading_close bullet_list_open bullet_list_close ordered_list_open ordered_list_close".split()
 )
 WORDS = re.compile(r"\w(?s:.*\w)?")
+IMAGE = re.compile(r"!\[|<img\b", re.IGNORECASE)
 LABEL_LEVEL = 7  # a label line ranks below every heading
 ARROW = re.compile(r"->|→")
-EVIDENCE = re.compile(r"`[^`]+`|https?://[^\s<>]+")
+# Code spans stand between NUL characters, which the parser never leaves in a text: a typed backtick is no code span.
+CODE = "\0"
+EVIDENCE = re.compile(r"\0[^\0]*\w[^\0]*\0|https?://[^\s<>]+")
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -75,40 +89,54 @@ class CheckError(Exception):
 
 @dataclass
 class Item:
-    """One list item of an issue or a pull request body."""
+    """One list item of an issue."""
 
     section: str  # title of the heading or requirement label above the item, normalised
-    covers: int | None = None  # the issue whose "Covers" section holds the item
     task: bool = False
-    ticked: bool = True  # False only for a task item with an open box
     text: str = ""
 
 
-class ReadableText(HTMLParser):
-    """Collects the text of an HTML fragment without its tags and comments; a block tag starts a new paragraph."""
+@dataclass
+class Coverage:
+    """What the "Covers #N" sections of a pull request body say about one issue."""
 
-    def __init__(self) -> None:
-        """Start with no text."""
+    lines: list[str] = field(default_factory=list)  # items in the accepted form
+    refused: list[str] = field(default_factory=list)  # source text of the other items
+
+
+class ReadableText(HTMLParser):
+    """Collects the text of an HTML fragment without tags and comments; a block tag starts a new paragraph."""
+
+    def __init__(self, addresses: bool) -> None:
+        """Start with no text; addresses shows where each link leads."""
         super().__init__()
+        self.addresses = addresses
         self.parts: list[str] = []
 
     def handle_data(self, data: str) -> None:
-        """Keep one run of text."""
-        self.parts.append(data)
+        """Keep one run of text; a line end in HTML is a space."""
+        self.parts.append(re.sub(r"\s+", " ", data))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Keep the break a tag makes in the text."""
-        if tag not in INLINE_TAGS:
+        """Keep the break a tag makes in the text, and the address of a link when asked for."""
+        if tag == "br" or tag in BLOCK_TAGS:
             self.parts.append("\n" if tag == "br" else "\n\n")
+        elif tag == "a" and self.addresses:
+            self.parts.append(f"{dict(attrs).get('href') or ''} ")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """A self-closing tag breaks the text once."""
+        self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
-        """An end tag breaks the text like its start tag."""
-        self.handle_starttag(tag, [])
+        """The end of a block breaks the text like its start."""
+        if tag in BLOCK_TAGS:
+            self.parts.append("\n\n")
 
 
-def html_text(fragment: str) -> str:
-    """The text a reader sees of an HTML block."""
-    reader = ReadableText()
+def html_text(fragment: str, *, addresses: bool = False) -> str:
+    """The text a reader sees of an HTML fragment."""
+    reader = ReadableText(addresses)
     reader.feed(fragment)
     reader.close()
     return "".join(reader.parts)
@@ -126,38 +154,32 @@ def visible(token: Token) -> str:
     """The text of an inline token as a reader sees it, with code spans marked and web addresses written out."""
     shown: list[str] = []
     for child in token.children or []:
-        if child.type == "code_inline":
-            shown.append(f"`{child.content}`")
-        elif child.type in ("link_open", "image"):
-            shown.append(f"{child.attrGet('href') or child.attrGet('src')} ")
+        if child.type in ("softbreak", "hardbreak"):
+            shown.append("\n")
+        elif child.type == "code_inline":
+            shown.append(f"{CODE}{child.content}{CODE}")
+        elif child.type == "html_inline":
+            shown.append(" " if child.content.startswith("<!--") else html_text(child.content))
+        elif child.type == "image" or (child.type == "link_open" and child.markup != "autolink"):
+            shown.append(f"{child.attrGet('href') or child.attrGet('src') or ''} ")
         else:
-            shown.append(plain_content(child))
+            shown.append(child.content if child.type == "text" else "")
     return "".join(shown)
 
 
-def plain_content(child: Token) -> str:
-    """The text of one part of a line: a break as a line end, no tags, a space for a comment."""
-    if child.type in ("softbreak", "hardbreak"):
-        return "\n"
-    if child.type == "html_inline":
-        return COMMENT.sub(" ", child.content) if child.content.startswith("<!--") else ""
-    return child.content
+def quoted_text(text: str) -> str:
+    """The start of a text on one line, as a finding shows it."""
+    return " ".join(text.replace(CODE, "`").split())[:MAX_QUOTE_CHARS]
 
 
 def rendered(token: Token) -> Iterator[str]:
-    """What a reader sees of one token: its text without markup, then again with each link shown as its address."""
-    if token.type == "html_block":
-        yield COMMENT.sub(" ", token.content)
-        yield html_text(token.content)
-        return
-    if token.type != "inline":
+    """What a reader sees of one token: its text without markup, then again with the address of each link before it."""
+    if token.type not in ("inline", "html_block"):
         yield token.content
         return
-    children = token.children or []
-    yield "".join(plain_content(child) for child in children)
-    yield "".join(
-        f"{child.attrGet('href')} " if child.type == "link_open" else plain_content(child) for child in children
-    )
+    page = token.content if token.type == "html_block" else MARKDOWN.renderer.render([token], MARKDOWN.options, {})
+    yield html_text(page)
+    yield html_text(page, addresses=True)
 
 
 def plain_title(line: str) -> str:
@@ -173,13 +195,12 @@ def title_of(line: str, *, label: bool = False) -> str:
     its end; otherwise it is a sentence.
     """
     title = plain_title(line)
-    known = title.partition(" (")[0]
-    if known in REQUIREMENT_TITLES:
-        return known
     extended = EXTENDED_TITLE.match(title)
-    shown = " ".join(line.replace("`", "").split())
-    is_label = not label or LABEL.match(shown) or shown.endswith(":")
-    return extended[1] if extended and is_label else title
+    if not extended:
+        return title
+    shown = " ".join(MARKUP.sub("", line).split())
+    is_label = not label or title == extended[1] or LABEL.match(shown) or shown.endswith(":")
+    return extended[1] if is_label else title
 
 
 class Sections:
@@ -203,61 +224,105 @@ class Sections:
             self.title, self.level = title, LABEL_LEVEL
 
 
-class Coverage:
-    """Knows whether the block being read is a list right below a heading "Covers #N"."""
+def covers_number(heading: Token) -> int | None:
+    """The issue number of a heading that says "Covers #N" and nothing else."""
+    if any(child.type not in PLAIN_HEADING for child in heading.children or []):
+        return None
+    match = COVERS.fullmatch(" ".join(visible(heading).split()))
+    return int(match["number"]) if match else None
 
-    def __init__(self) -> None:
-        """Start outside such a section."""
-        self.number: int | None = None
 
-    def block(self, token: Token) -> None:
-        """Read the start of a top-level block. Only a list or a hidden comment keeps the section open."""
-        hidden = token.type == "html_block" and not COMMENT.sub("", token.content).strip()
-        if token.level == 0 and token.type not in LIST_TOKENS and token.type != "heading_close" and not hidden:
-            self.number = None
+def plain_line(block: list[Token]) -> str | None:
+    """The text of a list item in the accepted form, None for any other item."""
+    if [token.type for token in block] != ["paragraph_open", "inline", "paragraph_close"]:
+        return None
+    children = block[1].children or []
+    if any(child.type not in PLAIN_ITEM for child in children) or has_empty_link(children):
+        return None
+    text = visible(block[1])
+    marker = TASK.match(text)
+    if marker:
+        text = text[marker.end():]
+    is_open = marker is not None and marker["box"] == " "
+    return None if is_open or not any(EVIDENCE.search(evidence) for _, evidence in splits(text)) else text
 
-    def heading(self, line: str, quoted: bool) -> None:
-        """Open the section at a heading that says "Covers #N" and nothing else."""
-        match = None if quoted else COVERS.fullmatch(" ".join(line.split()))
-        self.number = int(match["number"]) if match else None
+
+def has_empty_link(children: list[Token]) -> bool:
+    """Whether a link shows no word: a reader does not see it."""
+    words = True
+    for child in children:
+        if child.type == "link_close" and not words:
+            return True
+        words = child.type != "link_open" and (words or bool(WORDS.search(child.content)))
+    return False
+
+
+def coverage(body: str) -> dict[int, Coverage]:
+    """Read the lists right below the headings "Covers #N"; every other block but a hidden comment ends a section."""
+    found: dict[int, Coverage] = {}
+    number: int | None = None
+    tokens = parse(body)
+    start = 0
+    for index, token in enumerate(tokens):
+        if token.level == 0 and token.type == "heading_open":
+            number = covers_number(tokens[index + 1])
+        elif token.level == 0 and token.type not in SECTION_TOKENS and not is_hidden(token):
+            number = None
+        elif token.level == 1 and token.type == "list_item_open":
+            start = index + 1
+        elif token.level == 1 and token.type == "list_item_close" and number is not None:
+            block, entry = tokens[start:index], found.setdefault(number, Coverage())
+            line = plain_line(block)
+            if line is None:
+                entry.refused.append(" ".join(part.content for part in block))
+            else:
+                entry.lines.append(line)
+    return found
+
+
+def is_hidden(token: Token) -> bool:
+    """Whether a block is nothing but hidden comments."""
+    return token.type == "html_block" and not COMMENT.sub("", token.content).strip()
 
 
 def list_items(text: str) -> list[Item]:
-    """Return every list item with the section it stands in."""
+    """Return every list item of an issue with the section it stands in."""
     items: list[Item] = []
     open_items: list[Item] = []
-    sections, coverage = Sections(), Coverage()
+    sections = Sections()
     heading, quoted = 0, False
     for token in parse(text):
-        coverage.block(token)
         if token.type == "heading_open":
             heading, quoted = int(token.tag[1:]), token.level > 0
         elif token.type == "heading_close":
             heading = 0
         elif token.type == "list_item_open":
-            # Level 1 is an item of a top-level list: neither nested nor quoted.
-            open_items.append(Item(sections.title, coverage.number if token.level == 1 else None))
+            open_items.append(Item(sections.title))
             items.append(open_items[-1])
         elif token.type == "list_item_close":
             open_items.pop()
         elif open_items:
-            if token.type == "inline":
-                add_text(open_items[-1], visible(token))
-            elif token.type in ("fence", "code_block") and not open_items[-1].text:
-                open_items[-1].text = token.content.strip()
+            add_block(open_items[-1], token)
         elif heading and token.type == "inline":
             sections.heading(visible(token), heading, quoted)
-            coverage.heading(visible(token), quoted)
         elif token.type == "inline":
             sections.paragraph(visible(token))
     return items
 
 
-def add_text(item: Item, text: str) -> None:
-    """Append one paragraph to an item; a task marker counts only at its start."""
-    marker = TASK.match(text) if not item.text else None
+def add_block(item: Item, token: Token) -> None:
+    """Append one block to an item; a task marker counts only at its start."""
+    text = ""
+    if token.type in ("inline", "html_block"):
+        text = visible(token) if token.type == "inline" else html_text(token.content)
+        # An image without an address leaves no text; it is quoted as it is written, never dropped.
+        written = COMMENT.sub(" ", token.content)
+        text = written if not text.strip() and IMAGE.search(written) else text
+    elif token.type in ("fence", "code_block") and not item.text:
+        text = token.content
+    marker = None if item.text or item.task else TASK.match(text)
     if marker:
-        item.task, item.ticked, text = True, marker["box"] != " ", text[marker.end():]
+        item.task, text = True, text[marker.end():]
     item.text = f"{item.text} {text}".strip()
 
 
@@ -296,26 +361,22 @@ def splits(text: str) -> Iterator[tuple[str, str]]:
         yield normalise(text[:arrow.start()]), text[arrow.end():]
 
 
-def covered(items: list[Item], number: int) -> set[str]:
-    """Normalised requirements that the "Covers #N" section of the body's items backs with evidence."""
-    return {
-        requirement
-        for item in items
-        if item.covers == number and item.ticked
-        for requirement, evidence in splits(item.text)
-        if EVIDENCE.search(evidence)
-    }
-
-
-def uncovered(number: int, issue: str, body: list[Item]) -> list[str]:
+def uncovered(number: int, issue: str, stated: Coverage) -> list[str]:
     """Findings for one closed issue."""
     wanted = requirements(issue)
     if not wanted:
         return [f"issue #{number} lists no requirements; add a 'Done when' list to it or write 'Refs #{number}'"]
-    have = covered(body, number)
-    return [
+    have = {
+        requirement for line in stated.lines for requirement, evidence in splits(line) if EVIDENCE.search(evidence)
+    }
+    refused = [
+        f"item under 'Covers #{number}' is not one plain line '<requirement> -> <evidence>' with a code span or URL: "
+        f"\"{quoted_text(text)}\""
+        for text in stated.refused
+    ]
+    return refused + [
         f"issue #{number} requirement not covered under 'Covers #{number}' with a code span or URL: "
-        f"\"{text[:MAX_QUOTE_CHARS]}\""
+        f"\"{quoted_text(text)}\""
         for text in wanted
         if normalise(text) not in have
     ]
@@ -371,7 +432,7 @@ def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Run
         for target, number in references
         if target.casefold() != repo.casefold()
     ]
-    items = list_items(body) if local else []
+    stated = coverage(body) if local else {}
     for number in local:
         if number in offline:
             issue = {"body": offline[number]}
@@ -380,7 +441,7 @@ def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Run
         if "pull_request" in issue:
             findings.append(f"#{number} is a pull request, not an issue; write Refs")
         else:
-            findings.extend(uncovered(number, issue["body"] or "", items))
+            findings.extend(uncovered(number, issue["body"] or "", stated.get(number, Coverage())))
     return findings
 
 
