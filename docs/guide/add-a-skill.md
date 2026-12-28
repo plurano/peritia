@@ -68,6 +68,7 @@ The check accepts this one form and refuses everything else:
 
 - The heading says `Covers #N` and nothing else, and the list stands right below
   it. Any other block, such as a line of text or a sub-heading, ends the section.
+- The section stands outside of HTML tags such as `<details>`, which may hide it.
 - Each item is one plain line with an arrow. Text, code, bold, italics and links
   are fine; a nested list, an image, raw HTML or an open box `[ ]` is not.
 - Every item under the heading needs this form. Put work that is not done, and

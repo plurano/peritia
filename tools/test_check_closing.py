@@ -201,6 +201,61 @@ class ClosingTests(unittest.TestCase):
         issue = "Done when\n- a\n- ![Name the flag]()\n- <img alt=\"b\">\n- <div>Do c</div>\n- [ ]\n\n  [x] d\n"
         self.assertEqual(check_closing.requirements(issue), ["a", "![Name the flag]()", '<img alt="b">', "Do c", "[x] d"])
 
+    def test_section_inside_an_open_html_tag_does_not_count(self):
+        """A tag that is still open may fold a section away or strike it out; a closed one changes nothing."""
+        section = "## Covers #33\n\n- The parser reads tabs -> `test_tabs`\n\n"
+        for before in ("<details>\n<summary>Not done</summary>\n\n", "<del>\n\n", "Text <s>\n\n", "<DIV/>\n\n"):
+            with self.subTest(before=before):
+                self.assertEqual(check_closing.coverage(before + section), {})
+        for before in ("<details>\n\nText\n\n</details>\n\n", "<br>\n\n", "</del>\n\n", "<!-- <del> -->\n\n"):
+            with self.subTest(before=before):
+                self.assertEqual(len(check_closing.coverage(before + section)[33].lines), 1)
+
+    def test_text_between_code_spans_is_no_evidence(self):
+        """The end of one code span and the start of the next enclose plain text."""
+        stated = check_closing.coverage("## Covers #33\n\n- `TODO ->` not done yet ` `\n")[33]
+        self.assertEqual((stated.lines, len(stated.refused)), ([], 1))
+
+    def test_reference_after_a_tag_github_shows_as_text(self):
+        """A tag such as style does not hide the reference after it; of two addresses the first one counts."""
+        address = "https://github.com/octo/repo/issues/33"
+        for body in (
+            "Note: <style> Closes **#33**",
+            f"Note: <script> Closes [the issue]({address})",
+            "<p><style>Closes <b>#33</b></p>",
+            "<p><textarea>Closes <b>#33</b></p>",
+            f'<p>Closes <a href="{address}" href="https://example.test">the issue</a></p>',
+        ):
+            with self.subTest(body=body):
+                found = check_closing.closing_references(check_closing.body_references(body), "octo/repo")
+                self.assertEqual(found, [("octo/repo", 33)])
+
+    def test_box_item_is_never_dropped(self):
+        """An item with a box is a requirement even when its text is an image or the text defines a link "x"."""
+        for issue, shown in (
+            ("- [ ] ![Name the flag]()\n", "![Name the flag]()"),
+            ('- [ ] <img alt="b">\n', '<img alt="b">'),
+            ("- [x] Ship the parser\n\n[x]: https://example.test\n", "Ship the parser"),
+            ("- a <!-- b --!>c <!-- -->\n- [ ] d\n", "d"),
+        ):
+            with self.subTest(issue=issue):
+                self.assertEqual(check_closing.requirements(issue), [shown])
+        self.assertEqual(
+            check_closing.requirements("## Done when\n- a <!-- b --!>c <!-- -->\n"), ["a c"])
+
+    def test_code_marks_do_not_change_a_title(self):
+        """A title partly written as code is still the title."""
+        self.assertEqual(check_closing.requirements("## `Done` when\n- a\n"), ["a"])
+
+    def test_large_items_are_read_in_linear_time(self):
+        """Eight times the text may not take anywhere near 64 times the time."""
+        def cost(count: int) -> float:
+            start = time.process_time()
+            check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
+            check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
+            return time.process_time() - start
+        self.assertLess(cost(400_000), 30 * max(cost(50_000), 0.02))
+
     def test_open_box_or_nested_item_does_not_count(self):
         """An unticked box says "not done", and a nested or quoted item may stand below text that says so."""
         first, second = BOTH.partition("\n\n")[2].splitlines()
@@ -221,7 +276,7 @@ class ClosingTests(unittest.TestCase):
         for item in ("- a -> done `<!-- z -->` <!-- z -->", "- a -> done ![<!-- `x` -->](img)"):
             with self.subTest(item=item):
                 inline = next(token for token in check_closing.parse(item) if token.type == "inline")
-                shown = check_closing.visible(inline).replace(check_closing.CODE, "`")
+                shown = check_closing.quoted_text(check_closing.visible(inline))
                 self.assertNotIn("<!-- z --> ", shown)
                 self.assertNotIn("`x`", shown)
         self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a -> ![<!-- `x` -->](img)\n",
@@ -230,7 +285,7 @@ class ClosingTests(unittest.TestCase):
                             ("\\<!-- z --> <!-- z -->", "<!-- z -->"), ("a<!-- z -->b", "a b")):
             with self.subTest(text=text):
                 inline = next(token for token in check_closing.parse(text) if token.type == "inline")
-                self.assertEqual(check_closing.visible(inline).replace(check_closing.CODE, "`").strip(), shown)
+                self.assertEqual(check_closing.quoted_text(check_closing.visible(inline)).strip(), shown)
 
     def test_reference_inside_a_raw_html_block_counts(self):
         """Tags between the keyword and the number hide nothing from a reader."""

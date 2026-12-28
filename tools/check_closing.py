@@ -10,7 +10,7 @@ The pull request body covers them in a section headed "Covers #N". The check doe
 of free Markdown there: it accepts one form and refuses the rest. The heading holds nothing else. Right below it stands
 a list, and each item is one line `<requirement> -> <evidence>` that repeats the wording of the requirement and names a
 code span or a URL. Text, code, bold, italics and links may stand in an item. Any other item under the heading is a
-finding, also one with an open box, and any other block ends the section. A hidden comment between lists changes nothing.
+finding, also one with an open box, and any other block ends the section. A heading inside an open HTML tag opens none. A hidden comment between lists changes nothing.
 The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
@@ -28,12 +28,14 @@ import json
 import re
 import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell, deadline (category D, expires 2027-04-22)
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_core import StateCore
 from markdown_it.token import Token
 
 FETCH_TIMEOUT_SECONDS = 30
@@ -55,7 +57,7 @@ COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|\Z))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000}).enable("strikethrough")
-MARKUP = re.compile(r"[*_`\0]")
+MARKUP = re.compile(r"\0[<>]|[*_`]")
 # A requirement title with words after it; "acceptance of" something is no list of requirements.
 EXTENDED_TITLE = re.compile(r"(acceptance criteria|acceptance(?! of\b)|done when)\b")
 LABEL = re.compile(  # a title with a separator, or with nothing but a remark in brackets after it
@@ -76,9 +78,11 @@ WORDS = re.compile(r"\w(?s:.*\w)?")
 IMAGE = re.compile(r"!\[|<img\b", re.IGNORECASE)
 LABEL_LEVEL = 7  # a label line ranks below every heading
 ARROW = re.compile(r"->|→")
-# Code spans stand between NUL characters, which the parser never leaves in a text: a typed backtick is no code span.
-CODE = "\0"
-EVIDENCE = re.compile(r"\0[^\0]*\w[^\0]*\0|https?://[^\s<>]+")
+# The marks of a code span hold a NUL, which the parser never leaves in a text: a typed backtick is no code span. The
+# two differ, so the text between two spans is no span either.
+CODE_START, CODE_END = "\0<", "\0>"
+EVIDENCE = re.compile(r"\0<[^\0\w]*\w[^\0]*\0>|https?://[^\s<>\0]+")
+VOID_TAGS = frozenset("area base br col embed hr img input link meta source track wbr".split())
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -93,7 +97,12 @@ class Item:
 
     section: str  # title of the heading or requirement label above the item, normalised
     task: bool = False
-    text: str = ""
+    parts: list[str] = field(default_factory=list)  # text of each block, never empty
+
+    @property
+    def text(self) -> str:
+        """The whole text of the item."""
+        return " ".join(self.parts)
 
 
 @dataclass
@@ -104,7 +113,43 @@ class Coverage:
     refused: list[str] = field(default_factory=list)  # source text of the other items
 
 
-class ReadableText(HTMLParser):
+class Fragment(HTMLParser):
+    """Reads HTML the way GitHub shows it."""
+
+    def set_cdata_mode(self, *_args: object, **_options: object) -> None:
+        """Read on after tags such as style: GitHub shows them as text, so what follows them is still markup."""
+
+
+class OpenTags(Fragment):
+    """Counts the tags that are open after the fragments read so far."""
+
+    def __init__(self) -> None:
+        """Start outside of every tag."""
+        super().__init__()
+        self.open: Counter[str] = Counter()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Open a tag that has an end."""
+        self.open[tag] += tag not in VOID_TAGS
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """HTML ignores the slash of a self-closing tag."""
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Close a tag; an end without a start changes nothing."""
+        self.open[tag] -= self.open[tag] > 0
+
+    def read(self, token: Token) -> None:
+        """Follow the HTML of one Markdown block."""
+        for part in [token, *(token.children or [])]:
+            if part.type in ("html_block", "html_inline"):
+                self.feed(part.content)
+                self.close()
+                self.reset()
+
+
+class ReadableText(Fragment):
     """Collects the text of an HTML fragment without tags and comments; a block tag starts a new paragraph."""
 
     def __init__(self, addresses: bool) -> None:
@@ -122,7 +167,7 @@ class ReadableText(HTMLParser):
         if tag == "br" or tag in BLOCK_TAGS:
             self.parts.append("\n" if tag == "br" else "\n\n")
         elif tag == "a" and self.addresses:
-            self.parts.append(f"{dict(attrs).get('href') or ''} ")
+            self.parts.append(f"{dict(reversed(attrs)).get('href') or ''} ")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """A self-closing tag breaks the text once."""
@@ -142,10 +187,19 @@ def html_text(fragment: str, *, addresses: bool = False) -> str:
     return "".join(reader.parts)
 
 
-def parse(text: str) -> list[Token]:
-    """The Markdown blocks of a text."""
+def keep_boxes(state: StateCore) -> None:
+    """Forget a link named "x" when asked: GitHub reads "[x]" at the start of an item as a box first."""
+    if state.env.get("boxes"):
+        state.env.get("references", {}).pop("X", None)
+
+
+MARKDOWN.core.ruler.after("block", "keep_boxes", keep_boxes)
+
+
+def parse(text: str, *, boxes: bool = False) -> list[Token]:
+    """The Markdown blocks of a text; with boxes, "[x]" is a checked box even where the text defines a link "x"."""
     try:
-        return MARKDOWN.parse(text)
+        return MARKDOWN.parse(text, {"boxes": boxes})
     except RecursionError as exc:
         raise CheckError("Markdown is nested too deeply to be read") from exc
 
@@ -157,9 +211,10 @@ def visible(token: Token) -> str:
         if child.type in ("softbreak", "hardbreak"):
             shown.append("\n")
         elif child.type == "code_inline":
-            shown.append(f"{CODE}{child.content}{CODE}")
+            shown.append(f"{CODE_START}{child.content}{CODE_END}")
         elif child.type == "html_inline":
-            shown.append(" " if child.content.startswith("<!--") else html_text(child.content))
+            text = html_text(child.content)
+            shown.append(" " if not text and child.content.startswith("<!--") else text)
         elif child.type == "image" or (child.type == "link_open" and child.markup != "autolink"):
             shown.append(f"{child.attrGet('href') or child.attrGet('src') or ''} ")
         else:
@@ -169,7 +224,7 @@ def visible(token: Token) -> str:
 
 def quoted_text(text: str) -> str:
     """The start of a text on one line, as a finding shows it."""
-    return " ".join(text.replace(CODE, "`").split())[:MAX_QUOTE_CHARS]
+    return " ".join(text.replace(CODE_START, "`").replace(CODE_END, "`").split())[:MAX_QUOTE_CHARS]
 
 
 def rendered(token: Token) -> Iterator[str]:
@@ -258,14 +313,18 @@ def has_empty_link(children: list[Token]) -> bool:
 
 
 def coverage(body: str) -> dict[int, Coverage]:
-    """Read the lists right below the headings "Covers #N"; every other block but a hidden comment ends a section."""
+    """Read the lists right below the headings "Covers #N"; every other block but a hidden comment ends a section.
+
+    A heading inside an open HTML tag starts none: the tag may fold the section away or strike it out.
+    """
     found: dict[int, Coverage] = {}
     number: int | None = None
     tokens = parse(body)
-    start = 0
+    start, tags = 0, OpenTags()
     for index, token in enumerate(tokens):
+        tags.read(token)
         if token.level == 0 and token.type == "heading_open":
-            number = covers_number(tokens[index + 1])
+            number = None if tags.open.total() else covers_number(tokens[index + 1])
         elif token.level == 0 and token.type not in SECTION_TOKENS and not is_hidden(token):
             number = None
         elif token.level == 1 and token.type == "list_item_open":
@@ -291,7 +350,7 @@ def list_items(text: str) -> list[Item]:
     open_items: list[Item] = []
     sections = Sections()
     heading, quoted = 0, False
-    for token in parse(text):
+    for token in parse(text, boxes=True):
         if token.type == "heading_open":
             heading, quoted = int(token.tag[1:]), token.level > 0
         elif token.type == "heading_close":
@@ -312,18 +371,18 @@ def list_items(text: str) -> list[Item]:
 
 def add_block(item: Item, token: Token) -> None:
     """Append one block to an item; a task marker counts only at its start."""
-    text = ""
+    text = written = ""
     if token.type in ("inline", "html_block"):
         text = visible(token) if token.type == "inline" else html_text(token.content)
-        # An image without an address leaves no text; it is quoted as it is written, never dropped.
         written = COMMENT.sub(" ", token.content)
-        text = written if not text.strip() and IMAGE.search(written) else text
-    elif token.type in ("fence", "code_block") and not item.text:
+    elif token.type in ("fence", "code_block") and not item.parts:
         text = token.content
-    marker = None if item.text or item.task else TASK.match(text)
-    if marker:
-        item.task, text = True, text[marker.end():]
-    item.text = f"{item.text} {text}".strip()
+    if not item.parts and not item.task and (marker := TASK.match(text)):
+        item.task, text, written = True, text[marker.end():], TASK.sub("", written, count=1)
+    # An image without an address leaves no text; it is quoted as it is written, never dropped.
+    text = (written if not text.strip() and IMAGE.search(written) else text).strip()
+    if text:
+        item.parts.append(text)
 
 
 def normalise(text: str) -> str:
