@@ -153,7 +153,10 @@ class ClosingTests(unittest.TestCase):
         """Planted cases: every requirement is named with evidence, but the author says that one is not done."""
         first, second = BOTH.partition("\n\n")[2].splitlines()
         for between in ("### Not covered yet", "Not done:", "**Still open**", "> ## Not done", "<p>Not done</p>", "```\nNot done\n```",
-                        "### Done when: not yet", "Acceptance criteria: not met", "### Covers #33 later"):
+                        "### Done when: not yet", "Acceptance criteria: not met", "### Covers #33 later",
+                        "### Covers #33 (not done)", "> ## Covers #33 (remaining)", "> ## Covers #33", "### \u274c Done when",
+                        "### [ ] Done when", "### Done when", "---", '<p title="<!--">Not done</p>', "<details>",
+                        '<img alt="Not done" src="x.png">', "<!-- a --!>Not done", "![Not done](x.png)"):
             with self.subTest(between=between):
                 body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n{between}\n\n{second}\n"
                 status, errors = self.run_tool(body)
@@ -161,9 +164,9 @@ class ClosingTests(unittest.TestCase):
                 self.assertIn("docs name the flag", errors)
 
     def test_open_box_or_nested_item_does_not_count(self):
-        """An unticked box says "not done", and a nested item may stand below a parent that says so."""
+        """An unticked box says "not done", and a nested or quoted item may stand below text that says so."""
         first, second = BOTH.partition("\n\n")[2].splitlines()
-        for rest in (second.replace("- ", "- [ ] ", 1), f"- Not done:\n  {second}"):
+        for rest in (second.replace("- ", "- [ ] ", 1), f"- Not done:\n  {second}", f"\n> {second}"):
             with self.subTest(rest=rest):
                 self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{rest}\n")[0], 1)
         ticked = second.replace("- ", "- [x] ", 1)
@@ -177,10 +180,15 @@ class ClosingTests(unittest.TestCase):
 
     def test_comment_beside_the_same_text_in_code_is_no_evidence(self):
         """The hidden comment goes, the code span with the same text stays."""
-        self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a `<!-- z -->` <!-- -> `x` --> -> done\n",
-                                       FakeGh({4: {"body": "Done when\n- a `<!-- z -->`\n"}}))[0], 1)
+        for item in ("- a -> done `<!-- z -->` <!-- z -->", "- a -> done ![<!-- `x` -->](img)"):
+            with self.subTest(item=item):
+                inline = next(token for token in check_closing.parse(item) if token.type == "inline")
+                self.assertNotIn("<!-- z --> ", check_closing.visible(inline))
+                self.assertNotIn("`x`", check_closing.visible(inline))
+        self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a -> ![<!-- `x` -->](img)\n",
+                                       FakeGh({4: {"body": "Done when\n- a\n"}}))[0], 1)
         for text, shown in (("done `<!-- z -->` <!-- z -->", "done `<!-- z -->`"),
-                            ("\\<!-- z --> <!-- z -->", "\\<!-- z -->"), ("a<!-- z -->b", "a b")):
+                            ("\\<!-- z --> <!-- z -->", "<!-- z -->"), ("a<!-- z -->b", "a b")):
             with self.subTest(text=text):
                 inline = next(token for token in check_closing.parse(text) if token.type == "inline")
                 self.assertEqual(check_closing.visible(inline).strip(), shown)
@@ -188,19 +196,25 @@ class ClosingTests(unittest.TestCase):
     def test_reference_inside_a_raw_html_block_counts(self):
         """Tags between the keyword and the number hide nothing from a reader."""
         for body in ("<p>Closes <b>#33</b></p>", '<div title=">">\nFixes <a href="x">#33</a>\n</div>',
-                     "<p>Closes &#35;33</p>"):
+                     "<p>Closes &#35;33</p>", "<p>Done</p><p>Closes <b>#33</b></p>",
+                     '<p title="<!--">Closes #33</p><!-- -->', "<div><!-- a --!>Closes #33</div>"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body)[0], 1)
+        for body in ("<p>Closes</p><p>#33</p>", "<table><tr><td>Closes</td><td>#33</td></tr></table>"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body), (0, ""))
         self.assertEqual(self.run_tool("<div>\n<!-- Closes #33 -->\n</div>"), (0, ""))
 
     def test_requirement_heading_with_extra_words_is_recognised(self):
         """Extra words never drop requirements without a word."""
         for title in ("## Acceptance criteria: docs", "## Done when all of this holds", "## Acceptance criteria - docs",
-                      "Done when all of this holds:", "**Acceptance criteria:** docs"):
+                      "Done when all of this holds:", "**Acceptance criteria:** docs", "__Acceptance criteria:__ docs", "_Done when_: all pass",
+                      "`Done when` - docs", "Done  when: docs", "**Done** when: docs"):
             with self.subTest(title=title):
                 issue = f"## Done when\n- a\n\n## Notes\n- n\n\n{title}\n\n- b\n"
                 self.assertEqual(check_closing.requirements(issue), ["a", "b"])
-        for title in ("## Acceptances", "Acceptance of the plan is pending."):
+        for title in ("## Acceptances", "Acceptance of the plan is pending.", "Acceptance of the plan requires:",
+                      "## Acceptance of risk"):
             with self.subTest(title=title):
                 self.assertEqual(check_closing.requirements(f"{title}\n\n- b\n"), [])
 
@@ -260,11 +274,12 @@ class ClosingTests(unittest.TestCase):
         self.assertEqual(check_closing.requirements("Done when\n- a\n- ```\n  make x\n  ```\n"), ["a", "make x"])
 
     def test_covers_section_forms(self):
-        """A remark, a colon, a deeper level and headings inside the section keep it a "Covers" section."""
+        """A colon, a deeper level, a second section and a requirement title above keep it a "Covers" section."""
         items = BOTH.partition("\n\n")[2]
         first, second = items.splitlines()
-        for section in (f"## Covers #33 (parser)\n{items}", f"## Covers: #33\n{items}", f"## What\n### Covers #33\n{items}",
-                        f"## Covers #33\n### Done when\n{first}\n\nAcceptance criteria:\n\n{second}\n"):
+        for section in (f"## Covers #33:\n{items}", f"## **Covers #33**\n{items}", f"## Covers: #33\n{items}", f"## What\n### Covers #33\n{items}",
+                        f"## Acceptance tests\n### Covers #33\n{items}",
+                        f"## Covers #33\n{first}\n\nNotes.\n\n## Covers #34\n- z -> `z`\n\n## Covers #33\n{second}\n"):
             with self.subTest(section=section):
                 self.assertEqual(self.run_tool("Closes #33\n\n" + section), (0, ""))
 

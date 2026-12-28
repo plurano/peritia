@@ -64,9 +64,10 @@ the wording of the requirement, then gives a code span or a URL as evidence:
 - The parser reads tabs -> `tools/test_parser.py`
 ```
 
-Keep the section one flat list. A sub-heading or a line such as "Not done:" ends
-it, and the items below do not count. An item with an open box `[ ]` does not
-count either.
+The heading says `Covers #N` and nothing else, and only the list right below it
+counts. Any sub-heading, line of text, quote or rule ends the section, an
+introduction included, so items listed under "Not done" never count. An item with
+an open box `[ ]` or inside another item does not count either.
 
 The workflow "Closing scope" checks this with
 [`tools/check_closing.py`](https://github.com/plurano/peritia/blob/main/tools/check_closing.py),
