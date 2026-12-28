@@ -10,7 +10,8 @@ The pull request body covers them in a section headed "Covers #N". The check doe
 of free Markdown there: it accepts one form and refuses the rest. The heading holds nothing else. Right below it stands
 a list, and each item is one line `<requirement> -> <evidence>` that repeats the wording of the requirement and names a
 code span or a URL. Text, code, bold, italics and links may stand in an item. Any other item under the heading is a
-finding, also one with an open box, and any other block ends the section. A heading inside an open HTML tag opens none. A hidden comment between lists changes nothing.
+finding, also one with an open box, and any other block ends the section. A section below raw HTML is a
+finding too, because the HTML may hide it. A hidden comment between lists changes nothing.
 The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
@@ -28,7 +29,6 @@ import json
 import re
 import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell, deadline (category D, expires 2027-04-22)
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -53,6 +53,7 @@ CLOSING = re.compile(
     rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)",
     re.IGNORECASE,
 )
+CDATA = re.compile(r"<!\[CDATA\[[^>]*>?", re.IGNORECASE)  # a browser reads it as a comment that ends at the first ">"
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|\Z))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
@@ -82,7 +83,6 @@ ARROW = re.compile(r"->|→")
 # two differ, so the text between two spans is no span either.
 CODE_START, CODE_END = "\0<", "\0>"
 EVIDENCE = re.compile(r"\0<[^\0\w]*\w[^\0]*\0>|https?://[^\s<>\0]+")
-VOID_TAGS = frozenset("area base br col embed hr img input link meta source track wbr".split())
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
@@ -111,6 +111,7 @@ class Coverage:
 
     lines: list[str] = field(default_factory=list)  # items in the accepted form
     refused: list[str] = field(default_factory=list)  # source text of the other items
+    after_html: bool = False  # a section stands below raw HTML and was not read
 
 
 class Fragment(HTMLParser):
@@ -118,35 +119,6 @@ class Fragment(HTMLParser):
 
     def set_cdata_mode(self, *_args: object, **_options: object) -> None:
         """Read on after tags such as style: GitHub shows them as text, so what follows them is still markup."""
-
-
-class OpenTags(Fragment):
-    """Counts the tags that are open after the fragments read so far."""
-
-    def __init__(self) -> None:
-        """Start outside of every tag."""
-        super().__init__()
-        self.open: Counter[str] = Counter()
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Open a tag that has an end."""
-        self.open[tag] += tag not in VOID_TAGS
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """HTML ignores the slash of a self-closing tag."""
-        self.handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag: str) -> None:
-        """Close a tag; an end without a start changes nothing."""
-        self.open[tag] -= self.open[tag] > 0
-
-    def read(self, token: Token) -> None:
-        """Follow the HTML of one Markdown block."""
-        for part in [token, *(token.children or [])]:
-            if part.type in ("html_block", "html_inline"):
-                self.feed(part.content)
-                self.close()
-                self.reset()
 
 
 class ReadableText(Fragment):
@@ -182,7 +154,7 @@ class ReadableText(Fragment):
 def html_text(fragment: str, *, addresses: bool = False) -> str:
     """The text a reader sees of an HTML fragment."""
     reader = ReadableText(addresses)
-    reader.feed(fragment)
+    reader.feed(CDATA.sub(" ", fragment))
     reader.close()
     return "".join(reader.parts)
 
@@ -315,16 +287,20 @@ def has_empty_link(children: list[Token]) -> bool:
 def coverage(body: str) -> dict[int, Coverage]:
     """Read the lists right below the headings "Covers #N"; every other block but a hidden comment ends a section.
 
-    A heading inside an open HTML tag starts none: the tag may fold the section away or strike it out.
+    A section below raw HTML is not read: the HTML may fold it away or strike it out, and this check does not work out
+    whether it does.
     """
     found: dict[int, Coverage] = {}
     number: int | None = None
     tokens = parse(body)
-    start, tags = 0, OpenTags()
+    start, after_html = 0, False
     for index, token in enumerate(tokens):
-        tags.read(token)
+        after_html = after_html or has_html(token)
         if token.level == 0 and token.type == "heading_open":
-            number = None if tags.open.total() else covers_number(tokens[index + 1])
+            number = covers_number(tokens[index + 1])
+            if number is not None and after_html:
+                found.setdefault(number, Coverage()).after_html = True
+                number = None
         elif token.level == 0 and token.type not in SECTION_TOKENS and not is_hidden(token):
             number = None
         elif token.level == 1 and token.type == "list_item_open":
@@ -337,6 +313,14 @@ def coverage(body: str) -> dict[int, Coverage]:
             else:
                 entry.lines.append(line)
     return found
+
+
+def has_html(token: Token) -> bool:
+    """Whether a block holds raw HTML other than comments."""
+    return any(
+        part.type in ("html_block", "html_inline") and bool(COMMENT.sub("", part.content).strip())
+        for part in [token, *(token.children or [])]
+    )
 
 
 def is_hidden(token: Token) -> bool:
@@ -380,7 +364,7 @@ def add_block(item: Item, token: Token) -> None:
     if not item.parts and not item.task and (marker := TASK.match(text)):
         item.task, text, written = True, text[marker.end():], TASK.sub("", written, count=1)
     # An image without an address leaves no text; it is quoted as it is written, never dropped.
-    text = (written if not text.strip() and IMAGE.search(written) else text).strip()
+    text = (written if not normalise(text) and IMAGE.search(written) else text).strip()
     if text:
         item.parts.append(text)
 
@@ -433,6 +417,8 @@ def uncovered(number: int, issue: str, stated: Coverage) -> list[str]:
         f"\"{quoted_text(text)}\""
         for text in stated.refused
     ]
+    if stated.after_html:
+        refused.append(f"section 'Covers #{number}' stands below raw HTML, which may hide it; move it above the HTML")
     return refused + [
         f"issue #{number} requirement not covered under 'Covers #{number}' with a code span or URL: "
         f"\"{quoted_text(text)}\""

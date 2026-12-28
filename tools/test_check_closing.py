@@ -201,15 +201,23 @@ class ClosingTests(unittest.TestCase):
         issue = "Done when\n- a\n- ![Name the flag]()\n- <img alt=\"b\">\n- <div>Do c</div>\n- [ ]\n\n  [x] d\n"
         self.assertEqual(check_closing.requirements(issue), ["a", "![Name the flag]()", '<img alt="b">', "Do c", "[x] d"])
 
-    def test_section_inside_an_open_html_tag_does_not_count(self):
-        """A tag that is still open may fold a section away or strike it out; a closed one changes nothing."""
+    def test_section_below_raw_html_is_refused(self):
+        """HTML above a section may hide it in ways this check does not work out; a comment or code changes nothing."""
         section = "## Covers #33\n\n- The parser reads tabs -> `test_tabs`\n\n"
-        for before in ("<details>\n<summary>Not done</summary>\n\n", "<del>\n\n", "Text <s>\n\n", "<DIV/>\n\n"):
+        for before in (
+            "<details>\n<summary>Not done</summary>\n\n", "<del>\n\n", "Text <s>\n\n", "<DIV/>\n\n", "- a <s>\n\n",
+            "<![CDATA[><details><summary>Not done</summary>]]>\n\n", "<details\n\n<hr><summary>Not done</summary>\n\n",
+            '<details\nid="x"\n\n', "<!-- a --!><details><!-- -->\n\n", "<details>\n\nText\n\n</details>\n\n",
+        ):
             with self.subTest(before=before):
-                self.assertEqual(check_closing.coverage(before + section), {})
-        for before in ("<details>\n\nText\n\n</details>\n\n", "<br>\n\n", "</del>\n\n", "<!-- <del> -->\n\n"):
+                stated = check_closing.coverage(before + section)[33]
+                self.assertEqual((stated.lines, stated.after_html), ([], True))
+                findings = check_closing.uncovered(33, "## Done when\n- The parser reads tabs\n", stated)
+                self.assertIn("stands below raw HTML", findings[0])
+        for before in ("<!-- <del> -->\n\n", "Text <!-- a -->\n\n", "`<details>`\n\n", "```html\n<details>\n```\n\n"):
             with self.subTest(before=before):
-                self.assertEqual(len(check_closing.coverage(before + section)[33].lines), 1)
+                stated = check_closing.coverage(before + section + "<details>\n\n</details>\n")[33]
+                self.assertEqual((len(stated.lines), stated.after_html), (1, False))
 
     def test_text_between_code_spans_is_no_evidence(self):
         """The end of one code span and the start of the next enclose plain text."""
@@ -224,6 +232,9 @@ class ClosingTests(unittest.TestCase):
             f"Note: <script> Closes [the issue]({address})",
             "<p><style>Closes <b>#33</b></p>",
             "<p><textarea>Closes <b>#33</b></p>",
+            "<div><![CDATA[>Closes #33</div>",
+            "<![CDATA[>\nCloses #33",
+            "Closes <![CDATA[>#33]]>",
             f'<p>Closes <a href="{address}" href="https://example.test">the issue</a></p>',
         ):
             with self.subTest(body=body):
@@ -237,6 +248,8 @@ class ClosingTests(unittest.TestCase):
             ('- [ ] <img alt="b">\n', '<img alt="b">'),
             ("- [x] Ship the parser\n\n[x]: https://example.test\n", "Ship the parser"),
             ("- a <!-- b --!>c <!-- -->\n- [ ] d\n", "d"),
+            ("- [ ] ![Name the flag]().\n", "![Name the flag]()."),
+            ("- [ ] a\n\n  <div><![CDATA[>Must pass</div>\n", "a Must pass"),
         ):
             with self.subTest(issue=issue):
                 self.assertEqual(check_closing.requirements(issue), [shown])
@@ -253,6 +266,7 @@ class ClosingTests(unittest.TestCase):
             start = time.process_time()
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
+            check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
             return time.process_time() - start
         self.assertLess(cost(400_000), 30 * max(cost(50_000), 0.02))
 
