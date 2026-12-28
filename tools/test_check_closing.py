@@ -149,6 +149,69 @@ class ClosingTests(unittest.TestCase):
         body = "Closes #33\n\n" + ONE + "\n## Other\n\n- The docs name the flag -> `x`\n"
         self.assertEqual(self.run_tool(body)[0], 1)
 
+    def test_items_listed_as_not_done_do_not_count(self):
+        """Planted cases: every requirement is named with evidence, but the author says that one is not done."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        for between in ("### Not covered yet", "Not done:", "**Still open**", "> ## Not done", "<p>Not done</p>", "```\nNot done\n```",
+                        "### Done when: not yet", "Acceptance criteria: not met", "### Covers #33 later"):
+            with self.subTest(between=between):
+                body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n{between}\n\n{second}\n"
+                status, errors = self.run_tool(body)
+                self.assertEqual((status, len(errors.splitlines())), (1, 1))
+                self.assertIn("docs name the flag", errors)
+
+    def test_open_box_or_nested_item_does_not_count(self):
+        """An unticked box says "not done", and a nested item may stand below a parent that says so."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        for rest in (second.replace("- ", "- [ ] ", 1), f"- Not done:\n  {second}"):
+            with self.subTest(rest=rest):
+                self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{rest}\n")[0], 1)
+        ticked = second.replace("- ", "- [x] ", 1)
+        self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{ticked}\n"), (0, ""))
+
+    def test_hidden_comment_inside_a_covers_section_changes_nothing(self):
+        """A comment is not visible, so it does not end the section."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n<!-- note -->\n\n{second}\n"
+        self.assertEqual(self.run_tool(body), (0, ""))
+
+    def test_comment_beside_the_same_text_in_code_is_no_evidence(self):
+        """The hidden comment goes, the code span with the same text stays."""
+        self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a `<!-- z -->` <!-- -> `x` --> -> done\n",
+                                       FakeGh({4: {"body": "Done when\n- a `<!-- z -->`\n"}}))[0], 1)
+        for text, shown in (("done `<!-- z -->` <!-- z -->", "done `<!-- z -->`"),
+                            ("\\<!-- z --> <!-- z -->", "\\<!-- z -->"), ("a<!-- z -->b", "a b")):
+            with self.subTest(text=text):
+                inline = next(token for token in check_closing.parse(text) if token.type == "inline")
+                self.assertEqual(check_closing.visible(inline).strip(), shown)
+
+    def test_reference_inside_a_raw_html_block_counts(self):
+        """Tags between the keyword and the number hide nothing from a reader."""
+        for body in ("<p>Closes <b>#33</b></p>", '<div title=">">\nFixes <a href="x">#33</a>\n</div>',
+                     "<p>Closes &#35;33</p>"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body)[0], 1)
+        self.assertEqual(self.run_tool("<div>\n<!-- Closes #33 -->\n</div>"), (0, ""))
+
+    def test_requirement_heading_with_extra_words_is_recognised(self):
+        """Extra words never drop requirements without a word."""
+        for title in ("## Acceptance criteria: docs", "## Done when all of this holds", "## Acceptance criteria - docs",
+                      "Done when all of this holds:", "**Acceptance criteria:** docs"):
+            with self.subTest(title=title):
+                issue = f"## Done when\n- a\n\n## Notes\n- n\n\n{title}\n\n- b\n"
+                self.assertEqual(check_closing.requirements(issue), ["a", "b"])
+        for title in ("## Acceptances", "Acceptance of the plan is pending."):
+            with self.subTest(title=title):
+                self.assertEqual(check_closing.requirements(f"{title}\n\n- b\n"), [])
+
+    def test_issue_body_that_is_not_text_fails_closed(self):
+        """A number or a list as the issue body is a malformed answer, not an empty issue."""
+        for value in (5, ["- a"], {}, False):
+            with self.subTest(value=value):
+                status, errors = self.run_tool("Closes #33", FakeGh(stdout=json.dumps({"body": value})))
+                self.assertEqual(status, 2)
+                self.assertIn("returned no issue", errors)
+
     def test_null_event_body_passes(self):
         """An empty pull request body closes nothing."""
         event = self.write("event.json", json.dumps({"pull_request": {"title": "feat: x", "body": None}}))
@@ -307,6 +370,8 @@ class ClosingTests(unittest.TestCase):
         """A pull request text cannot stall the check with a run of semicolons."""
         started = time.monotonic()
         self.assertEqual(check_closing.normalise(";" * 60_000 + "x"), ";" * 60_000 + "x")
+        self.assertEqual(check_closing.requirements("Done when " + ":" * 60_000 + "x\n- a\n"), ["a"])
+        self.assertEqual(check_closing.requirements("Acceptance of " + ": " * 60_000 + "x\n\n- a\n"), [])
         self.assertLess(time.monotonic() - started, 2)
 
     def test_fetch_is_an_argument_list_with_a_timeout(self):

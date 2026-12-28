@@ -55,14 +55,18 @@ python3 -m http.server --directory site
 Say `Closes #N` (or `Fixes`, `Resolves`) only when the pull request covers every
 requirement the issue lists: the list items under "Done when", "Acceptance
 criteria" or "Acceptance", and every task-list item. Otherwise write `Refs #N`.
-Cover the requirements under a heading `Covers #N`, one item each, with a code
-span or a URL as evidence:
+Cover the requirements under a heading `Covers #N`, one item each. An item repeats
+the wording of the requirement, then gives a code span or a URL as evidence:
 
 ```markdown
 ## Covers #12
 
 - The parser reads tabs -> `tools/test_parser.py`
 ```
+
+Keep the section one flat list. A sub-heading or a line such as "Not done:" ends
+it, and the items below do not count. An item with an open box `[ ]` does not
+count either.
 
 The workflow "Closing scope" checks this with
 [`tools/check_closing.py`](https://github.com/plurano/peritia/blob/main/tools/check_closing.py),
