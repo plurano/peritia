@@ -174,7 +174,8 @@ class ClosingTests(unittest.TestCase):
                      f"- Not done:\n{second}", f"- ![Not done]()\n{second}", f"- ~~{text}~~", f"- <del>{text}</del>",
                      "- The docs name the flag -> [](https://example.test)", "- The docs name the flag -> [ ](https://example.test)",
                      "- The docs name the flag -> [<!-- hidden -->](https://example.test)", "- The docs name the flag -> \\`fake\\`",
-                     "- The docs name the flag -> ` `", "- The docs name the flag -> ~~`x`~~", "- The docs name the flag -> <code>x</code>"):
+                     "- The docs name the flag -> ` `", "- The docs name the flag -> ~~`x`~~", "- The docs name the flag -> ~`x`~",
+                     "- The docs name the flag -> ~https://example.test/docs~", "- The docs name the flag -> <code>x</code>"):
             with self.subTest(item=item):
                 status, errors = self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{item}\n")
                 self.assertEqual(status, 1)
@@ -219,6 +220,13 @@ class ClosingTests(unittest.TestCase):
                 stated = check_closing.coverage(before + section + "<details>\n\n</details>\n")[33]
                 self.assertEqual((len(stated.lines), stated.after_html), (1, False))
 
+    def test_two_issues_in_one_body(self):
+        """Each issue is judged by its own section."""
+        issues = {33: {"body": "Done when\n- a\n"}, 34: {"body": "Done when\n- b\n"}}
+        body = "Closes #33, closes #34\n\n## Covers #33\n\n- a -> `x`\n\n## Covers #34\n\n- b -> `y`\n"
+        self.assertEqual(self.run_tool(body, FakeGh(issues))[0], 0)
+        self.assertEqual(self.run_tool(body.replace("- b ->", "- a ->"), FakeGh(issues))[0], 1)
+
     def test_text_between_code_spans_is_no_evidence(self):
         """The end of one code span and the start of the next enclose plain text."""
         stated = check_closing.coverage("## Covers #33\n\n- `TODO ->` not done yet ` `\n")[33]
@@ -235,6 +243,10 @@ class ClosingTests(unittest.TestCase):
             "<div><![CDATA[>Closes #33</div>",
             "<![CDATA[>\nCloses #33",
             "Closes <![CDATA[>#33]]>",
+            "Done <!-- <![CDATA[ --> Closes #33",
+            "<!-- <![CDATA[ --> Closes #33",
+            '<div title="<![CDATA[">Closes #33</div>',
+            'See <span title="<![CDATA[">Closes #33</span>',
             f'<p>Closes <a href="{address}" href="https://example.test">the issue</a></p>',
         ):
             with self.subTest(body=body):
@@ -250,6 +262,8 @@ class ClosingTests(unittest.TestCase):
             ("- a <!-- b --!>c <!-- -->\n- [ ] d\n", "d"),
             ("- [ ] ![Name the flag]().\n", "![Name the flag]()."),
             ("- [ ] a\n\n  <div><![CDATA[>Must pass</div>\n", "a Must pass"),
+            ("## Done when\n\n- <!-- <![CDATA[ --> Must pass\n", "Must pass"),
+            ('## Done when\n\n- <div title="<![CDATA[">Must pass</div>\n', "Must pass"),
         ):
             with self.subTest(issue=issue):
                 self.assertEqual(check_closing.requirements(issue), [shown])

@@ -53,11 +53,10 @@ CLOSING = re.compile(
     rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)",
     re.IGNORECASE,
 )
-CDATA = re.compile(r"<!\[CDATA\[[^>]*>?", re.IGNORECASE)  # a browser reads it as a comment that ends at the first ">"
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|\Z))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
-MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000}).enable("strikethrough")
+MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000, "strikethrough_single_tilde": True}).enable("strikethrough")
 MARKUP = re.compile(r"\0[<>]|[*_`]")
 # A requirement title with words after it; "acceptance of" something is no list of requirements.
 EXTENDED_TITLE = re.compile(r"(acceptance criteria|acceptance(?! of\b)|done when)\b")
@@ -120,6 +119,12 @@ class Fragment(HTMLParser):
     def set_cdata_mode(self, *_args: object, **_options: object) -> None:
         """Read on after tags such as style: GitHub shows them as text, so what follows them is still markup."""
 
+    def parse_html_declaration(self, i: int) -> int:
+        """Read a declaration such as a CDATA mark like a browser: as a comment that ends at the first ">"."""
+        if self.rawdata.startswith("<!--", i):
+            return super().parse_html_declaration(i)
+        return self.parse_bogus_comment(i)
+
 
 class ReadableText(Fragment):
     """Collects the text of an HTML fragment without tags and comments; a block tag starts a new paragraph."""
@@ -154,7 +159,7 @@ class ReadableText(Fragment):
 def html_text(fragment: str, *, addresses: bool = False) -> str:
     """The text a reader sees of an HTML fragment."""
     reader = ReadableText(addresses)
-    reader.feed(CDATA.sub(" ", fragment))
+    reader.feed(fragment)
     reader.close()
     return "".join(reader.parts)
 
