@@ -81,9 +81,10 @@ The check accepts this one form and refuses everything else:
 
 In the pull request text, a closing keyword counts anywhere inside raw HTML, also
 in an attribute, and one right before a tag closes every issue named after that tag
-in the same block. Write such text in Markdown if it should close nothing. A tag
-whose quotes can be read in more than one way fails the check when a number stands
-near it: write `&lt;` and `&gt;` inside attribute values and close every quote.
+in the same block. Write such text in Markdown if it should close nothing. Raw
+HTML that can be read in more than one way fails the check when a number stands
+near it: close every tag, quote and comment, and write `&lt;` and `&gt;` for the
+signs in text and attribute values.
 
 The check reads the form, not the meaning: whether the evidence is true is for
 the reviewer to judge.

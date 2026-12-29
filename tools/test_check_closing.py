@@ -317,7 +317,7 @@ class ClosingTests(unittest.TestCase):
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
             for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->",
-                          "<a =\"", "<a ='\"", "<a =", "=\"", "<a =\"\" ", "= "):
+                          "<a =\"", "<a ='\"", "<a =", "=\"", "<a =\"\" ", "= ", "<a b=\"\" ", "<a b", "<!-- ", "<!-- -->", "<a> ", " b"):
                 check_closing.body_references("<p>" + piece * (count // 8))
                 check_closing.unclear_markup("<p>3" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
@@ -422,22 +422,28 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
-    def test_tag_with_unclear_quotes_is_refused(self):
-        """Readers end such a tag at different places, so it may hide a reference: the body fails, whatever it holds."""
+    def test_unclear_raw_html_is_refused(self):
+        """Readers end such a tag or comment at different places, so it may hide a reference: the body fails."""
         tail = "<b title='<'>33<b title='\"'></b></p>"
         for body in (f'<p>Closes #<b a=x=">{tail}', f'<p>Closes #<b =">{tail}', f'<p>Closes #<b a="1"=">{tail}',
                      f'<p>Closes #<b=">{tail}', '<p><style a=">Closes #<b title="<">33</b></p>',
-                     '<p><style a=">Clo<b title="<">ses</b> #33</p>', 'Text <b title=">">33</b>'):
+                     '<p><style a=">Clo<b title="<">ses</b> #33</p>', 'Text <b title=">">33</b>',
+                     '<p><b a=x=" b="><!-- <i>">Closes #<!-- <a> -->33</b></p>',
+                     "<p><b title=x<!-- ><style Closes #<!-- <a> -->33</b></p>",
+                     'Text <b title=">">[the issue](https://github.com/octo/repo/issues/33)</b>',
+                     "<p>3 <b", "<p>3 <!-- open", "<p>3 <!--> x -->", "<p>3 <!-- x --!>", "<p>3 <?x?>", "<p>3 </ b>",
+                     "<p>3 <b a=x`y>", '<p>3 <b a="1"b="2">', "<p>3 <b a\u00a0b>"):
             with self.subTest(body=body):
                 status, errors = self.run_tool(body)
                 self.assertEqual(status, 1)
-                self.assertIn("unclear quotes", errors)
+                self.assertIn("unclear raw HTML", errors)
 
     def test_clear_raw_html_is_not_refused(self):
-        """Usual attributes, quotes in text and in comments, and a block without a number pass."""
+        """Usual tags, quotes in text, comments that hold tags, and unclear HTML without a number pass."""
         for body in ("<p title=\"it's 3\" class='a \"b\"'>It's \"3\" &lt; 4</p>", '<img width=3 alt="a &gt; b">',
-                     "<details><!-- don't edit 3 --><summary>v3</summary></details>", '<p><b title=">">Text</b></p>',
-                     'A < 3, "b" > 4 <br>', "`<b title='<'>` 3 <br>"):
+                     "<details open><!-- don't edit <b>v3</b> --><summary>v3</summary></details >",
+                     '<p><b title=">">Text</b></p>', "`<b title='<'>` 3 <br>", 'A < 3, "b" > 4 <br/>',
+                     "<table><tr><td>x < 3, it's ok</td></tr></table>", "<a\n  href = https://example.org/3?a#b\n>3</a>"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body), (0, ""))
 

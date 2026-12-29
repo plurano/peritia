@@ -18,8 +18,8 @@ Closing keywords count inside code spans and code fences: GitHub's page "Linking
 not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
 either: a keyword counts anywhere in it, also in an attribute and with markup between its letters, and one right
 before a tag closes every issue named after it in the same block. Only a closed HTML comment outside other raw HTML
-does not count. A tag whose quotes readers may pair in different ways is a finding where the text around it holds a
-number, because it may hide a reference. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
+does not count. Raw HTML that is not in a plain form all readers agree on is a finding where the text around it holds
+a number, because it may hide a reference. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
 requirement as it is written, so no item is lost. The title and the commit messages are read as plain text, because a
 merge copies them into the commit message.
 
@@ -48,7 +48,7 @@ FETCH_TIMEOUT_SECONDS = 30
 MAX_ISSUES = 20
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_QUOTE_CHARS = 120
-MAX_UNCLEAR = 5  # unclear tags named in the findings
+MAX_UNCLEAR = 5  # texts with unclear raw HTML named in the findings
 MAX_ARROWS = 20  # arrows tried as the split between requirement and evidence in one item
 REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"})
 
@@ -76,11 +76,19 @@ MARKUPS = tuple(
     re.compile(pattern)
     for pattern in (f"{COMMENT.pattern}|{STANDARD_TAG}", *TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
 )
-# One "<" up to the next "<" or ">". Every reader ends a clear one at the same place: its quotes come in pairs after "="
-# and hold neither sign, or it is a whole comment.
-PIECE = re.compile(r"<[^<>]*>?")
-CLEAR_PIECE = re.compile(
-    r"""[^"']*|<[^<>"']*(?:=\s*(?:"[^"<>]*"|'[^'<>]*')[^<>"']*)*>|<!--[^<>]*-->"""
+# Raw HTML that every reader takes apart in the same way, read from its start: text, a "<" that opens nothing, a closed
+# comment, and a tag in the plain form, with no quote, "<", ">" or "=" where readers may differ. All else is unclear.
+CLEAR_MARKUP = re.compile(
+    r"""(?:[^<]
+    |<(?![A-Za-z/!?])
+    |<!--(?!-?>)(?:[^-]|-(?!-!?>))*+-->
+    |</[A-Za-z][A-Za-z0-9-]*+[ \t\r\n\f]*+>
+    |<[A-Za-z][A-Za-z0-9-]*+
+        (?:[ \t\r\n\f]++[A-Za-z_:][A-Za-z0-9_.:@-]*+
+            (?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"<>]*+"|'[^'<>]*+'|[^\s"'=<>`]++))?+)*+
+        [ \t\r\n\f]*+/?>
+    )*+""",
+    re.VERBOSE,
 )
 # A keyword in text whose markup is replaced by HOLE. A hole may stand between any two letters and parts words.
 HOLE = "\1"
@@ -562,18 +570,22 @@ def body_references(body: str) -> str:
 
 
 def unclear_markup(body: str) -> list[str]:
-    """A finding for each tag in raw HTML that readers may end at different places, where the text holds a number.
+    """A finding for each text with raw HTML that readers may take apart differently, where the text holds a number.
 
-    Such a tag can hide a closing reference from this check, whatever way it reads the text.
+    Such HTML can hide a closing reference from this check, whatever way it reads the text. The finding quotes the text
+    from the first tag or comment that is not in the plain form.
     """
+    unclear: dict[str, None] = {}
+    for addresses in (False, True):
+        for source, has_markup in body_sources(body, addresses=addresses):
+            rest = source[CLEAR_MARKUP.match(source).end():] if has_markup else ""
+            if rest and re.search(r"\d", unescape(source)):
+                unclear[quoted_text(rest)] = None
     return [
-        f"raw HTML with unclear quotes may hide a closing reference: {quoted_text(piece[0])!r}; "
-        "write &lt; and &gt; inside attribute values and close every quote"
-        for source, has_markup in body_sources(body, addresses=False)
-        if has_markup and re.search(r"\d", unescape(source))
-        for piece in PIECE.finditer(source)
-        if not CLEAR_PIECE.fullmatch(piece[0])
-    ][:MAX_UNCLEAR]
+        f"unclear raw HTML may hide a closing reference, from here: {text!r}; "
+        "close every tag, quote and comment, and write &lt; and &gt; for the signs in text and attribute values"
+        for text in list(unclear)[:MAX_UNCLEAR]
+    ]
 
 
 def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
