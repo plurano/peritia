@@ -175,7 +175,8 @@ class ClosingTests(unittest.TestCase):
                      "- The docs name the flag -> [](https://example.test)", "- The docs name the flag -> [ ](https://example.test)",
                      "- The docs name the flag -> [<!-- hidden -->](https://example.test)", "- The docs name the flag -> \\`fake\\`",
                      "- The docs name the flag -> ` `", "- The docs name the flag -> ~~`x`~~", "- The docs name the flag -> ~`x`~",
-                     "- The docs name the flag -> ~https://example.test/docs~", "- The docs name the flag -> <code>x</code>"):
+                     "- The docs name the flag -> ~https://example.test/docs~", "- The docs name the flag -> <code>x</code>",
+                     "- [-> not done https://example.test](<the docs name the flag>)", "- [\u2192 `x`](<the docs name the flag>)"):
             with self.subTest(item=item):
                 status, errors = self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{item}\n")
                 self.assertEqual(status, 1)
@@ -208,7 +209,7 @@ class ClosingTests(unittest.TestCase):
         for before in (
             "<details>\n<summary>Not done</summary>\n\n", "<del>\n\n", "Text <s>\n\n", "<DIV/>\n\n", "- a <s>\n\n",
             "<![CDATA[><details><summary>Not done</summary>]]>\n\n", "<details\n\n<hr><summary>Not done</summary>\n\n",
-            '<details\nid="x"\n\n', "<!-- a --!><details><!-- -->\n\n", "<details>\n\nText\n\n</details>\n\n",
+            '<details\nid="x"\n\n', "<!-- a --!><details><!-- -->\n\n", "<!-- --> <!--\n\n", "<details>\n\nText\n\n</details>\n\n",
         ):
             with self.subTest(before=before):
                 stated = check_closing.coverage(before + section)[33]
@@ -219,6 +220,13 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(before=before):
                 stated = check_closing.coverage(before + section + "<details>\n\n</details>\n")[33]
                 self.assertEqual((len(stated.lines), stated.after_html), (1, False))
+
+    def test_open_comment_inside_a_section_ends_it(self):
+        """An open comment hides the items after it from a reader, so they do not cover."""
+        first, second = BOTH.partition("\n\n")[2].splitlines()
+        body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n<!-- --> <!--\n\n{second}\n\n<!-- -->\n\nNot done yet.\n"
+        self.assertEqual(self.run_tool(body)[0], 1)
+        self.assertEqual(self.run_tool(body.replace("--> <!--\n", "--> <!-- -->\n"))[0], 0)
 
     def test_two_issues_in_one_body(self):
         """Each issue is judged by its own section."""
@@ -247,6 +255,10 @@ class ClosingTests(unittest.TestCase):
             "<!-- <![CDATA[ --> Closes #33",
             '<div title="<![CDATA[">Closes #33</div>',
             'See <span title="<![CDATA[">Closes #33</span>',
+            "<!-- --> Closes\n<!-- --> #33",
+            "<!-- --> Closes\n<span>\n#33\n</span>",
+            f'<!-- --> Closes\n<a href="{address}">\nthe issue\n</a>',
+            "<!-- --> Closes #33\n<!-- --> <!--\n",
             f'<p>Closes <a href="{address}" href="https://example.test">the issue</a></p>',
         ):
             with self.subTest(body=body):

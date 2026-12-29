@@ -32,6 +32,7 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from itertools import groupby
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -53,7 +54,7 @@ CLOSING = re.compile(
     rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)",
     re.IGNORECASE,
 )
-COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|\Z))")
+COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000, "strikethrough_single_tilde": True}).enable("strikethrough")
@@ -269,7 +270,7 @@ def plain_line(block: list[Token]) -> str | None:
     if [token.type for token in block] != ["paragraph_open", "inline", "paragraph_close"]:
         return None
     children = block[1].children or []
-    if any(child.type not in PLAIN_ITEM for child in children) or has_empty_link(children):
+    if any(child.type not in PLAIN_ITEM for child in children) or has_unclear_link(children):
         return None
     text = visible(block[1])
     marker = TASK.match(text)
@@ -279,13 +280,18 @@ def plain_line(block: list[Token]) -> str | None:
     return None if is_open or not any(EVIDENCE.search(evidence) for _, evidence in splits(text)) else text
 
 
-def has_empty_link(children: list[Token]) -> bool:
-    """Whether a link shows no word: a reader does not see it."""
-    words = True
+def has_unclear_link(children: list[Token]) -> bool:
+    """Whether a link shows no word, or holds an arrow: a reader does not see the address that would stand before it."""
+    shown: str | None = None
     for child in children:
-        if child.type == "link_close" and not words:
-            return True
-        words = child.type != "link_open" and (words or bool(WORDS.search(child.content)))
+        if child.type == "link_open":
+            shown = ""
+        elif child.type == "link_close" and shown is not None:
+            if not WORDS.search(shown) or ARROW.search(shown):
+                return True
+            shown = None
+        elif shown is not None:
+            shown += child.content
     return False
 
 
@@ -320,17 +326,22 @@ def coverage(body: str) -> dict[int, Coverage]:
     return found
 
 
+def without_comments(fragment: str) -> str:
+    """HTML without its closed comments; an open comment stays, because it hides what follows the fragment."""
+    return COMMENT.sub(lambda match: "" if match["open"] is None else match[0], fragment).strip()
+
+
 def has_html(token: Token) -> bool:
     """Whether a block holds raw HTML other than comments."""
     return any(
-        part.type in ("html_block", "html_inline") and bool(COMMENT.sub("", part.content).strip())
+        part.type in ("html_block", "html_inline") and bool(without_comments(part.content))
         for part in [token, *(token.children or [])]
     )
 
 
 def is_hidden(token: Token) -> bool:
     """Whether a block is nothing but hidden comments."""
-    return token.type == "html_block" and not COMMENT.sub("", token.content).strip()
+    return token.type == "html_block" and not without_comments(token.content)
 
 
 def list_items(text: str) -> list[Item]:
@@ -467,8 +478,17 @@ def fetch_issue(repo: str, number: int, run: Runner) -> dict:
 
 
 def body_references(body: str) -> str:
-    """The text of the body in which closing keywords count, one paragraph or code block per part."""
-    return "\n\n".join(text for token in parse(body) if token.content for text in rendered(token))
+    """The text of the body in which closing keywords count, one paragraph or code block per part.
+
+    Raw HTML blocks that follow each other are read once more as one, because nothing separates them on the page.
+    """
+    tokens = parse(body)
+    parts = [text for token in tokens if token.content for text in rendered(token)]
+    for is_html, group in groupby(tokens, key=lambda token: token.type == "html_block"):
+        blocks = list(group)
+        if is_html and len(blocks) > 1:
+            parts += rendered(Token("html_block", "", 0, content="".join(token.content for token in blocks)))
+    return "\n\n".join(parts)
 
 
 def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
