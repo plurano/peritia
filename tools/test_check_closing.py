@@ -162,8 +162,9 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(between=between):
                 body = f"Closes #33\n\n## Covers #33\n\n{first}\n\n{between}\n\n{second}\n"
                 status, errors = self.run_tool(body)
-                self.assertEqual((status, len(errors.splitlines())), (1, 1))
-                self.assertIn("docs name the flag", errors)
+                open_items = [line for line in errors.splitlines() if "unclear raw HTML" not in line]
+                self.assertEqual((status, len(open_items)), (1, 1))
+                self.assertIn("docs name the flag", open_items[0])
 
     def test_item_in_another_form_is_refused(self):
         """Planted cases: only one plain line is an item; what else a reader may see is not guessed."""
@@ -418,7 +419,9 @@ class ClosingTests(unittest.TestCase):
                      'Closes #<b title="<">33</b>', '<p>Clo<b title="<">ses</b> #33</p>',
                      '<div title="<!--">Clo<!-- > -->ses #<b title=">">33</b></div>',
                      "<p>Closes #<b a=x'><b title=\"<\">33</p>", '<p>Closes #</ x"><b title="<">33</p>',
-                     f"<p>&#1; Closes {link}</p>", "Note: <!-- Closes #33 --->"):
+                     f"<p>&#1; Closes {link}</p>", "Note: <!-- Closes #33 --->",
+                     "Clo[ses](https://example.com) [the issue](https://github.com/octo/repo/issues/33)",
+                     "Closes[:](https://example.com) [the issue](https://github.com/octo/repo/issues/33)"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
@@ -436,6 +439,9 @@ class ClosingTests(unittest.TestCase):
                        for gap in ("&#10;", "&#9;", "&#013;", "&#x0A;", "&Tab;", "&NewLine;", "\n", "\t")),
                      "Note: <!-- a -- Closes #33 -->", "<p>Closes <a href=https://github.com/octo/repo/issues/&#10;33>it</a></p>",
                      "Clo<!-- a -- b -->ses #33",
+                     "<p>Closes <!--\n\nx <!-- -->#33</p>", '<p><b title=">">Text</b></p>',
+                     '<p>Closes <b title="\n\n<i title="a">#33</i></b></p>',
+                     '<p>Closes <b title="\n\n<i title="a">[it](https://github.com/octo/repo/issues/33)</i></b></p>',
                      "<p>3 <b a=x`y>", '<p>3 <b a="1"b="2">', "<p>3 <b a\u00a0b>"):
             with self.subTest(body=body):
                 status, errors = self.run_tool(body)
@@ -443,10 +449,10 @@ class ClosingTests(unittest.TestCase):
                 self.assertIn("unclear raw HTML", errors)
 
     def test_clear_raw_html_is_not_refused(self):
-        """Usual tags, quotes in text, comments that hold tags, and unclear HTML without a number pass."""
+        """Usual tags, quotes in text and comments that hold tags pass."""
         for body in ("<p title=\"it's 3\" class='a \"b\"'>It's \"3\" &lt; 4</p>", '<img width=3 alt="a &gt; b &#39;c&#39; &#100; & d">',
                      "<details open><!-- don't edit <b>v3</b> --><summary>v3</summary></details >",
-                     '<p><b title=">">Text</b></p>', "`<b title='<'>` 3 <br>", 'A < 3, "b" > 4 <br/>',
+                     "`<b title='<'>` 3 <br>", 'A < 3, "b" > 4 <br/>',
                      "<table><tr><td>x < 3, it's ok</td></tr></table>", "<a\n  href = https://example.org/3?a#b\n>3</a>"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body), (0, ""))

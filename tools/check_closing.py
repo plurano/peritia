@@ -18,8 +18,8 @@ Closing keywords count inside code spans and code fences: GitHub's page "Linking
 not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
 either: a keyword counts anywhere in it, also in an attribute and with markup between its letters, and one right
 before a tag closes every issue named after it in the same block. Only a closed HTML comment outside other raw HTML
-does not count. Raw HTML that is not in a plain form all readers agree on is a finding where the text around it holds
-a number, because it may hide a reference. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
+does not count. Raw HTML that is not in a plain form all readers agree on is a finding, because it may hide a
+reference. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
 requirement as it is written, so no item is lost. The title and the commit messages are read as plain text, because a
 merge copies them into the commit message.
 
@@ -227,7 +227,7 @@ def quoted_text(text: str) -> str:
 
 
 def inline_source(token: Token, *, addresses: bool) -> str:
-    """The text of an inline token of the body with its raw HTML as it is written, on request with link addresses.
+    """The text of an inline token of the body with its raw HTML as it is written, on request with issue addresses of links.
 
     Text is escaped, so that a "<" in it opens no tag. A clear comment keeps its place but loses its words.
     """
@@ -236,7 +236,8 @@ def inline_source(token: Token, *, addresses: bool) -> str:
         if child.type in ("softbreak", "hardbreak"):
             shown.append(" ")
         elif child.type == "link_open":
-            shown.append(escape(f"{child.attrGet('href') or ''} ") if addresses else "")
+            address = str(child.attrGet("href") or "")
+            shown.append(escape(f"{address} ") if addresses and HOLED_REFERENCE.search(address) else "")
         elif child.type == "html_inline":
             shown.append("<!---->" if CLEAR_COMMENT.fullmatch(child.content) else child.content)
         else:
@@ -574,22 +575,23 @@ def body_references(body: str) -> str:
 
 
 def unclear_markup(body: str) -> list[str]:
-    """A finding for each text with raw HTML that readers may take apart differently, where the text holds a number.
+    """A finding for each text with raw HTML that readers may take apart differently.
 
-    Such HTML can hide a closing reference from this check, whatever way it reads the text. The finding quotes the text
-    from the first tag or comment that is not in the plain form.
+    Such HTML can hide a closing reference from this check, also one in a later paragraph, whatever way it reads the
+    text. The finding quotes the text from the first tag or comment that is not in the plain form.
     """
-    unclear: dict[str, None] = {}
-    for addresses in (False, True):
-        for source, has_markup in body_sources(body, addresses=addresses):
-            rest = source[CLEAR_MARKUP.match(source).end():] if has_markup else ""
-            if rest and re.search(r"\d", unescape(source)):
-                unclear[quoted_text(rest)] = None
-    return [
-        f"unclear raw HTML may hide a closing reference, from here: {text!r}; "
-        "close every tag, quote and comment, and write &lt; and &gt; for the signs in text and attribute values"
-        for text in list(unclear)[:MAX_UNCLEAR]
+    rests = [
+        source[CLEAR_MARKUP.match(source).end():]
+        for source, has_markup in body_sources(body, addresses=False)
+        if has_markup
     ]
+    return [
+        f"unclear raw HTML may hide a closing reference, from here: {quoted_text(rest)!r}; close every tag, quote and "
+        "comment, write &lt; and &gt; for the signs in text and attribute values, "
+        'and use no "--" in a comment and no tab or line break in an attribute value'
+        for rest in rests
+        if rest
+    ][:MAX_UNCLEAR]
 
 
 def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
