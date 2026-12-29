@@ -297,9 +297,9 @@ class ClosingTests(unittest.TestCase):
             ("- [x] Ship the parser\n\n[x]: https://example.test\n", "Ship the parser"),
             ("- a <!-- b --!>c <!-- -->\n- [ ] d\n", "d"),
             ("- [ ] ![Name the flag]().\n", "![Name the flag]()."),
-            ("- [ ] a\n\n  <div><![CDATA[>Must pass</div>\n", "a Must pass"),
+            ("- [ ] a\n\n  <div><![CDATA[>Must pass</div>\n", "a <![CDATA[>Must pass</div>"),
             ("## Done when\n\n- <!-- <![CDATA[ --> Must pass\n", "Must pass"),
-            ('## Done when\n\n- <div title="<![CDATA[">Must pass</div>\n', "Must pass"),
+            ('## Done when\n\n- <div title="<![CDATA[">Must pass</div>\n', '<div title="<![CDATA[">Must pass</div>'),
         ):
             with self.subTest(issue=issue):
                 self.assertEqual(check_closing.requirements(issue), [shown])
@@ -316,6 +316,9 @@ class ClosingTests(unittest.TestCase):
             start = time.process_time()
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
+            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>"):
+                check_closing.body_references("<p>" + piece * (count // 8))
+                check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
             check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
             return time.process_time() - start
         self.assertLess(cost(400_000), 30 * max(cost(50_000), 0.02))
@@ -361,12 +364,54 @@ class ClosingTests(unittest.TestCase):
                      'Closes <a href="https://github.com/octo/repo/issues/33">the issue</a>', "<p>Closes <time>#33</time></p>"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body)[0], 1)
+
+    def test_keyword_anywhere_in_raw_html_counts(self):
+        """Raw HTML is not read the way a page shows it: a keyword there always counts, also where no reader sees it."""
+        address = "https://github.com/octo/repo/issues/33"
         for body in ("<p>Closes</p><p>#33</p>", "<table><tr><td>Closes</td><td>#33</td></tr></table>",
                      "<p>This dis<b>closes #33</b></p>", "<p>Closes #33<b>x</b></p>", '<div title="Closes #33">Hello</div>',
-                     "This dis**closes #33**"):
+                     "<div>\n<!-- Closes #33 -->\n</div>", '<p><style/a=">Closes #33</p>', '<p><style/title="Closes #33"></p>',
+                     "<div>\n</style/Closes #33\n</div>", "Closes <td>#33</td>", "<p>Closes <td>#33</td></p>",
+                     "Closes <form>#33</form>", "Closes <dialog>#33</dialog>", "Closes <fieldset>#33</fieldset>",
+                     f'<p>Closes <a href="&#10;&#10;{address}">the issue</a></p>', "<p>Closes #<b>3</b>3</p>", "Closes #<b>3</b>3",
+                     f'<p>Closes: <a title=">" href="{address}">the issue</a></p>', "Closes **<b>#33</b>**",
+                     f"Closes [<b>the issue</b>]({address})", "<p>Closes <!-- > --> #33</p>",
+                     "<div>\n\n<!-- x -->\n\n<p>Closes #33</p>"):
+            with self.subTest(body=body):
+                found = check_closing.closing_references(check_closing.body_references(body), REPO)
+                self.assertEqual(found, [(REPO, 33)])
+
+    def test_text_outside_raw_html_keeps_its_rules(self):
+        """Raw HTML elsewhere in the body changes nothing for Markdown text and for comments that stand alone."""
+        for body in ("This dis**closes #33**", "<!-- Closes #33 -->\n\n<details>\n\nText\n\n</details>",
+                     "Text <!-- Closes #33 --> <b>x</b>", "<details>\n\nRefs #33\n\n</details>",
+                     "<p>Fixes the parser, see #33</p>", "<b>Closes</b>\n\n#33"):
             with self.subTest(body=body):
                 self.assertEqual(self.run_tool(body), (0, ""))
-        self.assertEqual(self.run_tool("<div>\n<!-- Closes #33 -->\n</div>"), (0, ""))
+
+    def test_requirement_with_raw_html_loses_no_word(self):
+        """Bare tags and closed comments go, any other raw HTML stays in the requirement as it is written."""
+        for item, shown in (('<div><style/a=">Must pass</div>', '<style/a=">Must pass</div>'),
+                            ('<div><style/title="Must pass"></div>', '<style/title="Must pass"></div>'),
+                            ('<div title="<!--">Must pass</div><!-- -->', '<div title="<!--">Must pass</div><!-- -->'),
+                            ("Press <kbd>Ctrl</kbd> &amp; <b>C</b><!-- x -->", "Press Ctrl & C"), ("<hr>", "<hr>"),
+                            ('Read <img alt="the guide">', 'Read <img alt="the guide">'), ("<!-- open", "<!-- open")):
+            with self.subTest(item=item):
+                self.assertEqual(check_closing.requirements(f"## Done when\n\n- {item}\n"), [shown])
+        self.assertEqual(check_closing.requirements("## Done when\n\n- <!-- hint -->\n- a\n"), ["a"])
+
+    def test_requirement_with_raw_html_can_be_covered(self):
+        """The item repeats the quoted text, with a backslash before each tag."""
+        gh = FakeGh({4: {"body": '## Done when\n\n- Read <a href="x">it</a>\n'}})
+        body = 'Closes #4\n\n## Covers #4\n\n- Read \\<a href="x">it -> `x`\n'
+        self.assertEqual(self.run_tool(body, gh), (0, ""))
+
+    def test_raw_html_in_a_title_hides_no_list(self):
+        """A tag with attributes in a heading or label does not make it another title."""
+        for title in ('## <a name="done"></a>Done when', '<span id="x">Done when:</span>',
+                      '<b class="x">Acceptance</b><br>\nDone when:'):
+            with self.subTest(title=title):
+                self.assertEqual(check_closing.requirements(f"{title}\n\n- a\n"), ["a"])
 
     def test_requirement_heading_with_extra_words_is_recognised(self):
         """Extra words never drop requirements without a word."""

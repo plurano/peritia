@@ -15,7 +15,10 @@ finding too, because the HTML may hide it. A hidden comment between lists change
 The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
-not say it skips them, so this check takes the safe side. Keywords inside HTML comments of the body do not count. The
+not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
+either: a keyword counts anywhere in it, also in an attribute, and one right before a tag closes the next issue named
+after that tag. Only a closed HTML comment outside other raw HTML does not count. In an issue item, raw HTML other than
+bare tags such as <b> and closed comments stays part of the requirement as it is written, so no item is lost. The
 title and the commit messages are read as plain text, because a merge copies them into the commit message.
 
 Usage: check_closing.py --repo OWNER/NAME (--event FILE | --body FILE [--title TEXT]) [--commits FILE]
@@ -31,7 +34,7 @@ import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell,
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from html.parser import HTMLParser
+from html import unescape
 from itertools import groupby
 from pathlib import Path
 
@@ -47,13 +50,19 @@ MAX_ARROWS = 20  # arrows tried as the split between requirement and evidence in
 REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"})
 
 REPOSITORY = r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9._-]{1,100}"
-CLOSING = re.compile(
-    r"(?<!\w)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
-    r"(?:[^\S\n]*:[^\S\n]*(?:\n[^\S\n]*)?|[^\S\n]+(?:\n[^\S\n]*)?|\n[^\S\n]*|(?=#))"  # at most one line break
+KEYWORD = r"(?<!\w)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
+REFERENCE = (
     rf"(?:https?://(?:www\.)?github\.com/(?P<url_repo>{REPOSITORY})/(?:issues|pull)/(?P<url_number>\d{{1,10}})"
-    rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)",
+    rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)"
+)
+CLOSING = re.compile(
+    KEYWORD + r"(?:[^\S\n]*:[^\S\n]*(?:\n[^\S\n]*)?|[^\S\n]+(?:\n[^\S\n]*)?|\n[^\S\n]*|(?=#))"  # at most one line break
+    + REFERENCE,
     re.IGNORECASE,
 )
+# Raw HTML: a keyword right before a tag, or a reference.
+BEFORE_TAG = re.compile(rf"(?P<keyword>{KEYWORD}\s*:?\s*<)|{REFERENCE}", re.IGNORECASE)
+TAG = re.compile(r"<[^<>]*>")
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
@@ -67,20 +76,13 @@ LABEL = re.compile(  # a title with a separator, or with nothing but a remark in
 COVERS = re.compile(r"covers:? #(?P<number>\d{1,10}):?", re.IGNORECASE)
 PLAIN_HEADING = frozenset("text strong_open strong_close em_open em_close".split())
 PLAIN_ITEM = PLAIN_HEADING | frozenset("code_inline softbreak hardbreak link_open link_close".split())
-# Tags that end a paragraph. Any other tag leaves its text in the line, so an unknown tag never hides a reference.
-BLOCK_TAGS = frozenset(
-    "address article aside blockquote caption dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4"
-    " h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul".split()
-)
-# GitHub writes the "<" of these tags as text, wherever it stands in raw HTML (tagfilter extension of its Markdown).
-TEXT_TAG = re.compile(
-    r"<(?=/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[ \t\n\v\f\r>]|/>))", re.IGNORECASE
-)
+# One step through raw HTML from its start: text, a closed comment, or a tag that holds nothing but its name.
+PLAIN_HTML = re.compile(r"(?P<text>[^<]+)|<!--(?:>|->|(?s:.*?)--!?>)|</?(?P<name>[a-z][a-z0-9]*) ?/?>", re.IGNORECASE)
+LINE_BREAK = re.compile(r"<br\b", re.IGNORECASE)
 SECTION_TOKENS = frozenset(
     "heading_close bullet_list_open bullet_list_close ordered_list_open ordered_list_close".split()
 )
 WORDS = re.compile(r"\w(?s:.*\w)?")
-IMAGE = re.compile(r"!\[|<img\b", re.IGNORECASE)
 LABEL_LEVEL = 7  # a label line ranks below every heading
 ARROW = re.compile(r"->|→")
 # The marks of a code span hold a NUL, which the parser never leaves in a text: a typed backtick is no code span. The
@@ -120,55 +122,21 @@ class Coverage:
     after_html: bool = False  # a section stands below raw HTML and was not read
 
 
-class Fragment(HTMLParser):
-    """Reads HTML the way GitHub shows it."""
+def html_words(fragment: str, tag: str = " ") -> str:
+    """Raw HTML of an issue without closed comments and bare tags; tag is put in place of each such tag.
 
-    def set_cdata_mode(self, *_args: object, **_options: object) -> None:
-        """Read on after a tag such as style that TEXT_TAG leaves alone: what follows it is still markup."""
-
-    def parse_html_declaration(self, i: int) -> int:
-        """Read a declaration such as a CDATA mark like a browser: as a comment that ends at the first ">"."""
-        if self.rawdata.startswith("<!--", i):
-            return super().parse_html_declaration(i)
-        return self.parse_bogus_comment(i)
-
-
-class ReadableText(Fragment):
-    """Collects the text of an HTML fragment without tags and comments; a block tag starts a new paragraph."""
-
-    def __init__(self, addresses: bool) -> None:
-        """Start with no text; addresses shows where each link leads."""
-        super().__init__()
-        self.addresses = addresses
-        self.parts: list[str] = []
-
-    def handle_data(self, data: str) -> None:
-        """Keep one run of text; a line end in HTML is a space."""
-        self.parts.append(re.sub(r"\s+", " ", data))
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Keep the break a tag makes in the text, and the address of a link when asked for."""
-        if tag == "br" or tag in BLOCK_TAGS:
-            self.parts.append("\n" if tag == "br" else "\n\n")
-        elif tag == "a" and self.addresses:
-            self.parts.append(f"{dict(reversed(attrs)).get('href') or ''} ")
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """A self-closing tag breaks the text once."""
-        self.handle_starttag(tag, attrs)
-
-    def handle_endtag(self, tag: str) -> None:
-        """The end of a block breaks the text like its start."""
-        if tag in BLOCK_TAGS:
-            self.parts.append("\n\n")
-
-
-def html_text(fragment: str, *, addresses: bool = False) -> str:
-    """The text a reader sees of an HTML fragment."""
-    reader = ReadableText(addresses)
-    reader.feed(TEXT_TAG.sub("&lt;", fragment))
-    reader.close()
-    return "".join(reader.parts)
+    From the first "<" that starts neither, the rest stays as it is written: this check does not work out what a page
+    would show of it, and a requirement must not lose words.
+    """
+    parts: list[str] = []
+    end = 0
+    while step := PLAIN_HTML.match(fragment, end):
+        end = step.end()
+        if step["name"]:
+            parts.append("\n" if step["name"].casefold() == "br" else tag)
+        else:
+            parts.append(step["text"] or " ")
+    return unescape("".join(parts) + fragment[end:])
 
 
 def keep_boxes(state: StateCore) -> None:
@@ -188,8 +156,11 @@ def parse(text: str, *, boxes: bool = False) -> list[Token]:
         raise CheckError("Markdown is nested too deeply to be read") from exc
 
 
-def visible(token: Token) -> str:
-    """The text of an inline token as a reader sees it, with code spans marked, and the marked address of each link."""
+def visible(token: Token, *, title: bool = False) -> str:
+    """The text of an inline token with code spans and the address of each link marked.
+
+    Raw HTML goes through html_words; for a title every tag is dropped, so that none hides a list of requirements.
+    """
     shown: list[str] = []
     for child in token.children or []:
         if child.type in ("softbreak", "hardbreak"):
@@ -197,8 +168,10 @@ def visible(token: Token) -> str:
         elif child.type == "code_inline":
             shown.append(f"{CODE_START}{child.content}{CODE_END}")
         elif child.type == "html_inline":
-            text = html_text(child.content)
-            shown.append(" " if not text and child.content.startswith("<!--") else text)
+            if title and not child.content.startswith("<!--"):
+                shown.append("\n" if LINE_BREAK.match(child.content) else "")
+            else:
+                shown.append(html_words(child.content, ""))
         elif child.type == "image" or (child.type == "link_open" and child.markup != "autolink"):
             address = child.attrGet("href") or child.attrGet("src") or ""
             shown.append(f"{ADDRESS_START}{address}{ADDRESS_END} " if address else " ")
@@ -214,14 +187,32 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
-def rendered(token: Token) -> Iterator[str]:
-    """What a reader sees of one token: its text without markup, then again with the address of each link before it."""
-    if token.type not in ("inline", "html_block"):
-        yield token.content
-        return
-    page = token.content if token.type == "html_block" else MARKDOWN.renderer.render([token], MARKDOWN.options, {})
-    yield html_text(page)
-    yield html_text(page, addresses=True)
+def inline_text(token: Token, *, addresses: bool, html: bool) -> str:
+    """The text of an inline token of the body without markup, on request with link addresses and with its raw HTML."""
+    shown: list[str] = []
+    for child in token.children or []:
+        if child.type in ("softbreak", "hardbreak"):
+            shown.append(" ")
+        elif child.type == "link_open":
+            shown.append(f"{child.attrGet('href') or ''} " if addresses else "")
+        elif child.type == "html_inline":
+            shown.append((unescape(child.content) if without_comments(child.content) else "<!---->") if html else "")
+        else:
+            shown.append(child.content if child.type in ("text", "code_inline") else "")
+    return "".join(shown)
+
+
+def html_references(source: str) -> list[str]:
+    """Raw HTML as texts to search: as it is written, and a plain line for each keyword that stands right before a tag."""
+    source = " ".join(source.split())
+    texts, waiting = [source], False
+    for match in BEFORE_TAG.finditer(source):
+        if match["keyword"]:
+            waiting = True
+        elif waiting:
+            texts.append(f"Closes {match[0]}")
+            waiting = False
+    return texts
 
 
 def plain_title(line: str) -> str:
@@ -372,9 +363,9 @@ def list_items(text: str) -> list[Item]:
         elif open_items:
             add_block(open_items[-1], token)
         elif heading and token.type == "inline":
-            sections.heading(visible(token), heading, quoted)
+            sections.heading(visible(token, title=True), heading, quoted)
         elif token.type == "inline":
-            sections.paragraph(visible(token))
+            sections.paragraph(visible(token, title=True))
     return items
 
 
@@ -382,14 +373,14 @@ def add_block(item: Item, token: Token) -> None:
     """Append one block to an item; a task marker counts only at its start."""
     text = written = ""
     if token.type in ("inline", "html_block"):
-        text = visible(token) if token.type == "inline" else html_text(token.content)
+        text = visible(token) if token.type == "inline" else html_words(token.content)
         written = COMMENT.sub(" ", token.content)
     elif token.type in ("fence", "code_block") and not item.parts:
         text = token.content
     if not item.parts and not item.task and (marker := TASK.match(text)):
         item.task, text, written = True, text[marker.end():], TASK.sub("", written, count=1)
-    # An image without an address leaves no text; it is quoted as it is written, never dropped.
-    text = (written if not normalise(text) and IMAGE.search(written) else text).strip()
+    # An image without an address or a lone tag leaves no text; it is quoted as it is written, never dropped.
+    text = (text if normalise(text) else written).strip()
     if text:
         item.parts.append(text)
 
@@ -489,15 +480,23 @@ def fetch_issue(repo: str, number: int, run: Runner) -> dict:
 def body_references(body: str) -> str:
     """The text of the body in which closing keywords count, one paragraph or code block per part.
 
-    Raw HTML blocks that follow each other are read once more as one, because nothing separates them on the page.
+    Raw HTML blocks that follow each other are read as one, because nothing separates them on the page.
     """
-    tokens = parse(body)
-    parts = [text for token in tokens if token.content for text in rendered(token)]
-    for is_html, group in groupby(tokens, key=lambda token: token.type == "html_block"):
-        blocks = list(group)
-        if is_html and len(blocks) > 1:
-            parts += rendered(Token("html_block", "", 0, content="".join(token.content for token in blocks)))
-    return "\n\n".join(parts)
+    parts: list[str] = []
+    for is_html, group in groupby(parse(body), key=lambda token: token.type == "html_block"):
+        if is_html:
+            source = "".join(token.content for token in group if not is_hidden(token))
+            parts += [*html_references(unescape(source)), " ".join(unescape(TAG.sub("", source)).split())]
+            continue
+        for token in group:
+            if token.type != "inline":
+                parts.append(token.content)
+                continue
+            for addresses in (False, True):
+                parts.append(inline_text(token, addresses=addresses, html=False))
+                if has_html(token):
+                    parts += html_references(inline_text(token, addresses=addresses, html=True))
+    return "\n\n".join(part for part in parts if part)
 
 
 def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
