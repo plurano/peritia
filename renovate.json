@@ -4,7 +4,8 @@
     "Family preset from plurano/horistes (Horistes is Greek for the boundary commissioner who fixes limits, pronounced ho-RIS-tees): default.json for every repository of the family."
   ],
   "extends": [
-    "github>plurano/horistes"
+    "github>plurano/horistes",
+    "github>plurano/horistes:lock-cutoff"
   ],
   "pip-compile": {
     "description": "The tool locks follow their .in sources: Renovate replays the uv pip compile command in each lock header, which states its release age as a duration (--exclude-newer=P3D) so the replay stays valid.",
