@@ -58,7 +58,7 @@ COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000, "strikethrough_single_tilde": True}).enable("strikethrough")
-MARKUP = re.compile(r"\0[<>]|[*_`]")
+MARKUP = re.compile(r"\0\([^\0]*\0\)|\0[<>]|[*_`]")
 # A requirement title with words after it; "acceptance of" something is no list of requirements.
 EXTENDED_TITLE = re.compile(r"(acceptance criteria|acceptance(?! of\b)|done when)\b")
 LABEL = re.compile(  # a title with a separator, or with nothing but a remark in brackets after it
@@ -72,6 +72,10 @@ BLOCK_TAGS = frozenset(
     "address article aside blockquote caption dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4"
     " h5 h6 header hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul".split()
 )
+# GitHub writes the "<" of these tags as text, wherever it stands in raw HTML (tagfilter extension of its Markdown).
+TEXT_TAG = re.compile(
+    r"<(?=/?(?:title|textarea|style|xmp|iframe|noembed|noframes|script|plaintext)(?:[ \t\n\v\f\r>]|/>))", re.IGNORECASE
+)
 SECTION_TOKENS = frozenset(
     "heading_close bullet_list_open bullet_list_close ordered_list_open ordered_list_close".split()
 )
@@ -82,6 +86,8 @@ ARROW = re.compile(r"->|→")
 # The marks of a code span hold a NUL, which the parser never leaves in a text: a typed backtick is no code span. The
 # two differ, so the text between two spans is no span either.
 CODE_START, CODE_END = "\0<", "\0>"
+# The marks of a link or image address, which a reader does not see: it never matches the same words in plain text.
+ADDRESS_START, ADDRESS_END = "\0(", "\0)"
 EVIDENCE = re.compile(r"\0<[^\0\w]*\w[^\0]*\0>|https?://[^\s<>\0]+")
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
@@ -118,7 +124,7 @@ class Fragment(HTMLParser):
     """Reads HTML the way GitHub shows it."""
 
     def set_cdata_mode(self, *_args: object, **_options: object) -> None:
-        """Read on after tags such as style: GitHub shows them as text, so what follows them is still markup."""
+        """Read on after a tag such as style that TEXT_TAG leaves alone: what follows it is still markup."""
 
     def parse_html_declaration(self, i: int) -> int:
         """Read a declaration such as a CDATA mark like a browser: as a comment that ends at the first ">"."""
@@ -160,7 +166,7 @@ class ReadableText(Fragment):
 def html_text(fragment: str, *, addresses: bool = False) -> str:
     """The text a reader sees of an HTML fragment."""
     reader = ReadableText(addresses)
-    reader.feed(fragment)
+    reader.feed(TEXT_TAG.sub("&lt;", fragment))
     reader.close()
     return "".join(reader.parts)
 
@@ -183,7 +189,7 @@ def parse(text: str, *, boxes: bool = False) -> list[Token]:
 
 
 def visible(token: Token) -> str:
-    """The text of an inline token as a reader sees it, with code spans marked and web addresses written out."""
+    """The text of an inline token as a reader sees it, with code spans marked, and the marked address of each link."""
     shown: list[str] = []
     for child in token.children or []:
         if child.type in ("softbreak", "hardbreak"):
@@ -194,7 +200,8 @@ def visible(token: Token) -> str:
             text = html_text(child.content)
             shown.append(" " if not text and child.content.startswith("<!--") else text)
         elif child.type == "image" or (child.type == "link_open" and child.markup != "autolink"):
-            shown.append(f"{child.attrGet('href') or child.attrGet('src') or ''} ")
+            address = child.attrGet("href") or child.attrGet("src") or ""
+            shown.append(f"{ADDRESS_START}{address}{ADDRESS_END} " if address else " ")
         else:
             shown.append(child.content if child.type == "text" else "")
     return "".join(shown)
@@ -202,7 +209,9 @@ def visible(token: Token) -> str:
 
 def quoted_text(text: str) -> str:
     """The start of a text on one line, as a finding shows it."""
-    return " ".join(text.replace(CODE_START, "`").replace(CODE_END, "`").split())[:MAX_QUOTE_CHARS]
+    for mark, sign in ((CODE_START, "`"), (CODE_END, "`"), (ADDRESS_START, ""), (ADDRESS_END, "")):
+        text = text.replace(mark, sign)
+    return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
 def rendered(token: Token) -> Iterator[str]:

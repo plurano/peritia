@@ -228,6 +228,25 @@ class ClosingTests(unittest.TestCase):
         self.assertEqual(self.run_tool(body)[0], 1)
         self.assertEqual(self.run_tool(body.replace("--> <!--\n", "--> <!-- -->\n"))[0], 0)
 
+    def test_address_of_a_link_is_no_requirement_text(self):
+        """Words that stand only in the address of a link are not visible, so they do not cover."""
+        for issue, item in (("- lint", "[; and](lint)"), ("- Fix the parser bug", "[the](Fix) [bug](parser)"),
+                            ("- lint", "[a](lint) lint")):
+            with self.subTest(item=item):
+                gh = FakeGh({33: {"body": f"## Done when\n\n{issue}\n"}})
+                self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n- {item} -> `x`\n", gh)[0], 1)
+        gh = FakeGh({33: {"body": "## [Done when](x)\n\n- Read [the guide](docs/a.md); and\n"}})
+        self.assertEqual(self.run_tool("Closes #33\n\n## Covers #33\n\n- Read [the guide](docs/a.md) -> `x`\n", gh), (0, ""))
+        status, errors = self.run_tool("Closes #33\n\n## Covers #33\n\n- Read the guide -> `x`\n", gh)
+        self.assertEqual((status, "\0" in errors), (1, False))
+        self.assertIn("Read docs/a.md the guide", errors)
+
+    def test_requirement_after_a_tag_shown_as_text_is_kept(self):
+        """GitHub shows a tag such as style as text, also a broken one, so its item is a requirement."""
+        for item in ('<style a=">Must pass', "<style Must pass", '<style title="Must pass">'):
+            with self.subTest(item=item):
+                self.assertEqual(check_closing.requirements(f"## Done when\n- {item}\n"), [item])
+
     def test_two_issues_in_one_body(self):
         """Each issue is judged by its own section."""
         issues = {33: {"body": "Done when\n- a\n"}, 34: {"body": "Done when\n- b\n"}}
@@ -256,6 +275,11 @@ class ClosingTests(unittest.TestCase):
             '<div title="<![CDATA[">Closes #33</div>',
             'See <span title="<![CDATA[">Closes #33</span>',
             "<!-- --> Closes\n<!-- --> #33",
+            "<style Closes #33",
+            '<p><style a=">Closes <b>#33</b></p>',
+            '<style title="Closes #33">',
+            "<div>\n</style Closes #33\n</div>",
+            'Note: <STYLE title="Closes #33">',
             "<!-- --> Closes\n<span>\n#33\n</span>",
             f'<!-- --> Closes\n<a href="{address}">\nthe issue\n</a>',
             "<!-- --> Closes #33\n<!-- --> <!--\n",
