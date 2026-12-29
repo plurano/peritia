@@ -317,7 +317,7 @@ class ClosingTests(unittest.TestCase):
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
             for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->",
-                          "<a =\"", "<a ='\"", "<a =", "=\"", "<a =\"\" ", "= ", "<a b=\"\" ", "<a b", "<!-- ", "<!-- -->", "<a> ", " b"):
+                          "<a =\"", "<a ='\"", "<a =", "=\"", "<a =\"\" ", "= ", "<a b=\"\" ", "<a b", "<!-- ", "<!-- -->", "<a> ", " b", "<a b=\"&#0", "<!-- - "):
                 check_closing.body_references("<p>" + piece * (count // 8))
                 check_closing.unclear_markup("<p>3" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
@@ -418,7 +418,7 @@ class ClosingTests(unittest.TestCase):
                      'Closes #<b title="<">33</b>', '<p>Clo<b title="<">ses</b> #33</p>',
                      '<div title="<!--">Clo<!-- > -->ses #<b title=">">33</b></div>',
                      "<p>Closes #<b a=x'><b title=\"<\">33</p>", '<p>Closes #</ x"><b title="<">33</p>',
-                     f"<p>&#1; Closes {link}</p>"):
+                     f"<p>&#1; Closes {link}</p>", "Note: <!-- Closes #33 --->"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
@@ -432,6 +432,10 @@ class ClosingTests(unittest.TestCase):
                      "<p><b title=x<!-- ><style Closes #<!-- <a> -->33</b></p>",
                      'Text <b title=">">[the issue](https://github.com/octo/repo/issues/33)</b>',
                      "<p>3 <b", "<p>3 <!-- open", "<p>3 <!--> x -->", "<p>3 <!-- x --!>", "<p>3 <?x?>", "<p>3 </ b>",
+                     *(f'<p>Closes <a href="https://github.com/octo/repo/issues/{gap}33">the issue</a></p>'
+                       for gap in ("&#10;", "&#9;", "&#013;", "&#x0A;", "&Tab;", "&NewLine;", "\n", "\t")),
+                     "Note: <!-- a -- Closes #33 -->", "<p>Closes <a href=https://github.com/octo/repo/issues/&#10;33>it</a></p>",
+                     "Clo<!-- a -- b -->ses #33",
                      "<p>3 <b a=x`y>", '<p>3 <b a="1"b="2">', "<p>3 <b a\u00a0b>"):
             with self.subTest(body=body):
                 status, errors = self.run_tool(body)
@@ -440,7 +444,7 @@ class ClosingTests(unittest.TestCase):
 
     def test_clear_raw_html_is_not_refused(self):
         """Usual tags, quotes in text, comments that hold tags, and unclear HTML without a number pass."""
-        for body in ("<p title=\"it's 3\" class='a \"b\"'>It's \"3\" &lt; 4</p>", '<img width=3 alt="a &gt; b">',
+        for body in ("<p title=\"it's 3\" class='a \"b\"'>It's \"3\" &lt; 4</p>", '<img width=3 alt="a &gt; b &#39;c&#39; &#100; & d">',
                      "<details open><!-- don't edit <b>v3</b> --><summary>v3</summary></details >",
                      '<p><b title=">">Text</b></p>', "`<b title='<'>` 3 <br>", 'A < 3, "b" > 4 <br/>',
                      "<table><tr><td>x < 3, it's ok</td></tr></table>", "<a\n  href = https://example.org/3?a#b\n>3</a>"):

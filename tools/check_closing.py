@@ -77,15 +77,19 @@ MARKUPS = tuple(
     for pattern in (f"{COMMENT.pattern}|{STANDARD_TAG}", *TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
 )
 # Raw HTML that every reader takes apart in the same way, read from its start: text, a "<" that opens nothing, a closed
-# comment, and a tag in the plain form, with no quote, "<", ">" or "=" where readers may differ. All else is unclear.
+# comment, and a tag in the plain form, with no quote, "<", ">" or "=" where readers may differ. All else is unclear: also
+# "--" in a comment, which makes it text for older Markdown readers, and a tab or line break in a quoted value, which
+# drops out of a link address.
+CLEAR_COMMENT = re.compile(r"<!--(?!-?>)(?:[^-]|-(?!-))*+-->")
+BREAK = r"&(?:\#0*+(?:9|1[03])(?![0-9])|\#[xX]0*+[9aAdD](?![0-9a-fA-F])|Tab;|NewLine;)"
 CLEAR_MARKUP = re.compile(
-    r"""(?:[^<]
+    rf"""(?:[^<]
     |<(?![A-Za-z/!?])
-    |<!--(?!-?>)(?:[^-]|-(?!-!?>))*+-->
+    |{CLEAR_COMMENT.pattern}
     |</[A-Za-z][A-Za-z0-9-]*+[ \t\r\n\f]*+>
     |<[A-Za-z][A-Za-z0-9-]*+
         (?:[ \t\r\n\f]++[A-Za-z_:][A-Za-z0-9_.:@-]*+
-            (?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"<>]*+"|'[^'<>]*+'|[^\s"'=<>`]++))?+)*+
+            (?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"(?:[^"<>&\t\r\n]|(?!{BREAK})&)*+"|'(?:[^'<>&\t\r\n]|(?!{BREAK})&)*+'|(?:[^\s"'=<>`&]|(?!{BREAK})&)++))?+)*+
         [ \t\r\n\f]*+/?>
     )*+""",
     re.VERBOSE,
@@ -225,7 +229,7 @@ def quoted_text(text: str) -> str:
 def inline_source(token: Token, *, addresses: bool) -> str:
     """The text of an inline token of the body with its raw HTML as it is written, on request with link addresses.
 
-    Text is escaped, so that a "<" in it opens no tag. A comment that stands alone keeps its place but loses its words.
+    Text is escaped, so that a "<" in it opens no tag. A clear comment keeps its place but loses its words.
     """
     shown: list[str] = []
     for child in token.children or []:
@@ -234,7 +238,7 @@ def inline_source(token: Token, *, addresses: bool) -> str:
         elif child.type == "link_open":
             shown.append(escape(f"{child.attrGet('href') or ''} ") if addresses else "")
         elif child.type == "html_inline":
-            shown.append(child.content if without_comments(child.content) else "<!---->")
+            shown.append("<!---->" if CLEAR_COMMENT.fullmatch(child.content) else child.content)
         else:
             shown.append(escape(child.content) if child.type in ("text", "code_inline", "image") else "")
     return "".join(shown)
