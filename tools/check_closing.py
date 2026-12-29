@@ -339,7 +339,7 @@ def without_comments(fragment: str) -> str:
 
 
 def has_html(token: Token) -> bool:
-    """Whether a block holds raw HTML other than comments."""
+    """Whether a block holds raw HTML other than closed comments."""
     return any(
         part.type in ("html_block", "html_inline") and bool(without_comments(part.content))
         for part in [token, *(token.children or [])]
@@ -494,7 +494,9 @@ def body_references(body: str) -> str:
         if is_html:
             source = "".join(token.content for token in group if not is_hidden(token))
             parts += html_references(unescape(source))
-            parts += [" ".join(unescape(tag.sub("", source)).split()) for tag in TAGS]
+            # A ">" inside a comment ends no tag, so the block is read once more without its closed comments.
+            for written in (source, without_comments(source)):
+                parts += [" ".join(unescape(tag.sub("", written)).split()) for tag in TAGS]
             continue
         for token in group:
             if token.type != "inline":

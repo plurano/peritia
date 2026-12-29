@@ -394,7 +394,8 @@ class ClosingTests(unittest.TestCase):
         address = "https://github.com/octo/repo/issues/33"
         for body in ("Closes<!-- x -->GH-33", "Closes<!-- x -->octo/repo#33", f"Closes<!-- x -->{address}",
                      f"Closes<!-- x -->[the issue]({address})", "foo<!-- x -->Closes #33", "Closes #33<!-- x -->bar",
-                     "Closes #<!-- x -->33", '<p>Closes #<span title=">">33</span></p>', "![Closes #33](x.png)"):
+                     "Closes #<!-- x -->33", '<p>Closes #<span title=">">33</span></p>', "![Closes #33](x.png)",
+                     "<p>Closes #<!-- > -->33</p>", "<p>Clo<!-- > -->ses #33</p>", "<p>Closes #<!-- <b> --><b>33</b></p>"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
