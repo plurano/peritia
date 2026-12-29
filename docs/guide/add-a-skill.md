@@ -73,15 +73,15 @@ The check accepts this one form and refuses everything else:
 - Each item is one plain line with an arrow. Text, code, bold, italics and links
   are fine; a nested list, an image, raw HTML, an open box `[ ]` or an arrow
   inside a link is not. A link also needs a word in its text.
-- Repeat a link in a requirement as the same link. If a finding quotes a
-  requirement with an HTML tag, repeat the quoted text and put a backslash before
-  the `<`.
+- Repeat a link in a requirement as the same link, and code as code. If a finding
+  quotes a requirement with HTML tags, repeat the quoted text and put a backslash
+  before each `<`.
 - Every item under the heading needs this form. Put work that is not done, and
   notes, under a heading of their own.
 
 In the pull request text, a closing keyword counts anywhere inside raw HTML, also
-in an attribute, and one right before a tag closes the next issue named after that
-tag. Write such text in Markdown if it should close nothing.
+in an attribute, and one right before a tag closes every issue named after that tag
+in the same block. Write such text in Markdown if it should close nothing.
 
 The check reads the form, not the meaning: whether the evidence is true is for
 the reviewer to judge.

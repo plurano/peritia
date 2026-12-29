@@ -316,7 +316,7 @@ class ClosingTests(unittest.TestCase):
             start = time.process_time()
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
-            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>"):
+            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 "):
                 check_closing.body_references("<p>" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
             check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
@@ -380,6 +380,23 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(body=body):
                 found = check_closing.closing_references(check_closing.body_references(body), REPO)
                 self.assertEqual(found, [(REPO, 33)])
+
+    def test_earlier_number_hides_no_reference(self):
+        """A number in an attribute or a comment before the real reference does not take its place."""
+        link = 'href="https://github.com/octo/repo/issues/33">the issue</a>'
+        for body in (f'<p>Closes <a title="#1" {link}</p>', f'Closes <a title="#1" {link}', f"<p>Closes <!-- #1 --> <a {link}</p>",
+                     f'<p>Closes <a style="color:#000" {link}</p>', '<p>Closes <span title="> #1">#33</span></p>'):
+            with self.subTest(body=body):
+                self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
+
+    def test_comment_or_quoted_mark_beside_a_reference_hides_nothing(self):
+        """A comment may join or part two words, and a ">" inside quotes does not end a tag."""
+        address = "https://github.com/octo/repo/issues/33"
+        for body in ("Closes<!-- x -->GH-33", "Closes<!-- x -->octo/repo#33", f"Closes<!-- x -->{address}",
+                     f"Closes<!-- x -->[the issue]({address})", "foo<!-- x -->Closes #33", "Closes #33<!-- x -->bar",
+                     "Closes #<!-- x -->33", '<p>Closes #<span title=">">33</span></p>', "![Closes #33](x.png)"):
+            with self.subTest(body=body):
+                self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
     def test_text_outside_raw_html_keeps_its_rules(self):
         """Raw HTML elsewhere in the body changes nothing for Markdown text and for comments that stand alone."""

@@ -16,8 +16,8 @@ The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
 not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
-either: a keyword counts anywhere in it, also in an attribute, and one right before a tag closes the next issue named
-after that tag. Only a closed HTML comment outside other raw HTML does not count. In an issue item, raw HTML other than
+either: a keyword counts anywhere in it, also in an attribute, and one right before a tag closes every issue named
+after that tag in the same block. Only a closed HTML comment outside other raw HTML does not count. In an issue item, raw HTML other than
 bare tags such as <b> and closed comments stays part of the requirement as it is written, so no item is lost. The
 title and the commit messages are read as plain text, because a merge copies them into the commit message.
 
@@ -60,9 +60,10 @@ CLOSING = re.compile(
     + REFERENCE,
     re.IGNORECASE,
 )
-# Raw HTML: a keyword right before a tag, or a reference.
-BEFORE_TAG = re.compile(rf"(?P<keyword>{KEYWORD}\s*:?\s*<)|{REFERENCE}", re.IGNORECASE)
-TAG = re.compile(r"<[^<>]*>")
+# Raw HTML with single spaces: a keyword right before a tag, or a reference.
+BEFORE_TAG = re.compile(rf"(?P<keyword>{KEYWORD} ?:? ?<)|{REFERENCE}", re.IGNORECASE)
+# A tag ends at the first ">", or at the first one outside quotes. Text is read both ways.
+TAGS = (re.compile(r"<[^<>]*>"), re.compile(r"""<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>"""))
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
@@ -187,8 +188,11 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
-def inline_text(token: Token, *, addresses: bool, html: bool) -> str:
-    """The text of an inline token of the body without markup, on request with link addresses and with its raw HTML."""
+def inline_text(token: Token, *, addresses: bool, gap: str | None = None) -> str:
+    """The text of an inline token of the body without markup, on request with link addresses.
+
+    Raw HTML stays as it is written; with a gap, the gap stands in place of each tag and comment.
+    """
     shown: list[str] = []
     for child in token.children or []:
         if child.type in ("softbreak", "hardbreak"):
@@ -196,14 +200,18 @@ def inline_text(token: Token, *, addresses: bool, html: bool) -> str:
         elif child.type == "link_open":
             shown.append(f"{child.attrGet('href') or ''} " if addresses else "")
         elif child.type == "html_inline":
-            shown.append((unescape(child.content) if without_comments(child.content) else "<!---->") if html else "")
+            written = unescape(child.content) if without_comments(child.content) else "<!---->"
+            shown.append(written if gap is None else gap)
         else:
-            shown.append(child.content if child.type in ("text", "code_inline") else "")
+            shown.append(child.content if child.type in ("text", "code_inline", "image") else "")
     return "".join(shown)
 
 
 def html_references(source: str) -> list[str]:
-    """Raw HTML as texts to search: as it is written, and a plain line for each keyword that stands right before a tag."""
+    """Raw HTML as texts to search: as it is written, and a plain line for each reference a keyword before a tag may close.
+
+    The first reference may stand in an attribute or a comment and the real one after it, so every later one counts.
+    """
     source = " ".join(source.split())
     texts, waiting = [source], False
     for match in BEFORE_TAG.finditer(source):
@@ -211,7 +219,6 @@ def html_references(source: str) -> list[str]:
             waiting = True
         elif waiting:
             texts.append(f"Closes {match[0]}")
-            waiting = False
     return texts
 
 
@@ -486,16 +493,17 @@ def body_references(body: str) -> str:
     for is_html, group in groupby(parse(body), key=lambda token: token.type == "html_block"):
         if is_html:
             source = "".join(token.content for token in group if not is_hidden(token))
-            parts += [*html_references(unescape(source)), " ".join(unescape(TAG.sub("", source)).split())]
+            parts += html_references(unescape(source))
+            parts += [" ".join(unescape(tag.sub("", source)).split()) for tag in TAGS]
             continue
         for token in group:
             if token.type != "inline":
                 parts.append(token.content)
                 continue
             for addresses in (False, True):
-                parts.append(inline_text(token, addresses=addresses, html=False))
+                parts += [inline_text(token, addresses=addresses, gap=gap) for gap in ("", " ")]
                 if has_html(token):
-                    parts += html_references(inline_text(token, addresses=addresses, html=True))
+                    parts += html_references(inline_text(token, addresses=addresses))
     return "\n\n".join(part for part in parts if part)
 
 
