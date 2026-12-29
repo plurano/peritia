@@ -316,7 +316,7 @@ class ClosingTests(unittest.TestCase):
             start = time.process_time()
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
-            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 "):
+            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->"):
                 check_closing.body_references("<p>" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
             check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
@@ -398,6 +398,30 @@ class ClosingTests(unittest.TestCase):
                      "<p>Closes #<!-- > -->33</p>", "<p>Clo<!-- > -->ses #33</p>", "<p>Closes #<!-- <b> --><b>33</b></p>"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
+
+    def test_markup_anywhere_in_a_closing_reference_hides_nothing(self):
+        """Tags and comments may split the keyword and the number, touch other words, or hold the address."""
+        link = '<a href="https://github.com/octo/repo/issues/33">the issue</a>'
+        for body in (f"<p>Clo<!-- x -->ses {link}</p>", f"<p>Clo<!-- > -->ses {link}</p>", f"Clo<!-- x -->ses {link}",
+                     f"<p>Clo<b>ses</b> {link}</p>", '<div title="<!--">Closes #<!-- > -->33</div>',
+                     '<div title="<!--">Clo<!-- > -->ses #33</div>', "See Clo<!-- a --!>ses #33 <!-- -->",
+                     "See <!-- a --!>Closes #<b>33</b> <!-- -->", "foo<!-- x -->Closes #<b>33</b>",
+                     "Closes<!-- x -->GH-<b>33</b>", "Closes #<b>33</b><!-- x -->bar",
+                     "Closes<!-- x -->octo/repo#<b>33</b>", "<p>Done</p><p>Clo<!-- > -->ses #33</p>",
+                     "<p>Done</p><p>Closes #<!-- > -->33</p>", "<p>Closes #<!-- > -->33</p><p>Done</p>",
+                     "<p>Done</p><p>Closes #<b>3</b>3</p>", "<p>Closes #<b>3</b>3</p><p>Done</p>",
+                     "<p>Done<br>Closes #<b>3</b>3</p>", "Text<br>Closes #<b>33</b>", "<p>Closes<i title=\"- </b>GH-33",
+                     "<p>Clo<b>ses <i title=\"#33",
+                     f'<p title="closes &lt;">{link}</p>'):
+            with self.subTest(body=body):
+                self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
+
+    def test_reference_before_the_keyword_is_not_closed(self):
+        """Every reference after a keyword before a tag counts, one in front of it does not."""
+        for body in ("<p><b>x</b> see #7, Closes <b>#33</b></p>", "See #7. Closes <b>#33</b>", "<p>#7 Clo<b>ses</b> #33</p>"):
+            with self.subTest(body=body):
+                found = check_closing.closing_references(check_closing.body_references(body), REPO)
+                self.assertEqual(set(found), {(REPO, 33)})
 
     def test_text_outside_raw_html_keeps_its_rules(self):
         """Raw HTML elsewhere in the body changes nothing for Markdown text and for comments that stand alone."""

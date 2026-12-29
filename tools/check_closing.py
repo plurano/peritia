@@ -16,10 +16,11 @@ The check cannot judge what the evidence says; that is left to the reviewer.
 
 Closing keywords count inside code spans and code fences: GitHub's page "Linking a pull request to an issue" does
 not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
-either: a keyword counts anywhere in it, also in an attribute, and one right before a tag closes every issue named
-after that tag in the same block. Only a closed HTML comment outside other raw HTML does not count. In an issue item, raw HTML other than
-bare tags such as <b> and closed comments stays part of the requirement as it is written, so no item is lost. The
-title and the commit messages are read as plain text, because a merge copies them into the commit message.
+either: a keyword counts anywhere in it, also in an attribute and with markup between its letters, and one right
+before a tag closes every issue named after it in the same block. Only a closed HTML comment outside other raw HTML
+does not count. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
+requirement as it is written, so no item is lost. The title and the commit messages are read as plain text, because a
+merge copies them into the commit message.
 
 Usage: check_closing.py --repo OWNER/NAME (--event FILE | --body FILE [--title TEXT]) [--commits FILE]
                         [--issue N=FILE ...]
@@ -51,20 +52,34 @@ REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"
 
 REPOSITORY = r"[A-Za-z0-9][A-Za-z0-9-]{0,99}/[A-Za-z0-9._-]{1,100}"
 KEYWORD = r"(?<!\w)(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
-REFERENCE = (
+NUMBERED = (
     rf"(?:https?://(?:www\.)?github\.com/(?P<url_repo>{REPOSITORY})/(?:issues|pull)/(?P<url_number>\d{{1,10}})"
-    rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))(?!\w)"
+    rf"|(?:(?P<repo>{REPOSITORY})?#|GH-)(?P<number>\d{{1,10}}))"
 )
+REFERENCE = NUMBERED + r"(?!\w)"
 CLOSING = re.compile(
     KEYWORD + r"(?:[^\S\n]*:[^\S\n]*(?:\n[^\S\n]*)?|[^\S\n]+(?:\n[^\S\n]*)?|\n[^\S\n]*|(?=#))"  # at most one line break
     + REFERENCE,
     re.IGNORECASE,
 )
-# Raw HTML with single spaces: a keyword right before a tag, or a reference.
-BEFORE_TAG = re.compile(rf"(?P<keyword>{KEYWORD} ?:? ?<)|{REFERENCE}", re.IGNORECASE)
-# A tag ends at the first ">", or at the first one outside quotes. Text is read both ways.
-TAGS = (re.compile(r"<[^<>]*>"), re.compile(r"""<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>"""))
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
+# Where a piece of markup ends depends on the reader, so raw HTML is read in each of these ways: a tag ends at the
+# first ">" or at the first one outside quotes, a comment counts as a comment, as a tag or up to a stray "-->", and
+# nothing is markup, for a keyword inside a tag.
+TAGS = (r"<[^<>]*>", r"""<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>""")
+MARKUPS = tuple(
+    re.compile(pattern)
+    for pattern in (*TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
+)
+# A keyword in text whose markup is replaced by HOLE. A hole may stand between any two letters and parts words.
+HOLE = "\1"
+HOLED_KEYWORD = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(f"{HOLE}*".join(word) for word in "closes closed close fixes fixed fix resolves resolved resolve".split())
+    + rf")(?:(?P<gap>[ {HOLE}]+:?[ {HOLE}]*|:[ {HOLE}]*)|(?=[#<]))",
+    re.IGNORECASE,
+)
+HOLED_REFERENCE = re.compile(NUMBERED, re.IGNORECASE)
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000, "strikethrough_single_tilde": True}).enable("strikethrough")
@@ -188,10 +203,10 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
-def inline_text(token: Token, *, addresses: bool, gap: str | None = None) -> str:
-    """The text of an inline token of the body without markup, on request with link addresses.
+def inline_source(token: Token, *, addresses: bool) -> str:
+    """The text of an inline token of the body with its raw HTML as it is written, on request with link addresses.
 
-    Raw HTML stays as it is written; with a gap, the gap stands in place of each tag and comment.
+    A comment that stands alone keeps its place but loses its words.
     """
     shown: list[str] = []
     for child in token.children or []:
@@ -200,26 +215,51 @@ def inline_text(token: Token, *, addresses: bool, gap: str | None = None) -> str
         elif child.type == "link_open":
             shown.append(f"{child.attrGet('href') or ''} " if addresses else "")
         elif child.type == "html_inline":
-            written = unescape(child.content) if without_comments(child.content) else "<!---->"
-            shown.append(written if gap is None else gap)
+            shown.append(child.content if without_comments(child.content) else "<!---->")
         else:
             shown.append(child.content if child.type in ("text", "code_inline", "image") else "")
     return "".join(shown)
 
 
 def html_references(source: str) -> list[str]:
-    """Raw HTML as texts to search: as it is written, and a plain line for each reference a keyword before a tag may close.
-
-    The first reference may stand in an attribute or a comment and the real one after it, so every later one counts.
-    """
-    source = " ".join(source.split())
-    texts, waiting = [source], False
-    for match in BEFORE_TAG.finditer(source):
-        if match["keyword"]:
-            waiting = True
-        elif waiting:
-            texts.append(f"Closes {match[0]}")
+    """Text with raw HTML as texts to search: as it is written, and a plain line for each reference markup may hide."""
+    texts = [" ".join(unescape(source).split())]
+    for markup in MARKUPS:
+        texts += holed_references(source, markup)
     return texts
+
+
+def holed_references(source: str, markup: re.Pattern[str]) -> list[str]:
+    """A plain line for each reference a keyword closes when markup may stand anywhere in the two.
+
+    The address may also stand in the markup right after the keyword, finished or not, where another number can come
+    first. So every reference after the first such keyword counts.
+    """
+    source = source.replace(HOLE, " ")
+    ends = [match.end() for match in markup.finditer(source)]
+    holed = one_line(markup.sub(HOLE, source))
+    plain = holed.replace(HOLE, "")
+    texts: list[str] = []
+    seen = holes = 0
+    all_later = False
+    for keyword in HOLED_KEYWORD.finditer(holed):
+        end = keyword.end()
+        word_end = end if keyword["gap"] is None else keyword.start("gap")
+        word_holes = holes + holed.count(HOLE, seen, word_end)
+        holes, seen = word_holes + holed.count(HOLE, word_end, end), end
+        if found := HOLED_REFERENCE.match(plain, end - holes):
+            texts.append(f"Closes {found[0]}")
+        if not all_later and (holes > word_holes or holed.startswith("<", end)):
+            all_later = True
+            later = one_line(source[ends[word_holes - 1] if word_holes else 0:])
+            start = word_end - holed.rfind(HOLE, 0, word_end) - 1
+            texts += [f"Closes {found[0]}" for found in HOLED_REFERENCE.finditer(later, start)]
+    return texts
+
+
+def one_line(source: str) -> str:
+    """Raw HTML with its entities read and with single spaces, one also at the start and the end if there was any."""
+    return " ".join(f"|{unescape(source)}|".split())[1:-1]
 
 
 def plain_title(line: str) -> str:
@@ -493,19 +533,16 @@ def body_references(body: str) -> str:
     for is_html, group in groupby(parse(body), key=lambda token: token.type == "html_block"):
         if is_html:
             source = "".join(token.content for token in group if not is_hidden(token))
-            parts += html_references(unescape(source))
-            # A ">" inside a comment ends no tag, so the block is read once more without its closed comments.
-            for written in (source, without_comments(source)):
-                parts += [" ".join(unescape(tag.sub("", written)).split()) for tag in TAGS]
+            parts += html_references(source)
             continue
         for token in group:
             if token.type != "inline":
                 parts.append(token.content)
                 continue
             for addresses in (False, True):
-                parts += [inline_text(token, addresses=addresses, gap=gap) for gap in ("", " ")]
-                if has_html(token):
-                    parts += html_references(inline_text(token, addresses=addresses))
+                source = inline_source(token, addresses=addresses)
+                has_markup = any(child.type == "html_inline" for child in token.children or [])
+                parts += html_references(source) if has_markup else [source]
     return "\n\n".join(part for part in parts if part)
 
 
