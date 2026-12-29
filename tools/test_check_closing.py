@@ -316,7 +316,8 @@ class ClosingTests(unittest.TestCase):
             start = time.process_time()
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
-            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->"):
+            for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->",
+                          "<a =\"", "<a ='\"", "<a =", "=\""):
                 check_closing.body_references("<p>" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
             check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
@@ -394,7 +395,7 @@ class ClosingTests(unittest.TestCase):
         address = "https://github.com/octo/repo/issues/33"
         for body in ("Closes<!-- x -->GH-33", "Closes<!-- x -->octo/repo#33", f"Closes<!-- x -->{address}",
                      f"Closes<!-- x -->[the issue]({address})", "foo<!-- x -->Closes #33", "Closes #33<!-- x -->bar",
-                     "Closes #<!-- x -->33", '<p>Closes #<span title=">">33</span></p>', "![Closes #33](x.png)",
+                     "Closes #<!-- x -->33", 'x <Closes <!-- x -->#<b title="<!--">33</b>', '<p>Closes #<span title=">">33</span></p>', "![Closes #33](x.png)",
                      "<p>Closes #<!-- > -->33</p>", "<p>Clo<!-- > -->ses #33</p>", "<p>Closes #<!-- <b> --><b>33</b></p>"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
@@ -412,7 +413,11 @@ class ClosingTests(unittest.TestCase):
                      "<p>Done</p><p>Closes #<b>3</b>3</p>", "<p>Closes #<b>3</b>3</p><p>Done</p>",
                      "<p>Done<br>Closes #<b>3</b>3</p>", "Text<br>Closes #<b>33</b>", "<p>Closes<i title=\"- </b>GH-33",
                      "<p>Clo<b>ses <i title=\"#33",
-                     f'<p title="closes &lt;">{link}</p>'):
+                     f'<p title="closes &lt;">{link}</p>', '<p>Closes #<b title="<">33</b></p>',
+                     'Closes #<b title="<">33</b>', '<p>Clo<b title="<">ses</b> #33</p>',
+                     '<div title="<!--">Clo<!-- > -->ses #<b title=">">33</b></div>',
+                     "<p>Closes #<b a=x'><b title=\"<\">33</p>", '<p>Closes #</ x"><b title="<">33</p>',
+                     '<p>&#1; Closes <b>#33</b></p>'):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 

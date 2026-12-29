@@ -35,7 +35,7 @@ import subprocess  # nosec B404 - one call to gh: fixed argument list, no shell,
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from html import unescape
+from html import escape, unescape
 from itertools import groupby
 from pathlib import Path
 
@@ -63,13 +63,16 @@ CLOSING = re.compile(
     re.IGNORECASE,
 )
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
-# Where a piece of markup ends depends on the reader, so raw HTML is read in each of these ways: a tag ends at the
-# first ">" or at the first one outside quotes, a comment counts as a comment, as a tag or up to a stray "-->", and
-# nothing is markup, for a keyword inside a tag.
+# A tag as the HTML standard reads it: only an attribute value right after "=" is quoted, and "<!", "<?" and "</" before
+# anything but a letter start a comment that ends at the first ">". Nothing is given back, so each text is read once.
+STANDARD_TAG = r"""</?[A-Za-z](?:[^>=]|=\s*(?:"[^"]*"|'[^']*')?)*+(?:>|\Z)|<(?:[!?]|/(?![A-Za-z]))[^>]*+(?:>|\Z)"""
+# Where a piece of markup ends depends on the reader, so raw HTML is read in each of these ways: as the standard says,
+# a tag ends at the first ">" or at the first one outside quotes, a comment counts as a comment, as a tag or up to a
+# stray "-->", and nothing is markup, for a keyword inside a tag.
 TAGS = (r"<[^<>]*>", r"""<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>""")
 MARKUPS = tuple(
     re.compile(pattern)
-    for pattern in (*TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
+    for pattern in (f"{COMMENT.pattern}|{STANDARD_TAG}", *TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
 )
 # A keyword in text whose markup is replaced by HOLE. A hole may stand between any two letters and parts words.
 HOLE = "\1"
@@ -206,18 +209,18 @@ def quoted_text(text: str) -> str:
 def inline_source(token: Token, *, addresses: bool) -> str:
     """The text of an inline token of the body with its raw HTML as it is written, on request with link addresses.
 
-    A comment that stands alone keeps its place but loses its words.
+    Text is escaped, so that a "<" in it opens no tag. A comment that stands alone keeps its place but loses its words.
     """
     shown: list[str] = []
     for child in token.children or []:
         if child.type in ("softbreak", "hardbreak"):
             shown.append(" ")
         elif child.type == "link_open":
-            shown.append(f"{child.attrGet('href') or ''} " if addresses else "")
+            shown.append(escape(f"{child.attrGet('href') or ''} ") if addresses else "")
         elif child.type == "html_inline":
             shown.append(child.content if without_comments(child.content) else "<!---->")
         else:
-            shown.append(child.content if child.type in ("text", "code_inline", "image") else "")
+            shown.append(escape(child.content) if child.type in ("text", "code_inline", "image") else "")
     return "".join(shown)
 
 
@@ -542,7 +545,7 @@ def body_references(body: str) -> str:
             for addresses in (False, True):
                 source = inline_source(token, addresses=addresses)
                 has_markup = any(child.type == "html_inline" for child in token.children or [])
-                parts += html_references(source) if has_markup else [source]
+                parts += html_references(source) if has_markup else [unescape(source)]
     return "\n\n".join(part for part in parts if part)
 
 
