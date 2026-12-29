@@ -317,8 +317,9 @@ class ClosingTests(unittest.TestCase):
             check_closing.coverage("## Covers #33\n\n- `->` " + "a" * count)
             check_closing.requirements("## Done when\n- a\n" + "\n  a\n" * (count // 40))
             for piece in ("<", "<!--", "fix ", "fix<", "a", "<b>", "<\"", "<a '", "\"<", "fix< #1 ", "clo<b>", "<b>-->",
-                          "<a =\"", "<a ='\"", "<a =", "=\""):
+                          "<a =\"", "<a ='\"", "<a =", "=\"", "<a =\"\" ", "= "):
                 check_closing.body_references("<p>" + piece * (count // 8))
+                check_closing.unclear_markup("<p>3" + piece * (count // 8))
                 check_closing.requirements("## Done when\n- <p>" + piece * (count // 8))
             check_closing.coverage("".join(f"<a{i}></a{i}>" for i in range(count // 40)) + "\n\n" + "# x\n" * (count // 40))
             return time.process_time() - start
@@ -417,9 +418,28 @@ class ClosingTests(unittest.TestCase):
                      'Closes #<b title="<">33</b>', '<p>Clo<b title="<">ses</b> #33</p>',
                      '<div title="<!--">Clo<!-- > -->ses #<b title=">">33</b></div>',
                      "<p>Closes #<b a=x'><b title=\"<\">33</p>", '<p>Closes #</ x"><b title="<">33</p>',
-                     '<p>&#1; Closes <b>#33</b></p>'):
+                     f"<p>&#1; Closes {link}</p>"):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
+
+    def test_tag_with_unclear_quotes_is_refused(self):
+        """Readers end such a tag at different places, so it may hide a reference: the body fails, whatever it holds."""
+        tail = "<b title='<'>33<b title='\"'></b></p>"
+        for body in (f'<p>Closes #<b a=x=">{tail}', f'<p>Closes #<b =">{tail}', f'<p>Closes #<b a="1"=">{tail}',
+                     f'<p>Closes #<b=">{tail}', '<p><style a=">Closes #<b title="<">33</b></p>',
+                     '<p><style a=">Clo<b title="<">ses</b> #33</p>', 'Text <b title=">">33</b>'):
+            with self.subTest(body=body):
+                status, errors = self.run_tool(body)
+                self.assertEqual(status, 1)
+                self.assertIn("unclear quotes", errors)
+
+    def test_clear_raw_html_is_not_refused(self):
+        """Usual attributes, quotes in text and in comments, and a block without a number pass."""
+        for body in ("<p title=\"it's 3\" class='a \"b\"'>It's \"3\" &lt; 4</p>", '<img width=3 alt="a &gt; b">',
+                     "<details><!-- don't edit 3 --><summary>v3</summary></details>", '<p><b title=">">Text</b></p>',
+                     'A < 3, "b" > 4 <br>', "`<b title='<'>` 3 <br>"):
+            with self.subTest(body=body):
+                self.assertEqual(self.run_tool(body), (0, ""))
 
     def test_reference_before_the_keyword_is_not_closed(self):
         """Every reference after a keyword before a tag counts, one in front of it does not."""

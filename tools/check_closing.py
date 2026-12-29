@@ -18,7 +18,8 @@ Closing keywords count inside code spans and code fences: GitHub's page "Linking
 not say it skips them, so this check takes the safe side. Raw HTML in the body is not read the way a page shows it
 either: a keyword counts anywhere in it, also in an attribute and with markup between its letters, and one right
 before a tag closes every issue named after it in the same block. Only a closed HTML comment outside other raw HTML
-does not count. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
+does not count. A tag whose quotes readers may pair in different ways is a finding where the text around it holds a
+number, because it may hide a reference. In an issue item, raw HTML other than bare tags such as <b> and closed comments stays part of the
 requirement as it is written, so no item is lost. The title and the commit messages are read as plain text, because a
 merge copies them into the commit message.
 
@@ -47,6 +48,7 @@ FETCH_TIMEOUT_SECONDS = 30
 MAX_ISSUES = 20
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_QUOTE_CHARS = 120
+MAX_UNCLEAR = 5  # unclear tags named in the findings
 MAX_ARROWS = 20  # arrows tried as the split between requirement and evidence in one item
 REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"})
 
@@ -63,7 +65,7 @@ CLOSING = re.compile(
     re.IGNORECASE,
 )
 COMMENT = re.compile(r"<!--(?:>|->|(?s:.*?)(?:--!?>|(?P<open>\Z)))")
-# A tag as the HTML standard reads it: only an attribute value right after "=" is quoted, and "<!", "<?" and "</" before
+# A tag close to how the HTML standard reads it: a value right after "=" may be quoted, and "<!", "<?" and "</" before
 # anything but a letter start a comment that ends at the first ">". Nothing is given back, so each text is read once.
 STANDARD_TAG = r"""</?[A-Za-z](?:[^>=]|=\s*(?:"[^"]*"|'[^']*')?)*+(?:>|\Z)|<(?:[!?]|/(?![A-Za-z]))[^>]*+(?:>|\Z)"""
 # Where a piece of markup ends depends on the reader, so raw HTML is read in each of these ways: as the standard says,
@@ -73,6 +75,12 @@ TAGS = (r"<[^<>]*>", r"""<(?:[^<>"']|"[^"<]*"|'[^'<]*')*>""")
 MARKUPS = tuple(
     re.compile(pattern)
     for pattern in (f"{COMMENT.pattern}|{STANDARD_TAG}", *TAGS, *(f"{COMMENT.pattern}|{tag}" for tag in TAGS), TAGS[0] + r"(?:[^<>]*--!?>)*", r"(?!)")
+)
+# One "<" up to the next "<" or ">". Every reader ends a clear one at the same place: its quotes come in pairs after "="
+# and hold neither sign, or it is a whole comment.
+PIECE = re.compile(r"<[^<>]*>?")
+CLEAR_PIECE = re.compile(
+    r"""[^"']*|<[^<>"']*(?:=\s*(?:"[^"<>]*"|'[^'<>]*')[^<>"']*)*>|<!--[^<>]*-->"""
 )
 # A keyword in text whose markup is replaced by HOLE. A hole may stand between any two letters and parts words.
 HOLE = "\1"
@@ -527,26 +535,45 @@ def fetch_issue(repo: str, number: int, run: Runner) -> dict:
     return issue
 
 
-def body_references(body: str) -> str:
-    """The text of the body in which closing keywords count, one paragraph or code block per part.
+def body_sources(body: str, *, addresses: bool) -> Iterator[tuple[str, bool]]:
+    """Each paragraph or code block of the body as written, and whether raw HTML stands in it.
 
     Raw HTML blocks that follow each other are read as one, because nothing separates them on the page.
     """
-    parts: list[str] = []
     for is_html, group in groupby(parse(body), key=lambda token: token.type == "html_block"):
         if is_html:
-            source = "".join(token.content for token in group if not is_hidden(token))
-            parts += html_references(source)
+            yield "".join(token.content for token in group if not is_hidden(token)), True
             continue
         for token in group:
             if token.type != "inline":
-                parts.append(token.content)
+                yield escape(token.content), False
                 continue
-            for addresses in (False, True):
-                source = inline_source(token, addresses=addresses)
-                has_markup = any(child.type == "html_inline" for child in token.children or [])
-                parts += html_references(source) if has_markup else [unescape(source)]
+            has_markup = any(child.type == "html_inline" for child in token.children or [])
+            yield inline_source(token, addresses=addresses), has_markup
+
+
+def body_references(body: str) -> str:
+    """The text of the body in which closing keywords count, one paragraph or code block per part."""
+    parts: list[str] = []
+    for addresses in (False, True):
+        for source, has_markup in body_sources(body, addresses=addresses):
+            parts += html_references(source) if has_markup else [unescape(source)]
     return "\n\n".join(part for part in parts if part)
+
+
+def unclear_markup(body: str) -> list[str]:
+    """A finding for each tag in raw HTML that readers may end at different places, where the text holds a number.
+
+    Such a tag can hide a closing reference from this check, whatever way it reads the text.
+    """
+    return [
+        f"raw HTML with unclear quotes may hide a closing reference: {quoted_text(piece[0])!r}; "
+        "write &lt; and &gt; inside attribute values and close every quote"
+        for source, has_markup in body_sources(body, addresses=False)
+        if has_markup and re.search(r"\d", unescape(source))
+        for piece in PIECE.finditer(source)
+        if not CLEAR_PIECE.fullmatch(piece[0])
+    ][:MAX_UNCLEAR]
 
 
 def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Runner) -> list[str]:
@@ -555,7 +582,8 @@ def check(repo: str, body: str, messages: str, offline: dict[int, str], run: Run
     local = [number for target, number in references if target.casefold() == repo.casefold()]
     if len(local) > MAX_ISSUES:
         raise CheckError(f"closes {len(local)} issues, at most {MAX_ISSUES} can be checked")
-    findings = [
+    findings = unclear_markup(body)
+    findings += [
         f"cannot check {target}#{number} from here; write Refs"
         for target, number in references
         if target.casefold() != repo.casefold()
