@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import inspect
 import io
 import json
 import logging
@@ -71,8 +72,6 @@ SVG_FALLBACK_WARNING = (
 )
 # player/ holds three files (DIST_FILES in bundle.mjs); the bound only keeps the listing finite.
 MAX_PLAYER_FILES = 16
-# on_config resolves once per build; on_files publishes those exact verified paths.
-_build_assets: tuple[object, list[tuple[str, Path]]] | None = None
 REBUILD = "node tools/figures/build.mjs build"
 
 # Bounded so a pathological page cannot make the hook unbounded (HISS-02).
@@ -100,6 +99,27 @@ class Fence(NamedTuple):
     indent: str
     info: str
     body: list[str]
+
+
+class _BuildAssets:
+    """Hold the verified asset list on_config resolved for the active MkDocs build."""
+
+    def __init__(self) -> None:
+        """Initialize an empty build cache."""
+        self._current: tuple[object, list[tuple[str, Path]]] | None = None
+
+    def store(self, config: object, published: list[tuple[str, Path]]) -> None:
+        """Record `published` for `config`, replacing any earlier build."""
+        self._current = (config, published)
+
+    def resolve(self, config: object) -> list[tuple[str, Path]]:
+        """Return the assets recorded for `config`, or resolve fresh ones."""
+        if self._current is not None and self._current[0] is config:
+            return self._current[1]
+        return published_files()
+
+
+_BUILD_ASSETS = _BuildAssets()
 
 
 def bounded_lines(text: str) -> list[str]:
@@ -221,9 +241,8 @@ def expand(markdown: str, base: str, figures_dir: Path) -> tuple[str, list[str]]
 
 def on_config(config):
     """Resolve this build's files and link the loader only when it will be published."""
-    global _build_assets
     published = published_files()
-    _build_assets = (config, published)
+    _BUILD_ASSETS.store(config, published)
     if CSS_URI not in config["extra_css"]:
         config["extra_css"].append(CSS_URI)
     if LOADER_URI not in {uri for uri, _ in published}:
@@ -307,14 +326,19 @@ def validate_archive_url(
         )
 
 
+_REDIRECT_SIGNATURE = inspect.signature(HTTPRedirectHandler.redirect_request)
+
+
 class _TrustedRedirectHandler(HTTPRedirectHandler):
     """Revalidate every HTTP redirect target against trusted GitHub release hosts."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(self, *args, **kwargs):
         """Validate redirect destinations against trusted hosts before delegating."""
-        target = urljoin(req.full_url, newurl)
+        bound = _REDIRECT_SIGNATURE.bind(self, *args, **kwargs)
+        target = urljoin(bound.arguments["req"].full_url, bound.arguments["newurl"])
         validate_archive_url(target, TRUSTED_REDIRECT_HOSTS, allow_query=True)
-        return super().redirect_request(req, fp, code, msg, headers, target)
+        bound.arguments["newurl"] = target
+        return super().redirect_request(*bound.args[1:], **bound.kwargs)
 
 
 def urlopen(url: str, timeout: int = DOWNLOAD_TIMEOUT_SECONDS):
@@ -442,11 +466,7 @@ def on_files(files, config):
 
     A docs_dir file at one of their paths is kept and reported.
     """
-    published = (
-        _build_assets[1]
-        if _build_assets is not None and _build_assets[0] is config
-        else published_files()
-    )
+    published = _BUILD_ASSETS.resolve(config)
     for uri, source in published:
         if uri in files.src_uris:
             log.warning(

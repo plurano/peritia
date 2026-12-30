@@ -55,6 +55,9 @@
             "context": "Closing scope"
           },
           {
+            "context": "Lock cutoff"
+          },
+          {
             "context": "Build documentation site"
           },
           {
