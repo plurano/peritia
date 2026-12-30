@@ -15,13 +15,19 @@ request, plan a change or write a postmortem.
 [![Installer tests](https://img.shields.io/github/actions/workflow/status/plurano/peritia/installer.yml?branch=main&label=installer%20tests)](https://github.com/plurano/peritia/actions/workflows/installer.yml)
 [![Licence](https://img.shields.io/badge/licence-EUPL--1.2-3b82f6)](LICENSES/EUPL-1.2.txt)
 
-Use it if you work with an agent such as Antigravity, Claude Code, Codex,
-Gemini CLI or opencode and find yourself explaining the same method again and
-again. You install the skills once; your agent loads one when a task calls for
-it. Each skill says where it came from and under which licence you may use it.
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/readme-phone.png">
+  <img src="docs/assets/readme.png" width="100%" alt="peritia — expert skills, credit kept. A ladder leans against a cabinet of labelled drawers.">
+</picture>
 
-It is early but usable: the current release installs 18 skills. The library in
-this repository holds more than 250, and you can copy any of them as a folder.
+[Browse the library](https://plurano.github.io/peritia/skills/library/) ·
+[Install the skills](https://plurano.github.io/peritia/install/) ·
+[Try one skill](docs/guide/use-a-skill.md)
+
+The installer supports Antigravity, Claude Code, Codex, Gemini CLI and
+opencode. Release v0.1.0 includes 18 skills. You can also copy a single
+folder from the library of more than 250 skills. Each one records its
+source and licence.
 
 ## Get started
 
