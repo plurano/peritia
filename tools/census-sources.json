@@ -7,6 +7,12 @@
       "rank": 3
     },
     {
+      "repository": "EL4CTEO/godot-skills",
+      "note": "Godot 4.8 scene editing, input, 3D rendering and test practices.",
+      "found_at": "https://github.com/EL4CTEO/godot-skills",
+      "rank": 2
+    },
+    {
       "repository": "K-Dense-AI/scientific-agent-skills",
       "note": "Seed scientific skills repository named in the census brief.",
       "found_at": "https://github.com/K-Dense-AI/scientific-agent-skills",
@@ -82,6 +88,12 @@
       "repository": "bergside/awesome-design-skills",
       "note": "Public awesome list found by fresh GitHub repository search for SKILL.md.",
       "found_at": "https://github.com/search?q=SKILL.md&type=repositories",
+      "rank": 2
+    },
+    {
+      "repository": "chrisgliddon/bevy-skills",
+      "note": "Bevy 0.20 ECS, deterministic tests and capture workflows.",
+      "found_at": "https://github.com/chrisgliddon/bevy-skills",
       "rank": 2
     },
     {
