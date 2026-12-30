@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "Family preset from plurano/horistes (Horistes is Greek for the boundary commissioner who fixes limits, pronounced ho-RIS-tees): default.json for every repository of the family."
+    "Family preset from plurano/horistes (Horistes is Greek for the boundary commissioner who fixes limits, pronounced ho-RIS-tees): default.json for every repository of the family, and lock-cutoff.json, which lifts the release age wait for pip-compile lock refreshes."
   ],
   "extends": [
     "github>plurano/horistes",

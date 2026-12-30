@@ -1,9 +1,10 @@
 ---
 # SPDX-FileCopyrightText: 2026 Lusoris <lusoris@pm.me>
 # SPDX-License-Identifier: EUPL-1.2
-# renovate.json lets a lock refresh skip the update bot's waiting time. That is
-# safe only while the command in each lock header leaves out releases younger
-# than three days. This check fails when a header stops doing so.
+# renovate.json lets a pip-compile lock refresh skip the update bot's waiting
+# time. That is safe only while each of those locks leaves out releases younger
+# than three days. This check reads the locks that the pip-compile patterns in
+# renovate.json name, and fails when the header of one has no such cutoff.
 name: Lock cutoff
 
 'on':
