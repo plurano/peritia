@@ -24,7 +24,12 @@ loads one when a task calls for it.
 
 <div class="vx-hero__command" markdown>
 
-Preview an install; nothing is written
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/readme-phone.png">
+  <img src="assets/readme.png" width="100%" alt="peritia — expert skills, credit kept. A ladder leans against a cabinet of labelled drawers.">
+</picture>
+
+Preview the install before writing any files
 
 ```bash
 git clone https://github.com/plurano/peritia.git
