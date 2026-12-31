@@ -26,7 +26,7 @@ env:
   # This workflow builds no engine; the Git hooks read the declaration
   # so local commits are judged by the engine the repository was
   # adopted with.
-  PRAETOR_REF: "116b498456c77947eacadc48bb5745a4ee68c927"
+  PRAETOR_REF: "77b9589d42e998e613f9558e2807d609e2e8d96b"
 
 jobs:
   selftest:
