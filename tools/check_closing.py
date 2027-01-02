@@ -37,7 +37,7 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html import escape, unescape
-from itertools import chain, groupby
+from itertools import groupby
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -48,7 +48,7 @@ FETCH_TIMEOUT_SECONDS = 30
 MAX_ISSUES = 20
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_QUOTE_CHARS = 120
-MAX_LINKS = 100  # links to issues in one paragraph; each is read on its own
+MAX_BEFORE_LINK = 64  # characters kept of the text before a link; a keyword with its gap is shorter
 MAX_UNCLEAR = 5  # texts with unclear raw HTML named in the findings
 MAX_ARROWS = 20  # arrows tried as the split between requirement and evidence in one item
 REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"})
@@ -97,12 +97,17 @@ CLEAR_MARKUP = re.compile(
 )
 # A keyword in text whose markup is replaced by HOLE. A hole may stand between any two letters and parts words.
 HOLE = "\1"
-HOLED_KEYWORD = re.compile(
+HOLED_WORD = (
     r"(?<!\w)(?:"
     + "|".join(f"{HOLE}*".join(word) for word in "closes closed close fixes fixed fix resolves resolved resolve".split())
-    + rf")(?:(?P<gap>[ {HOLE}]+:?[ {HOLE}]*|:[ {HOLE}]*)|(?=[#<]))",
+    + ")"
+)
+HOLED_KEYWORD = re.compile(
+    HOLED_WORD + rf"(?:(?P<gap>[ {HOLE}]+:?[ {HOLE}]*|:[ {HOLE}]*)|(?=[#<]))",
     re.IGNORECASE,
 )
+KEYWORD_BEFORE_LINK = re.compile(HOLED_WORD + rf"[ {HOLE}]*:?[ {HOLE}]*\Z", re.IGNORECASE)
+GAP = re.compile(rf"[\s{HOLE}]+")
 HOLED_REFERENCE = re.compile(NUMBERED, re.IGNORECASE)
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
@@ -227,34 +232,58 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
-def issue_links(token: Token) -> list[Token]:
-    """The links of an inline token whose address may name an issue."""
-    links = [
-        child
-        for child in token.children or []
-        if child.type == "link_open" and HOLED_REFERENCE.search(str(child.attrGet("href") or ""))
-    ]
-    if len(links) > MAX_LINKS:
-        raise CheckError(f"one paragraph holds {len(links)} links to issues, at most {MAX_LINKS} can be checked")
-    return links
-
-
-def inline_source(token: Token, link: Token | None = None) -> str:
-    """The text of an inline token of the body with its raw HTML as it is written, and the address of one link before it.
+def inline_source(token: Token) -> str:
+    """The text of an inline token of the body with its raw HTML as it is written, without the addresses of links.
 
     Text is escaped, so that a "<" in it opens no tag. A clear comment keeps its place but loses its words.
     """
     shown: list[str] = []
-    for child in token.children or []:
+    children = token.children or []
+    for index, child in enumerate(children):
         if child.type in ("softbreak", "hardbreak"):
             shown.append(" ")
-        elif child is link:
-            shown.append(escape(f"{child.attrGet('href')} "))
+        elif child.type == "link_open":
+            shown.append("|" if child.markup != "autolink" and starts_with_number(children, index + 1) else "")
         elif child.type == "html_inline":
             shown.append("<!---->" if CLEAR_COMMENT.fullmatch(child.content) else child.content)
         else:
             shown.append(escape(child.content) if child.type in ("text", "code_inline", "image") else "")
     return "".join(shown)
+
+
+def starts_with_number(children: list[Token], start: int) -> bool:
+    """Whether the words of a link start with an issue number: GitHub goes by the address of such a link instead."""
+    words: list[str] = []
+    for index in range(start, len(children)):  # no slice: a copy per link takes quadratic time
+        child = children[index]
+        if child.type == "link_close":
+            break
+        words.append(child.content if child.type in ("text", "code_inline") else "")
+    return HOLED_REFERENCE.match("".join(words).lstrip()) is not None
+
+
+def linked_references(token: Token) -> Iterator[str]:
+    """A plain line for the address of each link right after a closing keyword.
+
+    Only the end of the text before a link is kept, so each paragraph is read once whatever number of links it holds.
+    Markup and other links may stand in the keyword or after it; they part nothing.
+    """
+    before = ""
+    for child in token.children or []:
+        if child.type == "link_open" and KEYWORD_BEFORE_LINK.search(before):
+            yield f"Closes {child.attrGet('href')}"
+        elif child.type == "html_inline":
+            before += HOLE
+        elif child.type in ("softbreak", "hardbreak"):
+            before += " "
+        elif child.type in ("text", "code_inline", "image"):
+            before += child.content.replace(HOLE, " ")
+        before = GAP.sub(joined_gap, before)[-MAX_BEFORE_LINK:]
+
+
+def joined_gap(gap: re.Match[str]) -> str:
+    """A run of spaces and holes as at most one of each."""
+    return (" " if gap[0].strip(HOLE) else "") + (HOLE if HOLE in gap[0] else "")
 
 
 def html_references(source: str) -> list[str]:
@@ -275,7 +304,7 @@ def holed_references(source: str, markup: re.Pattern[str]) -> list[str]:
     ends = [match.end() for match in markup.finditer(source)]
     holed = one_line(markup.sub(HOLE, source))
     plain = holed.replace(HOLE, "")
-    texts: list[str] = []
+    found_numbers: dict[str, None] = {}  # each once: a text may repeat one a million times
     seen = holes = 0
     all_later = False
     for keyword in HOLED_KEYWORD.finditer(holed):
@@ -284,13 +313,13 @@ def holed_references(source: str, markup: re.Pattern[str]) -> list[str]:
         word_holes = holes + holed.count(HOLE, seen, word_end)
         holes, seen = word_holes + holed.count(HOLE, word_end, end), end
         if found := HOLED_REFERENCE.match(plain, end - holes):
-            texts.append(f"Closes {found[0]}")
+            found_numbers[found[0]] = None
         if not all_later and (holes > word_holes or holed.startswith("<", end)):
             all_later = True
             later = one_line(source[ends[word_holes - 1] if word_holes else 0:])
             start = word_end - holed.rfind(HOLE, 0, word_end) - 1
-            texts += [f"Closes {found[0]}" for found in HOLED_REFERENCE.finditer(later, start)]
-    return texts
+            found_numbers.update((found[0], None) for found in HOLED_REFERENCE.finditer(later, start))
+    return [f"Closes {number}" for number in found_numbers]
 
 
 def one_line(source: str) -> str:
@@ -410,12 +439,12 @@ def coverage(body: str) -> dict[int, Coverage]:
 
 
 def without_comments(fragment: str) -> str:
-    """HTML without its closed comments; an open comment stays, because it hides what follows the fragment."""
-    return COMMENT.sub(lambda match: "" if match["open"] is None else match[0], fragment).strip()
+    """HTML without the comments that every reader hides."""
+    return CLEAR_COMMENT.sub("", fragment).strip()
 
 
 def has_html(token: Token) -> bool:
-    """Whether a block holds raw HTML other than closed comments."""
+    """Whether a block holds raw HTML other than comments that every reader hides."""
     return any(
         part.type in ("html_block", "html_inline") and bool(without_comments(part.content))
         for part in [token, *(token.children or [])]
@@ -424,7 +453,7 @@ def has_html(token: Token) -> bool:
 
 def is_hidden(token: Token) -> bool:
     """Whether a block is nothing but comments that every reader hides."""
-    return token.type == "html_block" and not CLEAR_COMMENT.sub("", token.content).strip()
+    return token.type == "html_block" and not without_comments(token.content)
 
 
 def list_items(text: str) -> list[Item]:
@@ -573,26 +602,18 @@ def body_sources(body: str) -> Iterator[tuple[str, bool]]:
             yield (inline_source(token), has_inline_html(token)) if token.type == "inline" else (escape(token.content), False)
 
 
-def link_sources(body: str) -> Iterator[tuple[str, bool]]:
-    """Each paragraph once per link to an issue in it, with the address of that link alone.
-
-    The address of another link, next to it or inside the keyword, would part the keyword from this one.
-    """
-    for token in parse(body):
-        for link in issue_links(token):
-            yield inline_source(token, link), has_inline_html(token)
-
-
 def has_inline_html(token: Token) -> bool:
     """Whether raw HTML stands in a paragraph, a clear comment included."""
     return any(child.type == "html_inline" for child in token.children or [])
 
 
 def body_references(body: str) -> str:
-    """The text of the body in which closing keywords count, one paragraph or code block per part."""
-    parts: list[str] = []
-    for source, has_markup in chain(body_sources(body), link_sources(body)):
-        parts += html_references(source) if has_markup else [unescape(source)]
+    """The text of the body in which closing keywords count, one paragraph, code block or linked issue per part."""
+    parts: dict[str, None] = {}  # each once: the readings of raw HTML mostly agree
+    for source, has_markup in body_sources(body):
+        parts.update(dict.fromkeys(html_references(source) if has_markup else [unescape(source)]))
+    for token in parse(body):
+        parts.update(dict.fromkeys(linked_references(token)))
     return "\n\n".join(part for part in parts if part)
 
 

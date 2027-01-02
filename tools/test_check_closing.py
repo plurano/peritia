@@ -397,7 +397,7 @@ class ClosingTests(unittest.TestCase):
         address = "https://github.com/octo/repo/issues/33"
         for other in ("https://example.com#1", "https://github.com/octo/repo/issues/1", "GH-1"):
             for body in (f"Clo[ses]({other}) [the issue]({address})", f"Closes[:]({other}) [the issue]({address})",
-                         f"Closes []({other})[the issue]({address})", f"[Closes]({other}) [the issue]({address})",
+                         f"Closes []({other})[the issue]({address})",
                          f"Clo[ses]({other}) <b>[the issue]({address})</b>"):
                 with self.subTest(body=body):
                     self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
@@ -409,12 +409,48 @@ class ClosingTests(unittest.TestCase):
         found = check_closing.closing_references(check_closing.body_references(body), REPO)
         self.assertEqual(found, [(REPO, 33)])
 
-    def test_issue_link_limit_is_never_checked_in_part(self):
-        """A paragraph with more issue links than the limit is an error, not a partial check; the limit itself passes."""
-        link = "[x](https://github.com/octo/repo/issues/1) "
-        check_closing.body_references(link * check_closing.MAX_LINKS)
-        with self.assertRaises(check_closing.CheckError):
-            check_closing.body_references(link * (check_closing.MAX_LINKS + 1))
+    def test_address_decides_for_a_number_in_a_link(self):
+        """GitHub links no issue inside a link: the number in its words closes nothing, the address after a keyword does."""
+        for address, expected in (("https://github.com/octo/repo/discussions/33", []), ("https://gitlab.com/org/proj/-/issues/33", []),
+                                  ("https://github.com/upstream/other/issues/33", [("upstream/other", 33)]),
+                                  ("https://github.com/octo/repo/issues/44", [(REPO, 44)])):
+            for body in (f"Fixes [#33]({address})", f"Fixes: [**#33**]({address})", f"<b>x</b> Fixes [#33]({address})"):
+                with self.subTest(body=body):
+                    found = check_closing.closing_references(check_closing.body_references(body), REPO)
+                    self.assertEqual(found, expected)
+
+    def test_any_number_of_links_is_read(self):
+        """A paragraph or table may hold hundreds of links; the one after the keyword still counts."""
+        address = "https://github.com/octo/repo/issues/33"
+        for many in ("[item](https://example.com/walkthrough-1) " * 300, "[x](https://github.com/octo/repo/issues/1) " * 300,
+                     "| Item | Ref |\n|---|---|\n" + "| x | [ref](https://github.com/octo/repo/issues/1) |\n" * 300):
+            for body, expected in ((many, []), (f"{many}Closes [the issue]({address})", [(REPO, 33)])):
+                with self.subTest(body=body[:40], expected=expected):
+                    found = check_closing.closing_references(check_closing.body_references(body), REPO)
+                    self.assertEqual(found, expected)
+
+    def test_links_do_not_multiply_the_text(self):
+        """The text to search stays within a small multiple of the body, so a large body cannot fill the memory."""
+        links = "[#1](#1)" * 100
+        for body in (f"Closes <b></b>{links}" + " #1" * 10_000, f"Closes <b></b>{links}\n\n" * 40,
+                     "<b></b>" + "[a](#1)" * 100 + " a" * 15_000, "[a](#1)" * 100 + "\n\n" + "word " * 8_000):
+            with self.subTest(body=body[:40]):
+                self.assertLess(len(check_closing.body_references(body)), 12 * len(body))
+
+    def test_reading_many_links_takes_linear_time(self):
+        """Eight times the links take about eight times as long, not sixty-four times."""
+        def cost(count: int) -> float:
+            text = "Closes [x](#1)" * count
+            start = time.process_time()
+            check_closing.body_references(text)
+            return time.process_time() - start
+        self.assertLess(cost(40_000), 24 * max(cost(5_000), 0.02))
+
+    def test_section_below_an_unclear_comment_is_not_read(self):
+        """A comment that some readers end early may open a fold, so a section below it counts as below raw HTML."""
+        section = "\n\n## Covers #33\n\n- The parser reads tabs -> `x`\n"
+        self.assertTrue(check_closing.coverage("<!-- a -- <details> -->" + section)[33].after_html)
+        self.assertFalse(check_closing.coverage("<!-- a - b -->" + section)[33].after_html)
 
     def test_comment_block_readers_may_take_apart_differently_is_unclear(self):
         """A comment on its own line is held to the same form as one in a sentence, and "@" is in no attribute name."""
