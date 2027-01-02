@@ -430,6 +430,26 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(check_closing.closing_references(check_closing.body_references(body), REPO), expected)
 
+    def test_any_space_in_the_words_of_a_link_is_a_gap(self):
+        """A tab, a line break or a fixed space in the words of a link, or of a picture in it, counts as a space."""
+        issue, other = "https://github.com/octo/repo/issues/33", "https://github.com/octo/repo/discussions/33"
+        for space in ("\t", "&#9;", "&#10;", "&nbsp;"):
+            for body, expected in ((f"Closes[{space}the issue]({issue})", [(REPO, 33)]), (f"Closes[{space}#44]({issue})", [(REPO, 33)]),
+                                   (f"Closes[![{space}the issue](b.png)]({issue})", [(REPO, 33)]), (f"Fixes [![{space}](b.png)#33]({other})", []),
+                                   (f"Fixes [{space}#33]({other})", []), (f"Closes![{space}](b.png)[the issue]({issue})", [(REPO, 33)])):
+                with self.subTest(body=body):
+                    self.assertEqual(check_closing.closing_references(check_closing.body_references(body), REPO), expected)
+
+    def test_link_tag_in_the_words_ends_the_link(self):
+        """A reader ends a link at a raw link tag, so the number after the tag is outside it; other tags change nothing."""
+        address = "https://github.com/octo/repo/issues/44"
+        for body, expected in (("Fixes [</a>: #33](https://example.com)", [(REPO, 33)]), ("Fixes [</A> #33](https://example.com)", [(REPO, 33)]),
+                               (f'Fixes [<a href="{address}"></a>: #33](https://example.com)', [(REPO, 33), (REPO, 44)]),
+                               ("Fixes [<b>#33</b>](https://example.com)", []), ("Fixes [<abbr>#33</abbr>](https://example.com)", [])):
+            with self.subTest(body=body):
+                found = check_closing.closing_references(check_closing.body_references(body), REPO)
+                self.assertEqual(sorted(found), expected)
+
     def test_any_number_of_links_is_read(self):
         """A paragraph or table may hold hundreds of links; the one after the keyword still counts."""
         address = "https://github.com/octo/repo/issues/33"

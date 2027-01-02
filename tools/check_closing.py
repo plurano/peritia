@@ -110,6 +110,8 @@ HOLED_KEYWORD = re.compile(
 KEYWORD_BEFORE_LINK = re.compile(HOLED_WORD + rf"(?P<gap>[ {HOLE}]*:?[ {HOLE}]*)\Z", re.IGNORECASE)
 GAP_IN_LINK = (" ", ":", "#", HOLE)
 GAP = re.compile(rf"[\s{HOLE}]+")
+SPACE = re.compile(rf"[\s{HOLE}]")  # in text, where a literal HOLE is no markup
+LINK_TAG = re.compile(r"</?a(?![a-z0-9-])", re.IGNORECASE)
 HOLED_REFERENCE = re.compile(NUMBERED, re.IGNORECASE)
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
@@ -234,6 +236,13 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
+def own_words(child: Token) -> str:
+    """The words of text, of code or of a picture, whose text the parser leaves with its entities unread."""
+    if child.type == "image":
+        return unescape(child.content)
+    return child.content if child.type in ("text", "code_inline") else ""
+
+
 def inline_source(token: Token) -> str:
     """The text of an inline token of the body with its raw HTML as it is written, without the addresses of links.
 
@@ -249,12 +258,15 @@ def inline_source(token: Token) -> str:
         elif child.type == "html_inline":
             shown.append("<!---->" if CLEAR_COMMENT.fullmatch(child.content) else child.content)
         else:
-            shown.append(escape(child.content) if child.type in ("text", "code_inline", "image") else "")
+            shown.append(escape(own_words(child)))
     return "".join(shown)
 
 
 def link_words(children: list[Token], start: int) -> str:
-    """The words of the link whose first child has this index, with a hole for each piece of raw HTML."""
+    """The words of the link whose first child has this index, with a hole for each piece of raw HTML.
+
+    A raw link tag ends the link for a reader. It leaves a "<" after its hole, so that no number after it starts the words.
+    """
     words: list[str] = []
     for index in range(start, len(children)):  # no slice: a copy per link takes quadratic time
         child = children[index]
@@ -263,9 +275,9 @@ def link_words(children: list[Token], start: int) -> str:
         if child.type in ("softbreak", "hardbreak"):
             words.append(" ")
         elif child.type == "html_inline":
-            words.append(HOLE)
-        elif child.type in ("text", "code_inline", "image"):
-            words.append(child.content.replace(HOLE, " "))
+            words.append(f"{HOLE}<" if LINK_TAG.match(child.content) else HOLE)
+        else:
+            words.append(SPACE.sub(" ", own_words(child)))
     return "".join(words)
 
 
@@ -291,8 +303,8 @@ def linked_references(token: Token) -> Iterator[str]:
             before += HOLE
         elif child.type in ("softbreak", "hardbreak"):
             before += " "
-        elif child.type in ("text", "code_inline", "image"):
-            before += child.content.replace(HOLE, " ")
+        else:
+            before += own_words(child).replace(HOLE, " ")
         before = GAP.sub(joined_gap, before)[-MAX_BEFORE_LINK:]
 
 
