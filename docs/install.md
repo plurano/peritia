@@ -17,21 +17,22 @@ later, and no Python packages.
    links it would create:
 
     ```bash
-    python3 tools/install_user_skills.py plan --tag v0.1.0
+    python3 tools/install_user_skills.py plan --tag v0.2.0
     ```
 
 3. Install, then check the result:
 
     ```bash
-    python3 tools/install_user_skills.py install --tag v0.1.0 --apply
+    python3 tools/install_user_skills.py install --tag v0.2.0 --apply
     python3 tools/install_user_skills.py verify
     ```
 
 4. Start a new session in your client. [Use a skill](guide/use-a-skill.md)
    shows how to try one.
 
-Release v0.1.0 holds 18 skills. The [install set](skills/index.md) has since
-gained `front-page`, which the next release will hold.
+Release v0.2.0 installs the 19 skills of the [install set](skills/index.md). Coming
+from v0.1.0, you gain `front-page`; [Update or remove](#update-or-remove) has the
+steps.
 
 ## Install as a Claude Code plugin
 
@@ -118,9 +119,11 @@ python3 tools/install_user_skills.py uninstall --apply
 
 Without `--apply` it only prints what it would remove.
 
-To move to another release, first check and uninstall as above, because the
-installer refuses to install over an existing copy. Then run `plan`, `install` and
-`verify` as in steps 2 and 3 with the new tag. Releases are listed on
+To move to another release, update your clone first with `git pull`. The first
+installer does not know the install set and would link every skill of a newer
+release. Then check and uninstall as above, because the installer refuses to
+install over an existing copy, and run `plan`, `install` and `verify` as in steps
+2 and 3 with the new tag. Releases are listed on
 [GitHub](https://github.com/plurano/peritia/releases).
 
 The [installer reference](reference/installer.md) covers every command.
