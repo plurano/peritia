@@ -106,7 +106,9 @@ HOLED_KEYWORD = re.compile(
     HOLED_WORD + rf"(?:(?P<gap>[ {HOLE}]+:?[ {HOLE}]*|:[ {HOLE}]*)|(?=[#<]))",
     re.IGNORECASE,
 )
-KEYWORD_BEFORE_LINK = re.compile(HOLED_WORD + rf"[ {HOLE}]*:?[ {HOLE}]*\Z", re.IGNORECASE)
+# The gap may stand before the link or in its words; a number needs none, as in "closes#33".
+KEYWORD_BEFORE_LINK = re.compile(HOLED_WORD + rf"(?P<gap>[ {HOLE}]*:?[ {HOLE}]*)\Z", re.IGNORECASE)
+GAP_IN_LINK = (" ", ":", "#", HOLE)
 GAP = re.compile(rf"[\s{HOLE}]+")
 HOLED_REFERENCE = re.compile(NUMBERED, re.IGNORECASE)
 TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
@@ -251,15 +253,25 @@ def inline_source(token: Token) -> str:
     return "".join(shown)
 
 
-def starts_with_number(children: list[Token], start: int) -> bool:
-    """Whether the words of a link start with an issue number: GitHub goes by the address of such a link instead."""
+def link_words(children: list[Token], start: int) -> str:
+    """The words of the link whose first child has this index, with a hole for each piece of raw HTML."""
     words: list[str] = []
     for index in range(start, len(children)):  # no slice: a copy per link takes quadratic time
         child = children[index]
         if child.type == "link_close":
             break
-        words.append(child.content if child.type in ("text", "code_inline") else "")
-    return HOLED_REFERENCE.match("".join(words).lstrip()) is not None
+        if child.type in ("softbreak", "hardbreak"):
+            words.append(" ")
+        elif child.type == "html_inline":
+            words.append(HOLE)
+        elif child.type in ("text", "code_inline", "image"):
+            words.append(child.content.replace(HOLE, " "))
+    return "".join(words)
+
+
+def starts_with_number(children: list[Token], start: int) -> bool:
+    """Whether the words of a link start with an issue number: GitHub goes by the address of such a link instead."""
+    return HOLED_REFERENCE.match(link_words(children, start).replace(HOLE, "").lstrip(" :")) is not None
 
 
 def linked_references(token: Token) -> Iterator[str]:
@@ -269,9 +281,12 @@ def linked_references(token: Token) -> Iterator[str]:
     Markup and other links may stand in the keyword or after it; they part nothing.
     """
     before = ""
-    for child in token.children or []:
-        if child.type == "link_open" and KEYWORD_BEFORE_LINK.search(before):
-            yield f"Closes {child.attrGet('href')}"
+    children = token.children or []
+    for index, child in enumerate(children):
+        if child.type == "link_open":
+            keyword = KEYWORD_BEFORE_LINK.search(before)
+            if keyword and (keyword["gap"] or link_words(children, index + 1).startswith(GAP_IN_LINK)):
+                yield f"Closes {child.attrGet('href')}"
         elif child.type == "html_inline":
             before += HOLE
         elif child.type in ("softbreak", "hardbreak"):

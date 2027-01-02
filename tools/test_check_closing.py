@@ -414,10 +414,21 @@ class ClosingTests(unittest.TestCase):
         for address, expected in (("https://github.com/octo/repo/discussions/33", []), ("https://gitlab.com/org/proj/-/issues/33", []),
                                   ("https://github.com/upstream/other/issues/33", [("upstream/other", 33)]),
                                   ("https://github.com/octo/repo/issues/44", [(REPO, 44)])):
-            for body in (f"Fixes [#33]({address})", f"Fixes: [**#33**]({address})", f"<b>x</b> Fixes [#33]({address})"):
+            for body in (f"Fixes [#33]({address})", f"Fixes: [**#33**]({address})", f"<b>x</b> Fixes [#33]({address})",
+                         f"Fixes [![#33](https://example.com/badge.png)]({address})", f"Fixes [: #33]({address})"):
                 with self.subTest(body=body):
                     found = check_closing.closing_references(check_closing.body_references(body), REPO)
                     self.assertEqual(found, expected)
+
+    def test_link_closes_only_when_parted_from_the_keyword(self):
+        """A link that carries on the word is a mention; the gap may stand before the link or in its words."""
+        address = "https://github.com/octo/repo/issues/33"
+        for body, expected in ((f"This needs a close[r look]({address})", []), (f"Already fixed[1]({address})", []),
+                               (f"Closes[#33]({address})", [(REPO, 33)]), (f"Closes[ the issue]({address})", [(REPO, 33)]),
+                               (f"Closes[: the issue]({address})", [(REPO, 33)]), (f"Closes:[the issue]({address})", [(REPO, 33)]),
+                               (f"Closes[<br>the issue]({address})", [(REPO, 33)]), (f"Closes\n[the issue]({address})", [(REPO, 33)])):
+            with self.subTest(body=body):
+                self.assertEqual(check_closing.closing_references(check_closing.body_references(body), REPO), expected)
 
     def test_any_number_of_links_is_read(self):
         """A paragraph or table may hold hundreds of links; the one after the keyword still counts."""
@@ -433,14 +444,14 @@ class ClosingTests(unittest.TestCase):
         """The text to search stays within a small multiple of the body, so a large body cannot fill the memory."""
         links = "[#1](#1)" * 100
         for body in (f"Closes <b></b>{links}" + " #1" * 10_000, f"Closes <b></b>{links}\n\n" * 40,
-                     "<b></b>" + "[a](#1)" * 100 + " a" * 15_000, "[a](#1)" * 100 + "\n\n" + "word " * 8_000):
+                     "<b></b>" + "[a](#1)" * 100 + " a" * 15_000, "word " * 8_000 + "[a](#1)" * 100):
             with self.subTest(body=body[:40]):
                 self.assertLess(len(check_closing.body_references(body)), 12 * len(body))
 
     def test_reading_many_links_takes_linear_time(self):
         """Eight times the links take about eight times as long, not sixty-four times."""
         def cost(count: int) -> float:
-            text = "Closes [x](#1)" * count
+            text = "Closes [x](#1) " * count
             start = time.process_time()
             check_closing.body_references(text)
             return time.process_time() - start
