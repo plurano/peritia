@@ -61,7 +61,7 @@ from types import SimpleNamespace
 from unittest.mock import call, patch
 
 REPO = "https://github.com/plurano/peritia"
-TAG = "v0.1.0"
+TAG = "v0.2.0"
 STORE_PARENT = ".local/share/praetor-tools/skills"
 MANIFEST = "peritia-user-skills.json"
 INSTALL_SET_FILE = "install-set.txt"

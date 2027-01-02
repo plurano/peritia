@@ -34,7 +34,7 @@ Preview the install before writing any files
 ```bash
 git clone https://github.com/plurano/peritia.git
 cd peritia
-python3 tools/install_user_skills.py plan --tag v0.1.0
+python3 tools/install_user_skills.py plan --tag v0.2.0
 ```
 
 </div>
