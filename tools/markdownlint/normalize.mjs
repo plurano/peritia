@@ -229,14 +229,12 @@ function parseArgs(args) {
 }
 
 /** Give each CLI invocation its own install, including cleanup on failure. */
-async function withTemporaryInstall(run) {
+function withTemporaryInstall(run) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "praetor-markdownlint-normalize-"));
-  try {
-    install(temporary);
-    await run(temporary);
-  } finally {
-    fs.rmSync(temporary, { recursive: true, force: true });
-  }
+  return Promise.resolve(temporary)
+    .then(install)
+    .then(() => run(temporary))
+    .finally(() => fs.rmSync(temporary, { recursive: true, force: true }));
 }
 
 /** Validate the entire batch before acquiring dependencies for normalization. */
@@ -275,7 +273,13 @@ export async function normalize(args, withInstall) {
   });
 }
 
-if (import.meta.main ?? (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+/** Whether node was started with this file; import.meta.main is missing before Node 24.2. */
+function isMain() {
+  const entry = process.argv[1];
+  return import.meta.main ?? (entry !== undefined && createRequire(import.meta.url).resolve(path.resolve(entry)) === fileURLToPath(import.meta.url));
+}
+
+if (isMain()) {
   normalize(process.argv.slice(2), withTemporaryInstall).catch((error) => {
     process.stderr.write(`markdown-normalize: ${error.message}\n`);
     process.exitCode = 2;

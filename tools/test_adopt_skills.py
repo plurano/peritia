@@ -22,7 +22,7 @@ from dataclasses import replace
 from functools import partial as partial_call
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 # isort: split
 # Codacy's Ruff sorts tomllib without the py311 target.
@@ -119,6 +119,8 @@ class _FixtureNormalizer:
             return original(args, **kwargs)
         if any(arg == '--root' or arg.startswith('--root=') for arg in args[2:]):
             raise ValueError('fixture normalization must stay in the skill')
+        if self.owner != os.getpid():
+            return original(args, **kwargs)
         with self.lock:
             script = self.script(Path(args[1]).parent, root)
             result = original(['node', str(script), *args[2:]], **kwargs)
@@ -2154,6 +2156,17 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('MD022', changes['guide.md'])
         for folder in (first, second):
             self.assertEqual((folder / 'guide.md').read_text(encoding='utf-8'), f'# {folder.name}\n\nBody\n')
+
+    def test_normalizer_fixture_child_uses_original_cli_before_lock(self):
+        """A forked child must run the original CLI without entering the inherited lock."""
+        args = ['node', str(MARKDOWNLINT / 'normalize.mjs'), 'guide.md']
+        original = Mock()
+        with (patch.object(os, 'getpid', return_value=self.normalizer.owner + 1),
+              patch.object(self.normalizer, 'lock') as lock):
+            result = self.normalizer.command(original, self.root, args, cwd=self.base, timeout=adopt.TIMEOUT)
+        lock.__enter__.assert_not_called()
+        original.assert_called_once_with(args, cwd=self.base, timeout=adopt.TIMEOUT)
+        self.assertIs(result, original.return_value)
 
     def test_normalizer_fixture_refuses_private_tree_tampering(self):
         """A replaced entry, redirected install or foreign process cannot reuse dependencies."""
