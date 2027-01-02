@@ -204,6 +204,22 @@ class ClosingTests(unittest.TestCase):
         issue = "Done when\n- a\n- ![Name the flag]()\n- <img alt=\"b\">\n- <div>Do c</div>\n- [ ]\n\n  [x] d\n"
         self.assertEqual(check_closing.requirements(issue), ["a", "![Name the flag]()", '<img alt="b">', "Do c", "[x] d"])
 
+    def test_image_requirement_needs_escaped_text(self):
+        """Repeat the image as text, including its alt text and address."""
+        for image, literal in (("![mock](m.png)", "![mock](m.png)"), ("![](m.png)", "![](m.png)"),
+                               ("![a &amp; b](m?a=1&amp;b=2)", "![a & b](m?a=1&b=2)")):
+            with self.subTest(image=image):
+                gh = FakeGh({4: {"body": f"## Done when\n- Match {image}\n"}})
+                body = "Closes #4\n## Covers #4\n- Match {} -> `evidence`\n"
+                escaped = literal.replace("![", r"\!\[").replace("]", r"\]")
+                self.assertIn("is not one plain line", self.run_tool(body.format(image), gh)[1])
+                status, errors = self.run_tool(body.format(image[1:]), gh)
+                self.assertEqual(status, 1)
+                self.assertIn("requirement not covered", errors)
+                self.assertIn(f'"Match {literal}"', errors)
+                self.assertEqual(self.run_tool(body.format(escaped), gh), (0, ""))
+        self.assertEqual(check_closing.requirements("## ![icon](m.png) Done when\n- a\n"), ["a"])
+
     def test_section_below_raw_html_is_refused(self):
         """HTML above a section may hide it in ways this check does not work out; a comment or code changes nothing."""
         section = "## Covers #33\n\n- The parser reads tabs -> `test_tabs`\n\n"
@@ -335,6 +351,17 @@ class ClosingTests(unittest.TestCase):
         ticked = second.replace("- ", "- [x] ", 1)
         self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{ticked}\n"), (0, ""))
 
+    def test_coverage_box_wins_over_a_link_definition(self):
+        """A link named x leaves checked boxes checked and open boxes refused."""
+        gh = FakeGh({4: {"body": "## Done when\n- a\n"}})
+        body = "Closes #4\n## Covers #4\n- [{}] a -> `test`\n\n[x]: https://example.test\n"
+        self.assertIn("is not one plain line", self.run_tool(body.format(" "), gh)[1])
+        for reference in ("![mock][x]", "[->][x]"):
+            with self.subTest(reference=reference):
+                item = f"Closes #4\n## Covers #4\n- a -> `test` {reference}\n\n[x]: m.png\n"
+                self.assertIn("is not one plain line", self.run_tool(item, gh)[1])
+        self.assertEqual(self.run_tool(body.format("x"), gh), (0, ""))
+
     def test_hidden_comment_inside_a_covers_section_changes_nothing(self):
         """A comment is not visible, so it does not end the section."""
         first, second = BOTH.partition("\n\n")[2].splitlines()
@@ -346,9 +373,9 @@ class ClosingTests(unittest.TestCase):
         for item in ("- a -> done `<!-- z -->` <!-- z -->", "- a -> done ![<!-- `x` -->](img)"):
             with self.subTest(item=item):
                 inline = next(token for token in check_closing.parse(item) if token.type == "inline")
-                shown = check_closing.quoted_text(check_closing.visible(inline))
-                self.assertNotIn("<!-- z --> ", shown)
-                self.assertNotIn("`x`", shown)
+                shown = check_closing.visible(inline)
+                self.assertNotIn("<!-- z --> ", check_closing.quoted_text(shown))
+                self.assertNotIn(f"{check_closing.CODE_START}x{check_closing.CODE_END}", shown)
         self.assertEqual(self.run_tool("Closes #4\n## Covers #4\n- a -> ![<!-- `x` -->](img)\n",
                                        FakeGh({4: {"body": "Done when\n- a\n"}}))[0], 1)
         for text, shown in (("done `<!-- z -->` <!-- z -->", "done `<!-- z -->`"),
@@ -744,6 +771,17 @@ class ClosingTests(unittest.TestCase):
         """Task items count unless they are fenced or commented out."""
         issue = "## Notes\n- [ ] open task\n- [x] done task\n- plain\n```\n- [ ] fenced\n```\n<!-- - [ ] hidden -->\n"
         self.assertEqual(check_closing.requirements(issue), ["open task", "done task"])
+
+    def test_task_marker_must_start_the_inline_source(self):
+        """Code and formatting can show a box without starting a task."""
+        notes = "## Done when\n- a\n## Notes\n"
+        for item, expected in (("<!-- c --> [ ] x", []), ("<!-- c -->\n  [ ] x", ["x"]), ("[x] **done**", ["done"]),
+                               ("```\n  [ ] example\n  ```", []), ("    [ ] example", []), ("**[ ] example**", []),
+                               (r"\[ ] example", []), ("<div>[ ] example</div>", [])):
+            with self.subTest(item=item):
+                self.assertEqual(check_closing.requirements(f"{notes}- {item}\n"), ["a", *expected])
+        issue = "## Done when\n- ```\n  [ ] example\n  ```\n"
+        self.assertEqual(check_closing.requirements(issue), ["[ ] example"])
 
     def test_continuation_lines_belong_to_the_item(self):
         """Wrapped text is part of its requirement."""

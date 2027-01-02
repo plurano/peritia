@@ -41,7 +41,7 @@ from itertools import groupby
 from pathlib import Path
 
 from markdown_it import MarkdownIt
-from markdown_it.rules_core import StateCore
+from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
 
 FETCH_TIMEOUT_SECONDS = 30
@@ -113,7 +113,7 @@ GAP = re.compile(rf"[\s{HOLE}]+")
 SPACE = re.compile(rf"[\s{HOLE}]")  # in text, where a literal HOLE is no markup
 LINK_TAG = re.compile(r"</?a(?![a-z0-9-])", re.IGNORECASE)
 HOLED_REFERENCE = re.compile(NUMBERED, re.IGNORECASE)
-TASK = re.compile(r"\[(?P<box>[ xX])\](?:\s+|\Z)")
+TASK = re.compile(r"\A\[(?P<box>[ xX])\](?:\s+|\Z)")
 # The block parser skips text below its nesting limit. This limit is out of reach: deeper text ends in a RecursionError.
 MARKDOWN = MarkdownIt("commonmark", {"maxNesting": 100_000, "strikethrough_single_tilde": True}).enable("strikethrough")
 MARKUP = re.compile(r"\0\([^\0]*\0\)|\0[<>]|[*_`]")
@@ -137,7 +137,7 @@ ARROW = re.compile(r"->|→")
 # The marks of a code span hold a NUL, which the parser never leaves in a text: a typed backtick is no code span. The
 # two differ, so the text between two spans is no span either.
 CODE_START, CODE_END = "\0<", "\0>"
-# The marks of a link or image address, which a reader does not see: it never matches the same words in plain text.
+# Link addresses and image addresses in titles never match the same words in plain text.
 ADDRESS_START, ADDRESS_END = "\0(", "\0)"
 EVIDENCE = re.compile(r"\0<[^\0\w]*\w[^\0]*\0>|https?://[^\s<>\0]+")
 
@@ -188,13 +188,17 @@ def html_words(fragment: str, tag: str = " ") -> str:
     return unescape("".join(parts) + fragment[end:])
 
 
-def keep_boxes(state: StateCore) -> None:
-    """Forget a link named "x" when asked: GitHub reads "[x]" at the start of an item as a box first."""
-    if state.env.get("boxes"):
-        state.env.get("references", {}).pop("X", None)
+def keep_boxes(state: StateInline, silent: bool) -> bool:
+    """Keep a leading box as text without losing links and images that refer to x."""
+    if state.pos or not state.env.get("boxes") or not TASK.match(state.src):
+        return False
+    state.pos = len("[x]")
+    if not silent:
+        state.push("text", "", 0).content = state.src[:state.pos]
+    return True
 
 
-MARKDOWN.core.ruler.after("block", "keep_boxes", keep_boxes)
+MARKDOWN.inline.ruler.before("link", "keep_boxes", keep_boxes)
 
 
 def parse(text: str, *, boxes: bool = False) -> list[Token]:
@@ -203,6 +207,16 @@ def parse(text: str, *, boxes: bool = False) -> list[Token]:
         return MARKDOWN.parse(text, {"boxes": boxes})
     except RecursionError as exc:
         raise CheckError("Markdown is nested too deeply to be read") from exc
+
+
+def link_or_image(child: Token, *, title: bool) -> str:
+    """Quote an image in a requirement and mark other addresses as hidden."""
+    address = child.attrGet("href") or child.attrGet("src")
+    if not address:
+        return " "
+    if child.type == "image" and not title:
+        return f"![{own_words(child)}]({address})"
+    return f"{ADDRESS_START}{address}{ADDRESS_END} "
 
 
 def visible(token: Token, *, title: bool = False) -> str:
@@ -222,8 +236,7 @@ def visible(token: Token, *, title: bool = False) -> str:
             else:
                 shown.append(html_words(child.content, ""))
         elif child.type == "image" or (child.type == "link_open" and child.markup != "autolink"):
-            address = child.attrGet("href") or child.attrGet("src") or ""
-            shown.append(f"{ADDRESS_START}{address}{ADDRESS_END} " if address else " ")
+            shown.append(link_or_image(child, title=title))
         else:
             shown.append(child.content if child.type == "text" else "")
     return "".join(shown)
@@ -442,7 +455,7 @@ def coverage(body: str) -> dict[int, Coverage]:
     """
     found: dict[int, Coverage] = {}
     number: int | None = None
-    tokens = parse(body)
+    tokens = parse(body, boxes=True)
     start, after_html = 0, False
     for index, token in enumerate(tokens):
         after_html = after_html or has_html(token)
@@ -516,8 +529,9 @@ def add_block(item: Item, token: Token) -> None:
         written = COMMENT.sub(" ", token.content)
     elif token.type in ("fence", "code_block") and not item.parts:
         text = token.content
-    if not item.parts and not item.task and (marker := TASK.match(text)):
-        item.task, text, written = True, text[marker.end():], TASK.sub("", written, count=1)
+    if token.type == "inline" and not item.parts and not item.task and TASK.match(token.content):
+        item.task = True
+        text, written = TASK.sub("", text, count=1), TASK.sub("", written, count=1)
     # An image without an address or a lone tag leaves no text; it is quoted as it is written, never dropped.
     text = (text if normalise(text) else written).strip()
     if text:

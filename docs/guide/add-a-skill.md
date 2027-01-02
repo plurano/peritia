@@ -76,6 +76,7 @@ The check accepts this one form and refuses everything else:
 - Repeat a link in a requirement as the same link, and code as code. If a finding
   quotes a requirement with HTML tags, repeat the quoted text and put a backslash
   before each `<`.
+- Repeat an image such as `![mock](m.png)` as escaped text `\!\[mock\](m.png)`.
 - Every item under the heading needs this form. Put work that is not done, and
   notes, under a heading of their own.
 
