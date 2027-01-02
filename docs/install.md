@@ -119,9 +119,11 @@ python3 tools/install_user_skills.py uninstall --apply
 
 Without `--apply` it only prints what it would remove.
 
-To move to another release, first check and uninstall as above, because the
-installer refuses to install over an existing copy. Then run `plan`, `install` and
-`verify` as in steps 2 and 3 with the new tag. Releases are listed on
+To move to another release, update your clone first with `git pull`. The first
+installer does not know the install set and would link every skill of a newer
+release. Then check and uninstall as above, because the installer refuses to
+install over an existing copy, and run `plan`, `install` and `verify` as in steps
+2 and 3 with the new tag. Releases are listed on
 [GitHub](https://github.com/plurano/peritia/releases).
 
 The [installer reference](reference/installer.md) covers every command.
