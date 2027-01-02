@@ -74,7 +74,9 @@ function npmInvocation(platform, execPath, args) {
   return { file: execPath, args: [cli, ...args] };
 }
 
-function install(toolDir, temporary) {
+/** Populate an empty directory from the manifests beside this module. */
+export function install(temporary) {
+  const toolDir = path.dirname(fileURLToPath(import.meta.url));
   for (let index = 0; index < TOOL_FILES.length; index += 1) {
     fs.copyFileSync(path.join(toolDir, TOOL_FILES[index]), path.join(temporary, TOOL_FILES[index]));
   }
@@ -226,8 +228,18 @@ function parseArgs(args) {
   return { root, files };
 }
 
-async function main() {
-  const { root, files } = parseArgs(process.argv.slice(2));
+/** Give each CLI invocation its own install, including cleanup on failure. */
+function withTemporaryInstall(run) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "praetor-markdownlint-normalize-"));
+  return Promise.resolve(temporary)
+    .then(install)
+    .then(() => run(temporary))
+    .finally(() => fs.rmSync(temporary, { recursive: true, force: true }));
+}
+
+/** Validate the entire batch before acquiring dependencies for normalization. */
+export async function normalize(args, withInstall) {
+  const { root, files } = parseArgs(args);
   if (files.length === 0) {
     process.stdout.write("{}\n");
     return;
@@ -240,10 +252,7 @@ async function main() {
   for (let index = 0; index < files.length; index += 1) {
     entries.push(checkedInput(files[index], realRoot));
   }
-  const toolDir = path.dirname(fileURLToPath(import.meta.url));
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "praetor-markdownlint-normalize-"));
-  try {
-    install(toolDir, temporary);
+  await withInstall(async (temporary) => {
     const { rootEntry, syncEntry } = markdownlintEntries(temporary);
     const { lint } = await import(pathToFileURL(syncEntry).href);
     const { applyFixes } = await import(pathToFileURL(rootEntry).href);
@@ -261,12 +270,18 @@ async function main() {
       }
     }
     process.stdout.write(`${JSON.stringify(changed)}\n`);
-  } finally {
-    fs.rmSync(temporary, { recursive: true, force: true });
-  }
+  });
 }
 
-main().catch((error) => {
-  process.stderr.write(`markdown-normalize: ${error.message}\n`);
-  process.exitCode = 2;
-});
+/** Whether node was started with this file; import.meta.main is missing before Node 24.2. */
+function isMain() {
+  const entry = process.argv[1];
+  return import.meta.main ?? (entry !== undefined && createRequire(import.meta.url).resolve(path.resolve(entry)) === fileURLToPath(import.meta.url));
+}
+
+if (isMain()) {
+  normalize(process.argv.slice(2), withTemporaryInstall).catch((error) => {
+    process.stderr.write(`markdown-normalize: ${error.message}\n`);
+    process.exitCode = 2;
+  });
+}
