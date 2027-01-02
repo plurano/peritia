@@ -11,7 +11,7 @@ Peritia is a library of written instructions, called skills, that teach coding
 agents how to do specific jobs well: find the cause of a bug, review a pull
 request, plan a change or write a postmortem.
 
-[![Release](https://img.shields.io/static/v1?label=release&message=v0.1.0&color=3b82f6)](https://github.com/plurano/peritia/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/static/v1?label=release&message=v0.2.0&color=3b82f6)](https://github.com/plurano/peritia/releases/tag/v0.2.0)
 [![Installer tests](https://img.shields.io/github/actions/workflow/status/plurano/peritia/installer.yml?branch=main&label=installer%20tests)](https://github.com/plurano/peritia/actions/workflows/installer.yml)
 [![Licence](https://img.shields.io/badge/licence-EUPL--1.2-3b82f6)](LICENSES/EUPL-1.2.txt)
 
@@ -25,7 +25,7 @@ request, plan a change or write a postmortem.
 [Try one skill](docs/guide/use-a-skill.md)
 
 The installer supports Antigravity, Claude Code, Codex, Gemini CLI and
-opencode. Release v0.1.0 includes 18 skills. You can also copy a single
+opencode. Release v0.2.0 installs 19 skills. You can also copy a single
 folder from the library of more than 250 skills. Each one records its
 source and licence.
 
@@ -37,7 +37,7 @@ repository and preview the install:
 ```bash
 git clone https://github.com/plurano/peritia.git
 cd peritia
-python3 tools/install_user_skills.py plan --tag v0.1.0
+python3 tools/install_user_skills.py plan --tag v0.2.0
 ```
 
 This only prints what would happen: for each coding client on your machine, how
@@ -48,7 +48,7 @@ Then install them and check the result. If you already have a skill of the same
 name, the installer keeps yours and skips its own:
 
 ```bash
-python3 tools/install_user_skills.py install --tag v0.1.0 --apply
+python3 tools/install_user_skills.py install --tag v0.2.0 --apply
 python3 tools/install_user_skills.py verify
 ```
 
@@ -144,13 +144,12 @@ Ask on [Discord](https://discord.gg/xrNmh56vb7) or
 
 ## Status and roadmap
 
-Peritia is in use and still early. Release v0.1.0 holds 18 skills. The `main`
-branch holds more than 250; the others are not in a release yet, so copy them
-from `main`. No measurement published here shows how much a
-skill improves an agent's results.
+Peritia is in use and still early. Release v0.2.0 holds the whole library of more
+than 250 skills and installs 19 of them; copy any other from a checkout. No
+measurement published here shows how much a skill improves an agent's results.
 
-The next release is 0.2.0, without a date. Its
-[milestone](https://github.com/plurano/peritia/milestone/3) lists the open work, and
+The next release has no date. The
+[open issues](https://github.com/plurano/peritia/issues) list the work, and
 [Status and roadmap](https://plurano.github.io/peritia/status/) says what works today.
 
 ## The name
