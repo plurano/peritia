@@ -53,6 +53,78 @@ EMBED_MODEL = 'fixture-embed'
 EMBED_PROVIDER = 'https://models.example.test/v1'
 REAL_RUN = subprocess.run
 LONG_SCRIPT = 'scripts/x@tail/' + 'b' * 150 + '/' + 'c' * 143 + '/run.py'
+MARKDOWNLINT = REPO / 'tools/markdownlint'
+FIXTURE_DRIVER = b"""\
+import fs from 'node:fs';
+import path from 'node:path';
+import { install, normalize } from './normalize.mjs';
+
+await normalize(process.argv.slice(2), async (run) => {
+  const installed = path.join(import.meta.dirname, 'installed');
+  if (fs.existsSync(installed)) return run(installed);
+  fs.mkdirSync(installed);
+  try {
+    install(installed);
+    await run(installed);
+  } catch (error) {
+    fs.rmSync(installed, { recursive: true, force: true });
+    throw error;
+  }
+});
+"""
+
+
+class _FixtureNormalizer:
+    """Keep only the locked install between Node processes in this test class."""
+
+    def __init__(self, directory):
+        """Snapshot trusted inputs before any per-case tool copies are made."""
+        self.directory = Path(directory).resolve()
+        self.inputs = self._inputs(MARKDOWNLINT)
+        for name, content in self.inputs.items():
+            (self.directory / name).write_bytes(content)
+        self.driver = self.directory / 'fixture.mjs'
+        self.driver.write_bytes(FIXTURE_DRIVER)
+        self.owner = os.getpid()
+        self.state = snapshot(self.directory)
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def _inputs(folder):
+        """Read only regular files from an unredirected tool directory."""
+        if folder.resolve() != folder:
+            raise ValueError('redirected normalizer directory')
+        inputs = {}
+        for name in ('normalize.mjs', 'package.json', 'package-lock.json'):
+            path = folder / name
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f'invalid normalizer input: {name}')
+            inputs[name] = path.read_bytes()
+        return inputs
+
+    def script(self, folder, root):
+        """Refuse foreign paths and drift on either side of the private copy."""
+        if folder not in (MARKDOWNLINT, root / 'tools/markdownlint'):
+            raise ValueError('unexpected normalizer directory')
+        if self._inputs(folder) != self.inputs:
+            raise ValueError('changed normalizer inputs')
+        if (self.owner != os.getpid() or self.directory.resolve() != self.directory
+                or snapshot(self.directory) != self.state):
+            raise ValueError('unexpected private normalizer tree')
+        return self.driver
+
+    def command(self, original, root, args, **kwargs):
+        """Route only adoption's normalizer invocation through the private driver."""
+        if len(args) < 2 or args[0] != 'node' or Path(args[1]).name != 'normalize.mjs':
+            return original(args, **kwargs)
+        if any(arg == '--root' or arg.startswith('--root=') for arg in args[2:]):
+            raise ValueError('fixture normalization must stay in the skill')
+        with self.lock:
+            script = self.script(Path(args[1]).parent, root)
+            result = original(['node', str(script), *args[2:]], **kwargs)
+            if 'installed' not in self.state:
+                self.state = snapshot(self.directory)
+            return result
 
 
 def reference_same_folders(named, wanted, delimiters, name_end):
@@ -167,6 +239,16 @@ class DefaultDownloadRunnerTests(unittest.TestCase):
 
 
 class AdoptionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """Own one private directory until unittest finishes this class."""
+        cls.normalizer = _FixtureNormalizer(cls.enterClassContext(tempfile.TemporaryDirectory()))
+
+    def copy_markdownlint(self):
+        """Copy the gate tools without carrying checkout dependencies into a case."""
+        return shutil.copytree(MARKDOWNLINT, self.root / 'tools/markdownlint',
+                               ignore=shutil.ignore_patterns('node_modules'), symlinks=True)
+
     def setUp(self):
         """Prepare an isolated temporary worktree and synthetic source repositories."""
         clean_env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -176,9 +258,14 @@ class AdoptionTests(unittest.TestCase):
         self.enterContext(patch.object(subprocess, 'run', run_fixture_command))
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.root = self.base / 'root'
         self.root.mkdir()
+        # Refresh tests borrow setUp without running this class's setUpClass.
+        if isinstance(self, AdoptionTests):
+            self.original_command = adopt.command
+            command = partial_call(self.normalizer.command, self.original_command, self.root)
+            self.enterContext(patch.object(adopt, 'command', command))
         (self.root / 'LICENSES').mkdir(exist_ok=True)
         shutil.copyfile(REPO / 'LICENSES/MIT.txt', self.root / 'LICENSES/MIT.txt')
         for name in ('.standards.yaml', '.standards-baseline.json'):
@@ -468,9 +555,10 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse((self.root / 'skills').exists())
 
     def test_markdown_refusal_lists_rules_and_file(self):
+        """Report the specific rule and file rejected by the real gate."""
         heading_md = '---\nname: demo\ndescription: Use when testing.\n---\n\n**Heading**\n\nSome body text.\n'
         self.fixture(extra={'pack/demo/SKILL.md': heading_md})
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'refused', rows)
         self.assertIn('MD036', rows[0]['reason'])
@@ -478,6 +566,7 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse((self.root / 'skills').exists())
 
     def test_code_fence_rewrite_to_text_and_origin_changes(self):
+        """Record bare fence repairs and preserve existing languages."""
         fence_md = (
             '---\nname: demo\ndescription: Use when testing fences.\n---\n\n'
             '# Fences\n\n'
@@ -490,7 +579,7 @@ class AdoptionTests(unittest.TestCase):
         )
         tilde_md = '# Tildes\n\n~~~\ntilde block\n~~~\n'
         self.fixture(extra={'pack/demo/SKILL.md': fence_md, 'pack/demo/notes.md': tilde_md})
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         skill = self.root / 'skills/demo'
@@ -510,6 +599,7 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(check_skills.check(self.root), 0)
 
     def test_code_fence_unchanged_has_no_fences_change_in_origin(self):
+        """Omit the repair note when all fences already have a language."""
         no_bare_md = (
             '---\nname: demo\ndescription: Use when testing.\n---\n\n'
             '# Fences\n\n'
@@ -518,7 +608,7 @@ class AdoptionTests(unittest.TestCase):
             '```\n'
         )
         self.fixture(extra={'pack/demo/SKILL.md': no_bare_md})
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         skill = self.root / 'skills/demo'
@@ -667,15 +757,17 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
 
     def test_real_repository_markdown_gate(self):
+        """Accept clean supporting Markdown through the repository gate."""
         self.fixture(extra={'pack/demo/notes.md': '# Notes\n\nValid supporting documentation.\n'})
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         self.assertEqual(check_skills.check(self.root), 0)
 
     def test_real_gate_checks_supporting_markdown_even_when_ignored(self):
+        """Keep ignored files in the staged Markdown inventory."""
         self.fixture(extra={'pack/demo/notes.md': '#Malformed\n', 'pack/demo/.gitignore': 'notes.md\n'})
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['reason'], 'markdown: MD018 in notes.md', rows)
         self.assertFalse((self.root / 'skills').exists())
@@ -2046,6 +2138,72 @@ class AdoptionTests(unittest.TestCase):
         self.assertEqual(rows[0]['reason'], 'missing-git-checkout')
         self.assertFalse((self.root / 'skills/nogit').exists())
 
+    def test_normalizer_fixture_reuses_install_across_isolated_skills(self):
+        """Run real lint on two different skills, preserving the first install and its contents."""
+        first, second = self.base / 'first', self.base / 'second'
+        for folder in (first, second):
+            folder.mkdir()
+            (folder / 'guide.md').write_text(f'# {folder.name}\nBody', encoding='utf-8')
+        adopt.normalize_skill_markdown(self.root, first)
+        package = self.normalizer.directory / 'installed/node_modules/markdownlint/package.json'
+        self.copy_markdownlint()
+        with package.open('rb') as original, patch.object(subprocess, 'run', wraps=run_fixture_command) as run:
+            changes, _ = adopt.normalize_skill_markdown(self.root, second)
+            self.assertEqual(run.call_args.args[0], ['node', str(self.normalizer.driver), 'guide.md'])
+            self.assertTrue(os.path.samestat(os.fstat(original.fileno()), package.stat()))
+        self.assertIn('MD022', changes['guide.md'])
+        for folder in (first, second):
+            self.assertEqual((folder / 'guide.md').read_text(encoding='utf-8'), f'# {folder.name}\n\nBody\n')
+
+    def test_normalizer_fixture_refuses_private_tree_tampering(self):
+        """A replaced entry, redirected install or foreign process cannot reuse dependencies."""
+        normalizer = _FixtureNormalizer(self.enterContext(tempfile.TemporaryDirectory()))
+        tool = normalizer.directory / 'normalize.mjs'
+        tool.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            normalizer.script(MARKDOWNLINT, self.root)
+        tool.write_bytes((MARKDOWNLINT / tool.name).read_bytes())
+        link = normalizer.directory / 'installed'
+        link.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            normalizer.script(MARKDOWNLINT, self.root)
+        link.unlink()
+        with patch.object(os, 'getpid', return_value=-1), self.assertRaises(ValueError):
+            normalizer.script(MARKDOWNLINT, self.root)
+
+    def test_normalizer_fixture_refuses_root_overrides(self):
+        """A filename cannot redirect normalization to a different root."""
+        for args in (['--root', str(self.root)], [f'--root={self.root}']):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, 'stay in the skill'):
+                adopt.command(['node', str(MARKDOWNLINT / 'normalize.mjs'), *args, 'a.md'], cwd=self.base)
+
+    def test_normalizer_fixture_refuses_changed_missing_and_linked_tools(self):
+        """Neither a modified tool nor a symlink to identical bytes may select the suite install."""
+        tools = self.copy_markdownlint()
+        for name in ('normalize.mjs', 'package.json', 'package-lock.json'):
+            path = tools / name
+            original = path.read_bytes()
+            for kind in ('changed', 'missing', 'linked'):
+                with self.subTest(name=name, kind=kind):
+                    path.unlink()
+                    if kind == 'changed':
+                        path.write_bytes(original + b' ')
+                    elif kind == 'linked':
+                        path.symlink_to(REPO / 'tools/markdownlint' / name)
+                    with self.assertRaises(ValueError), patch.object(subprocess, 'run') as run:
+                        adopt.command(['node', str(tools / 'normalize.mjs'), 'a.md'], cwd=self.base)
+                    run.assert_not_called()
+                path.unlink(missing_ok=True)
+                path.write_bytes(original)
+        other = self.base / 'other'
+        shutil.copytree(tools, other)
+        with self.assertRaises(ValueError):
+            self.normalizer.script(other, self.root)
+        tools.rename(self.base / 'moved')
+        tools.symlink_to(self.base / 'moved', target_is_directory=True)
+        with self.assertRaises(ValueError):
+            self.normalizer.script(tools, self.root)
+
     def test_normalizer_refuses_inputs_outside_the_skill_folder(self):
         """An absolute path, a .. segment or a link out of the folder is refused before any install or write."""
         folder = self.base / 'norm-inputs'
@@ -2058,9 +2216,12 @@ class AdoptionTests(unittest.TestCase):
         node_bin = shutil.which('node')
         if not node_bin:
             self.fail('node executable not found on PATH')
-        for bad in (str(outside), '../outside.md', 'link.md'):
-            with self.subTest(input=bad), self.assertRaisesRegex(adopt.Refused, 'refusing Markdown input'):
-                adopt.command([node_bin, str(script), bad], cwd=folder)
+        # The absolute executable exercises the production CLI. Adoption uses 'node'.
+        for executable in (node_bin, 'node'):
+            for bad in (str(outside), '../outside.md', 'link.md', 'missing.md'):
+                with (self.subTest(executable=executable, input=bad),
+                      self.assertRaisesRegex(adopt.Refused, 'refusing Markdown input')):
+                    adopt.command([executable, str(script), bad], cwd=folder)
         self.assertEqual(outside.read_text(encoding='utf-8'), '# Outside\n')
 
     def test_whitespace_arbiter_omits_a_file_the_normalizer_changes_beyond_whitespace(self):
@@ -2073,7 +2234,8 @@ class AdoptionTests(unittest.TestCase):
             'pack/demo/reference/keep.md': '# Keep\n\nStays as is.\n',
         })
         self.candidate(pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
+        self.enterContext(patch.object(adopt, 'command', self.original_command))
         fake = self.root / 'tools/markdownlint/normalize.mjs'
         fake.write_text(
             'import fs from "node:fs";\n'
@@ -2115,7 +2277,7 @@ class AdoptionTests(unittest.TestCase):
             'pack/demo/reference/guide.md': unnormalized_ref,
         })
         self.candidate(pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(apply=True, gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         skill = self.root / 'skills/demo'
@@ -2146,6 +2308,7 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse(skill.exists())
 
     def test_root_skill_omits_furniture_workbench_and_gate_refused_files(self):
+        """Record omissions from a root skill while preserving valid references."""
         files = {
             'SKILL.md': MD.format(name='root-skill'),
             'LICENSE': LICENCE,
@@ -2158,7 +2321,7 @@ class AdoptionTests(unittest.TestCase):
         }
         pin = self.source(files, source='owner/root-skill')
         self.candidate(name='root-skill', folder='', source='owner/root-skill', pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         rows, _ = self.invoke(apply=True, gate=adopt.markdown_gate)
         self.assertEqual(rows[0]['verdict'], 'adopted', rows)
         skill = self.root / 'skills/root-skill'
@@ -2178,7 +2341,7 @@ class AdoptionTests(unittest.TestCase):
 
     def test_markdown_refused_file_named_by_skill_refuses_the_skill(self):
         """Keep a skill out when dropping its refused Markdown file would leave a dead reference."""
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         for name, body, verdict in (('named', '\nRead reference/bad.md first.\n', 'refused'),
                                     ('entity', '\nRead <a href="reference/bad&#46;md">notes</a>.\n', 'refused'),
                                     ('unnamed', '\nRead the guide first.\n', 'adopted')):
@@ -2489,13 +2652,14 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('omitted files refused by HISS gate (scripts/tool.py (HISS-04))', origin)
 
     def test_arbiter_planted_listed_patch_passes(self):
+        """Accept a listed patch against the normalized guide."""
         pin = self.source({
             'pack/demo/SKILL.md': MD.format(name='demo'),
             'pack/demo/LICENSE': LICENCE,
             'pack/demo/reference/guide.md': '# Guide\n## Tight\nOld line.\n',
         })
         self.candidate(pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         patch_file = self.root / 'tools/skill-patches/demo/reference/guide.md.patch'
         patch_file.parent.mkdir(parents=True, exist_ok=True)
         patch_file.write_text(
@@ -2517,6 +2681,7 @@ class AdoptionTests(unittest.TestCase):
         self.assertIn('applied review patches (reference/guide.md (PRRT_test1, PRRT_test2))', origin)
 
     def test_arbiter_planted_unlisted_edit_is_refused(self):
+        """Preserve the listed edit and drop the unrelated content change."""
         pin = self.source({
             'pack/demo/SKILL.md': MD.format(name='demo'),
             'pack/demo/LICENSE': LICENCE,
@@ -2524,7 +2689,7 @@ class AdoptionTests(unittest.TestCase):
             'pack/demo/reference/unlisted.md': '# Unlisted\n\nOriginal text.\n',
         })
         self.candidate(pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         patch_file = self.root / 'tools/skill-patches/demo/reference/listed.md.patch'
         patch_file.parent.mkdir(parents=True, exist_ok=True)
         patch_file.write_text(
@@ -2538,6 +2703,7 @@ class AdoptionTests(unittest.TestCase):
             '+Patched text.\n',
             encoding='utf-8',
         )
+        self.enterContext(patch.object(adopt, 'command', self.original_command))
         fake = self.root / 'tools/markdownlint/normalize.mjs'
         fake.write_text(
             'import fs from "node:fs";\n'
@@ -2568,13 +2734,14 @@ class AdoptionTests(unittest.TestCase):
         self.assertFalse((skill / 'reference/listed.md').exists())
 
     def test_arbiter_planted_unapplicable_patch_fails_adoption(self):
+        """Refuse a patch whose expected lines no longer match the source."""
         pin = self.source({
             'pack/demo/SKILL.md': MD.format(name='demo'),
             'pack/demo/LICENSE': LICENCE,
             'pack/demo/reference/guide.md': '# Guide\n\nUpstream bumped this line.\n',
         })
         self.candidate(pin=pin)
-        shutil.copytree(REPO / 'tools/markdownlint', self.root / 'tools/markdownlint')
+        self.copy_markdownlint()
         patch_file = self.root / 'tools/skill-patches/demo/reference/guide.md.patch'
         patch_file.parent.mkdir(parents=True, exist_ok=True)
         patch_file.write_text(
