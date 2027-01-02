@@ -220,6 +220,24 @@ class ClosingTests(unittest.TestCase):
                 self.assertEqual(self.run_tool(body.format(escaped), gh), (0, ""))
         self.assertEqual(check_closing.requirements("## ![icon](m.png) Done when\n- a\n"), ["a"])
 
+    def test_image_without_an_address_stays_in_the_requirement(self):
+        """Other words do not stand in for an image with an empty address."""
+        body = "Closes #4\n## Covers #4\n- {} -> `t`\n"
+        for image, escaped in (("![mock]()", r"\!\[mock\]()"), ("![]()", r"\!\[\]()")):
+            issue = f"## Done when\n- Match {image}\n"
+            gh = FakeGh({4: {"body": issue}})
+            with self.subTest(omitted=image):
+                status, errors = self.run_tool(body.format("Match"), gh)
+                self.assertEqual(status, 1)
+                self.assertIn(f'"Match {image}"', errors)
+            with self.subTest(image=image):
+                self.assertEqual(check_closing.requirements(issue), [f"Match {image}"])
+                self.assertIn("is not one plain line", self.run_tool(body.format(f"Match {image}"), gh)[1])
+                self.assertEqual(self.run_tool(body.format(f"Match {escaped}"), gh), (0, ""))
+        issue = "## Done ![icon]() when\n- Match [mock]()\n"
+        self.assertEqual(check_closing.requirements(issue), ["Match mock"])
+        self.assertEqual(self.run_tool(body.format("Match mock"), FakeGh({4: {"body": issue}})), (0, ""))
+
     def test_section_below_raw_html_is_refused(self):
         """HTML above a section may hide it in ways this check does not work out; a comment or code changes nothing."""
         section = "## Covers #33\n\n- The parser reads tabs -> `test_tabs`\n\n"
@@ -350,6 +368,26 @@ class ClosingTests(unittest.TestCase):
                 self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{rest}\n")[0], 1)
         ticked = second.replace("- ", "- [x] ", 1)
         self.assertEqual(self.run_tool(f"Closes #33\n\n## Covers #33\n\n{first}\n{ticked}\n"), (0, ""))
+
+    def test_only_a_box_at_the_start_of_the_source_marks_a_task(self):
+        """A literal box belongs to the wording on both sides of the comparison."""
+        body = "Closes #4\n## Covers #4\n- {} -> `t`\n"
+        plain = FakeGh({4: {"body": "## Done when\n- e\n"}})
+        for literal in ("[x] e", "[ ] e"):
+            escaped, bold = "\\" + literal, f"**{literal}**"
+            for item in (escaped, bold, f"```\n  {literal}\n  ```"):
+                with self.subTest(item=item):
+                    issue = f"## Done when\n- {item}\n"
+                    gh = FakeGh({4: {"body": issue}})
+                    self.assertEqual(check_closing.requirements(issue), [literal])
+                    self.assertEqual(self.run_tool(body.format("e"), gh)[0], 1)
+                    self.assertEqual(self.run_tool(body.format(escaped), gh), (0, ""))
+                    self.assertEqual(self.run_tool(body.format(bold), gh), (0, ""))
+            with self.subTest(literal=literal):
+                self.assertIn("is not one plain line", self.run_tool(body.format(f"<!-- c --> {literal}"), plain)[1])
+                self.assertEqual(self.run_tool(body.format(escaped), plain)[0], 1)
+        self.assertIn("is not one plain line", self.run_tool(body.format("[ ] e"), plain)[1])
+        self.assertEqual(self.run_tool(body.format("[x] e"), plain), (0, ""))
 
     def test_coverage_box_wins_over_a_link_definition(self):
         """A link named x leaves checked boxes checked and open boxes refused."""

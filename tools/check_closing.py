@@ -211,11 +211,11 @@ def parse(text: str, *, boxes: bool = False) -> list[Token]:
 
 def link_or_image(child: Token, *, title: bool) -> str:
     """Quote an image in a requirement and mark other addresses as hidden."""
-    address = child.attrGet("href") or child.attrGet("src")
-    if not address:
-        return " "
+    address = child.attrGet("href") or child.attrGet("src") or ""
     if child.type == "image" and not title:
         return f"![{own_words(child)}]({address})"
+    if not address:
+        return " "
     return f"{ADDRESS_START}{address}{ADDRESS_END} "
 
 
@@ -417,6 +417,14 @@ def covers_number(heading: Token) -> int | None:
     return int(match["number"]) if match else None
 
 
+def item_line(token: Token, *, first: bool = True) -> tuple[str, str | None]:
+    """Separate a leading task box from the visible text only if it starts the inline source."""
+    text = visible(token)
+    if first and (marker := TASK.match(token.content)):
+        return TASK.sub("", text, count=1), marker["box"]
+    return text, None
+
+
 def plain_line(block: list[Token]) -> str | None:
     """The text of a list item in the accepted form, None for any other item."""
     if [token.type for token in block] != ["paragraph_open", "inline", "paragraph_close"]:
@@ -424,12 +432,8 @@ def plain_line(block: list[Token]) -> str | None:
     children = block[1].children or []
     if any(child.type not in PLAIN_ITEM for child in children) or has_unclear_link(children):
         return None
-    text = visible(block[1])
-    marker = TASK.match(text)
-    if marker:
-        text = text[marker.end():]
-    is_open = marker is not None and marker["box"] == " "
-    return None if is_open or not any(EVIDENCE.search(evidence) for _, evidence in splits(text)) else text
+    text, box = item_line(block[1])
+    return None if box == " " or not any(EVIDENCE.search(evidence) for _, evidence in splits(text)) else text
 
 
 def has_unclear_link(children: list[Token]) -> bool:
@@ -524,16 +528,18 @@ def list_items(text: str) -> list[Item]:
 def add_block(item: Item, token: Token) -> None:
     """Append one block to an item; a task marker counts only at its start."""
     text = written = ""
-    if token.type in ("inline", "html_block"):
-        text = visible(token) if token.type == "inline" else html_words(token.content)
-        written = COMMENT.sub(" ", token.content)
+    if token.type == "inline":
+        text, box = item_line(token, first=not item.parts and not item.task)
+        written = token.content
+        if box is not None:
+            item.task = True
+            written = TASK.sub("", written, count=1)
+    elif token.type == "html_block":
+        text, written = html_words(token.content), token.content
     elif token.type in ("fence", "code_block") and not item.parts:
         text = token.content
-    if token.type == "inline" and not item.parts and not item.task and TASK.match(token.content):
-        item.task = True
-        text, written = TASK.sub("", text, count=1), TASK.sub("", written, count=1)
-    # An image without an address or a lone tag leaves no text; it is quoted as it is written, never dropped.
-    text = (text if normalise(text) else written).strip()
+    # A lone tag leaves no text; quote it as written, without comments.
+    text = (text if normalise(text) else COMMENT.sub(" ", written)).strip()
     if text:
         item.parts.append(text)
 
