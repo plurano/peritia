@@ -6,4 +6,4 @@
 # that made it is in its header.
 mkdocs==1.6.1
 mkdocs-material==9.8.3
-pymdown-extensions==14.0.1
+pymdown-extensions==14.1
