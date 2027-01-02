@@ -55,14 +55,41 @@ python3 -m http.server --directory site
 Say `Closes #N` (or `Fixes`, `Resolves`) only when the pull request covers every
 requirement the issue lists: the list items under "Done when", "Acceptance
 criteria" or "Acceptance", and every task-list item. Otherwise write `Refs #N`.
-Cover the requirements under a heading `Covers #N`, one item each, with a code
-span or a URL as evidence:
+Cover the requirements under a heading `Covers #N`, one item each. An item repeats
+the wording of the requirement, then gives a code span or a URL as evidence:
 
 ```markdown
 ## Covers #12
 
 - The parser reads tabs -> `tools/test_parser.py`
 ```
+
+The check accepts this one form and refuses everything else:
+
+- The heading says `Covers #N` and nothing else, and the list stands right below
+  it. Any other block, such as a line of text or a sub-heading, ends the section.
+- The section stands above any raw HTML in the body, such as `<details>`, which
+  may hide it. A closed comment on a line of its own is fine.
+- Each item is one plain line with an arrow. Text, code, bold, italics and links
+  are fine; a nested list, an image, raw HTML, an open box `[ ]` or an arrow
+  inside a link is not. A link also needs a word in its text.
+- Repeat a link in a requirement as the same link, and code as code. If a finding
+  quotes a requirement with HTML tags, repeat the quoted text and put a backslash
+  before each `<`.
+- Repeat an image such as `![mock](m.png)` as escaped text `\!\[mock\](m.png)`.
+- Every item under the heading needs this form. Put work that is not done, and
+  notes, under a heading of their own.
+
+In the pull request text, a closing keyword counts anywhere inside raw HTML, also
+in an attribute, and one right before a tag closes every issue named after that tag
+in the same block. Write such text in Markdown if it should close nothing. Raw
+HTML that can be read in more than one way fails the check: close every tag, quote
+and comment, and write `&lt;` and `&gt;` for the signs in text and attribute
+values. Do not write `--` in a comment, or a tab or line break in an attribute
+value.
+
+The check reads the form, not the meaning: whether the evidence is true is for
+the reviewer to judge.
 
 The workflow "Closing scope" checks this with
 [`tools/check_closing.py`](https://github.com/plurano/peritia/blob/main/tools/check_closing.py),
