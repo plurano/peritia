@@ -436,7 +436,8 @@ class ClosingTests(unittest.TestCase):
         for space in ("\t", "&#9;", "&#10;", "&nbsp;"):
             for body, expected in ((f"Closes[{space}the issue]({issue})", [(REPO, 33)]), (f"Closes[{space}#44]({issue})", [(REPO, 33)]),
                                    (f"Closes[![{space}the issue](b.png)]({issue})", [(REPO, 33)]), (f"Fixes [![{space}](b.png)#33]({other})", []),
-                                   (f"Fixes [{space}#33]({other})", []), (f"Closes![{space}](b.png)[the issue]({issue})", [(REPO, 33)])):
+                                   (f"Fixes [{space}#33]({other})", []), (f"Closes![{space}](b.png)[the issue]({issue})", [(REPO, 33)]),
+                                   (f"Closes![{space}](b.png)#33", [(REPO, 33)]), ("![Closes &#35;33](b.png)", [(REPO, 33)])):
                 with self.subTest(body=body):
                     self.assertEqual(check_closing.closing_references(check_closing.body_references(body), REPO), expected)
 
