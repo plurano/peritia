@@ -37,7 +37,7 @@ import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from html import escape, unescape
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -48,6 +48,7 @@ FETCH_TIMEOUT_SECONDS = 30
 MAX_ISSUES = 20
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_QUOTE_CHARS = 120
+MAX_LINKS = 100  # links to issues in one paragraph; each is read on its own
 MAX_UNCLEAR = 5  # texts with unclear raw HTML named in the findings
 MAX_ARROWS = 20  # arrows tried as the split between requirement and evidence in one item
 REQUIREMENT_TITLES = frozenset({"done when", "acceptance criteria", "acceptance"})
@@ -88,7 +89,7 @@ CLEAR_MARKUP = re.compile(
     |{CLEAR_COMMENT.pattern}
     |</[A-Za-z][A-Za-z0-9-]*+[ \t\r\n\f]*+>
     |<[A-Za-z][A-Za-z0-9-]*+
-        (?:[ \t\r\n\f]++[A-Za-z_:][A-Za-z0-9_.:@-]*+
+        (?:[ \t\r\n\f]++[A-Za-z_:][A-Za-z0-9_.:-]*+
             (?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"(?:[^"<>&\t\r\n]|(?!{BREAK})&)*+"|'(?:[^'<>&\t\r\n]|(?!{BREAK})&)*+'|(?:[^\s"'=<>`&]|(?!{BREAK})&)++))?+)*+
         [ \t\r\n\f]*+/?>
     )*+""",
@@ -226,8 +227,20 @@ def quoted_text(text: str) -> str:
     return " ".join(text.split())[:MAX_QUOTE_CHARS]
 
 
-def inline_source(token: Token, *, addresses: bool) -> str:
-    """The text of an inline token of the body with its raw HTML as it is written, on request with issue addresses of links.
+def issue_links(token: Token) -> list[Token]:
+    """The links of an inline token whose address may name an issue."""
+    links = [
+        child
+        for child in token.children or []
+        if child.type == "link_open" and HOLED_REFERENCE.search(str(child.attrGet("href") or ""))
+    ]
+    if len(links) > MAX_LINKS:
+        raise CheckError(f"one paragraph holds {len(links)} links to issues, at most {MAX_LINKS} can be checked")
+    return links
+
+
+def inline_source(token: Token, link: Token | None = None) -> str:
+    """The text of an inline token of the body with its raw HTML as it is written, and the address of one link before it.
 
     Text is escaped, so that a "<" in it opens no tag. A clear comment keeps its place but loses its words.
     """
@@ -235,9 +248,8 @@ def inline_source(token: Token, *, addresses: bool) -> str:
     for child in token.children or []:
         if child.type in ("softbreak", "hardbreak"):
             shown.append(" ")
-        elif child.type == "link_open":
-            address = str(child.attrGet("href") or "")
-            shown.append(escape(f"{address} ") if addresses and HOLED_REFERENCE.search(address) else "")
+        elif child is link:
+            shown.append(escape(f"{child.attrGet('href')} "))
         elif child.type == "html_inline":
             shown.append("<!---->" if CLEAR_COMMENT.fullmatch(child.content) else child.content)
         else:
@@ -411,8 +423,8 @@ def has_html(token: Token) -> bool:
 
 
 def is_hidden(token: Token) -> bool:
-    """Whether a block is nothing but hidden comments."""
-    return token.type == "html_block" and not without_comments(token.content)
+    """Whether a block is nothing but comments that every reader hides."""
+    return token.type == "html_block" and not CLEAR_COMMENT.sub("", token.content).strip()
 
 
 def list_items(text: str) -> list[Item]:
@@ -548,7 +560,7 @@ def fetch_issue(repo: str, number: int, run: Runner) -> dict:
     return issue
 
 
-def body_sources(body: str, *, addresses: bool) -> Iterator[tuple[str, bool]]:
+def body_sources(body: str) -> Iterator[tuple[str, bool]]:
     """Each paragraph or code block of the body as written, and whether raw HTML stands in it.
 
     Raw HTML blocks that follow each other are read as one, because nothing separates them on the page.
@@ -558,19 +570,29 @@ def body_sources(body: str, *, addresses: bool) -> Iterator[tuple[str, bool]]:
             yield "".join(token.content for token in group if not is_hidden(token)), True
             continue
         for token in group:
-            if token.type != "inline":
-                yield escape(token.content), False
-                continue
-            has_markup = any(child.type == "html_inline" for child in token.children or [])
-            yield inline_source(token, addresses=addresses), has_markup
+            yield (inline_source(token), has_inline_html(token)) if token.type == "inline" else (escape(token.content), False)
+
+
+def link_sources(body: str) -> Iterator[tuple[str, bool]]:
+    """Each paragraph once per link to an issue in it, with the address of that link alone.
+
+    The address of another link, next to it or inside the keyword, would part the keyword from this one.
+    """
+    for token in parse(body):
+        for link in issue_links(token):
+            yield inline_source(token, link), has_inline_html(token)
+
+
+def has_inline_html(token: Token) -> bool:
+    """Whether raw HTML stands in a paragraph, a clear comment included."""
+    return any(child.type == "html_inline" for child in token.children or [])
 
 
 def body_references(body: str) -> str:
     """The text of the body in which closing keywords count, one paragraph or code block per part."""
     parts: list[str] = []
-    for addresses in (False, True):
-        for source, has_markup in body_sources(body, addresses=addresses):
-            parts += html_references(source) if has_markup else [unescape(source)]
+    for source, has_markup in chain(body_sources(body), link_sources(body)):
+        parts += html_references(source) if has_markup else [unescape(source)]
     return "\n\n".join(part for part in parts if part)
 
 
@@ -582,7 +604,7 @@ def unclear_markup(body: str) -> list[str]:
     """
     rests = [
         source[CLEAR_MARKUP.match(source).end():]
-        for source, has_markup in body_sources(body, addresses=False)
+        for source, has_markup in body_sources(body)
         if has_markup
     ]
     return [

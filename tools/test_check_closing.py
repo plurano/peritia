@@ -392,6 +392,37 @@ class ClosingTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
 
+    def test_address_of_another_link_hides_no_reference(self):
+        """A link with a number in its address, in or right after the keyword, does not part it from the real reference."""
+        address = "https://github.com/octo/repo/issues/33"
+        for other in ("https://example.com#1", "https://github.com/octo/repo/issues/1", "GH-1"):
+            for body in (f"Clo[ses]({other}) [the issue]({address})", f"Closes[:]({other}) [the issue]({address})",
+                         f"Closes []({other})[the issue]({address})", f"[Closes]({other}) [the issue]({address})",
+                         f"Clo[ses]({other}) <b>[the issue]({address})</b>"):
+                with self.subTest(body=body):
+                    self.assertIn((REPO, 33), check_closing.closing_references(check_closing.body_references(body), REPO))
+
+    def test_link_after_the_closed_issue_does_not_count(self):
+        """Only the link next to the keyword closes; a later one in the sentence is a mention."""
+        address = "https://github.com/octo/repo/issues/"
+        body = f"Closes [the issue]({address}33), see [another]({address}44)"
+        found = check_closing.closing_references(check_closing.body_references(body), REPO)
+        self.assertEqual(found, [(REPO, 33)])
+
+    def test_issue_link_limit_is_never_checked_in_part(self):
+        """A paragraph with more issue links than the limit is an error, not a partial check; the limit itself passes."""
+        link = "[x](https://github.com/octo/repo/issues/1) "
+        check_closing.body_references(link * check_closing.MAX_LINKS)
+        with self.assertRaises(check_closing.CheckError):
+            check_closing.body_references(link * (check_closing.MAX_LINKS + 1))
+
+    def test_comment_block_readers_may_take_apart_differently_is_unclear(self):
+        """A comment on its own line is held to the same form as one in a sentence, and "@" is in no attribute name."""
+        for body in ("<!-- a -- b -->", "<!-->", "> <!-- a --!>", "<p a@b>text</p>"):
+            with self.subTest(body=body):
+                self.assertTrue(check_closing.unclear_markup(body))
+        self.assertEqual(check_closing.unclear_markup("<!-- a - b -->\n\ntext\n\n<!--\ntwo\nlines\n-->"), [])
+
     def test_comment_or_quoted_mark_beside_a_reference_hides_nothing(self):
         """A comment may join or part two words, and a ">" inside quotes does not end a tag."""
         address = "https://github.com/octo/repo/issues/33"
